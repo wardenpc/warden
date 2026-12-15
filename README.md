@@ -13,6 +13,30 @@ Windows 11.
 **Status: Beta, 0.8.2.** Builds are unsigned; see [Install](#install).
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
+![Warden's Overview page: tweaks applied, current DNS, live ping and the Competitive readiness checks](docs/screenshots/overview.png)
+
+Every setting says what it changes, the evidence for it, what it costs and
+how it is restored:
+
+![A tweak's details: what it changes, how it works and evidence, expected benefit, trade-offs and restoration](docs/screenshots/tweak-details.png)
+
+<details>
+<summary>More screenshots</summary>
+
+**Tweaks**: each setting with its status and what it needs.
+
+![Tweaks and settings page](docs/screenshots/tweaks.png)
+
+**Profiles**: apply a group of settings in one step, with every change shown first.
+
+![Profiles page](docs/screenshots/profiles.png)
+
+**Debloat**: for gaming-only PCs, with what stops working for each item.
+
+![Debloat page](docs/screenshots/debloat.png)
+
+</details>
+
 ## What it does
 
 The sidebar groups the pages into six categories, with History and Settings
