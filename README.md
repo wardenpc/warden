@@ -5,8 +5,9 @@
 Warden is a free, open-source Windows gaming optimizer that works from
 evidence. It checks how your PC is set up, explains what it finds with
 sources, and offers only changes that have a documented reason behind them.
-Nothing is applied without your say, and every change it makes is backed up
-and can be reverted. Warden is a single `.exe` written in Rust, with no
+Nothing is applied without your say, and every tweak and setting it changes
+is backed up and can be reverted. The exception is apps removed in Debloat:
+you reinstall those from the Microsoft Store. Warden is a single `.exe` written in Rust, with no
 background service. It needs 64-bit Windows 10 1607 or later and is tested on
 Windows 11.
 
@@ -53,7 +54,10 @@ at the bottom.
 - **Debloat**: a short, researched list of preinstalled apps (removed for
   your account), services and policies, each offered only when it would
   change something on this PC, with what stops working and how to get it
-  back. Meant for gaming-only PCs.
+  back. Meant for gaming-only PCs. Warden can restore the services and
+  policies, but not a removed app: you reinstall it from the Microsoft Store
+  (the link is in the item's details), and a few apps Microsoft has retired
+  can't be reinstalled. Warden says so before you confirm.
 - **Diagnostics**: one list of everything Warden checked (hardware, drivers,
   Windows health, event logs, network), with severity, evidence and what you
   can do. A few findings offer a correction that puts Windows' default back.
@@ -146,7 +150,9 @@ small Warden helper makes just that change and closes afterwards.
 ## Undo and uninstall
 
 Original values are saved before anything changes. Use **Revert** on a tweak,
-**Restore** in History, or **Revert everything** on Overview.
+**Restore** in History, or **Revert everything** on Overview. Apps removed in
+Debloat are the exception: Warden records the removal in History, but you
+reinstall the app from the Microsoft Store.
 
 Before uninstalling, use **Revert everything**. If changes are still in
 effect, the uninstaller offers to undo them all first. If you keep them, they
@@ -221,7 +227,7 @@ useful to you, you can support development on
 
 ## Community
 
-Discord link: see the GitHub profile.
+Join the Discord: https://discord.gg/EUmgKWxW5P
 
 ## How it's made
 
