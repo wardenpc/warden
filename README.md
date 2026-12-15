@@ -133,6 +133,9 @@ click them.
 
 3. The builds aren't code-signed yet, so Windows SmartScreen warns about
    them. Only if the hash matches, choose **More info > Run anyway**.
+   Warden is applying for free code signing; see the
+   [Code signing policy](CODE_SIGNING_POLICY.md) for what will be signed and
+   how.
 4. Consider making a System Restore point first. Warden can create one before
    applying a profile.
 
