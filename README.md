@@ -137,7 +137,7 @@ click them.
 
 3. The builds aren't code-signed yet, so Windows SmartScreen warns about
    them. Only if the hash matches, choose **More info > Run anyway**.
-   Warden is applying for free code signing; see the
+   I've applied for free code signing (SignPath); see the
    [Code signing policy](CODE_SIGNING_POLICY.md) for what will be signed and
    how.
 4. Consider making a System Restore point first. Warden can create one before
@@ -222,7 +222,7 @@ The security model is described in
 ## Support the project
 
 Warden is free and will stay free: no ads, no telemetry, no paid tier. If it's
-useful to you, you can support development on
+useful to you, you can support my work on
 [Ko-fi](https://ko-fi.com/m1splace).
 
 ## Community
@@ -231,9 +231,12 @@ Join the Discord: https://discord.gg/EUmgKWxW5P
 
 ## How it's made
 
-Warden is built by a solo developer who uses AI coding tools to help write
-the code. Every change is researched, tested and reviewed by the maintainer.
-The app itself has no AI features and sends nothing to AI services.
+I build Warden on my own. The ideas and decisions are mine: I got tired of
+optimizers that make changes you can't undo and don't explain what they do or
+what they cost. I use AI coding tools to help write the code and gather
+research, but I check the sources, add my own research and testing, and decide
+what goes in. The app itself has no AI features and sends nothing to AI
+services.
 
 ## License
 
