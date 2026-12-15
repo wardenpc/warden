@@ -1,0 +1,14 @@
+/target/
+setup/target/
+dist/
+reports/
+*.tmp
+admin-test-log.txt
+
+.worktrees/
+
+# Local build config (machine-specific paths). See .cargo/config.toml.example.
+.cargo/config.toml
+
+# PC test snapshots (machine-specific: adapter IDs, DNS, power plans)
+testing/results/

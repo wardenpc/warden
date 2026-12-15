@@ -1,0 +1,30 @@
+{
+  "description": "Core i5-12400 on ASRock B660M Pro RS with only the processor's UHD Graphics 730 (no graphics card), 2 x 8 GB Corsair DDR4-3200.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "12th Gen Intel(R) Core(TM) i5-12400", "Manufacturer": "GenuineIntel", "NumberOfCores": 6, "NumberOfLogicalProcessors": 12 }],
+    "gpu": [
+      { "Name": "Intel(R) UHD Graphics 730", "DriverVersion": "32.0.101.6559", "DriverDate": "2025-01-30", "PNPDeviceID": "PCI\\VEN_8086&DEV_4692&SUBSYS_46921849&REV_0C\\3&11583659&0&10" }
+    ],
+    "cs": { "TotalPhysicalMemory": 16952635392, "Manufacturer": "To Be Filled By O.E.M.", "Model": "To Be Filled By O.E.M.", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 3200, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "Corsair", "BankLabel": "BANK 0", "DeviceLocator": "ChannelA-DIMM0", "PartNumber": "CMK16GX4M2B3200C16", "FormFactor": 8 },
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 3200, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "Corsair", "BankLabel": "BANK 2", "DeviceLocator": "ChannelB-DIMM0", "PartNumber": "CMK16GX4M2B3200C16", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "ASRock", "Product": "B660M Pro RS" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "13.02", "ReleaseDate": "2024-05-20" },
+    "os": { "Caption": "Microsoft Windows 11 Home", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["Intel(R) UHD Graphics 730", 134217728]],
+  "expect": {
+    "cpu_vendor": "Intel", "cpu_model": "12th Gen Intel(R) Core(TM) i5-12400",
+    "gpus": ["Intel(R) UHD Graphics 730"], "integrated": [true],
+    "board_brand": "ASRock", "board_model": "B660M Pro RS", "chipset": "B660", "socket": "LGA1700",
+    "bios_version": "13.02", "memory_gb": 16, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR4",
+    "rated_mts": 3200, "running_mts": 3200, "form_factor": "Desktop", "system_model": null
+  }
+}

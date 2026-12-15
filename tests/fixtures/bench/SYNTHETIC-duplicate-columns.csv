@@ -1,0 +1,4 @@
+# SYNTHETIC test fixture: a measurement column appears twice
+Application,MsBetweenPresents,MsBetweenPresents
+SyntheticGame.exe,16.6,16.7
+SyntheticGame.exe,16.6,16.7

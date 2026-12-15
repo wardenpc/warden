@@ -1,0 +1,31 @@
+{
+  "description": "Ryzen 5 7600 on Gigabyte B650 AORUS ELITE AX, Radeon RX 7800 XT plus built-in graphics, 2 x 16 GB Kingston FURY DDR5-6000.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": false,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen 5 7600 6-Core Processor             ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 6, "NumberOfLogicalProcessors": 12 }],
+    "gpu": [
+      { "Name": "AMD Radeon RX 7800 XT", "DriverVersion": "32.0.12033.1030", "DriverDate": "2024-11-19", "PNPDeviceID": "PCI\\VEN_1002&DEV_747E&SUBSYS_E8371DA2&REV_C8\\6&2B1C9D3E&0&00000019" },
+      { "Name": "AMD Radeon(TM) Graphics", "DriverVersion": "32.0.12033.1030", "DriverDate": "2024-11-19", "PNPDeviceID": "PCI\\VEN_1002&DEV_164E&SUBSYS_D0001458&REV_C9\\4&1D7A2E44&0&0041" }
+    ],
+    "cs": { "TotalPhysicalMemory": 33435475968, "Manufacturer": "Gigabyte Technology Co., Ltd.", "Model": "B650 AORUS ELITE AX", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "Kingston", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMM 1", "PartNumber": "KF560C36-16", "FormFactor": 8 },
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "Kingston", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMM 1", "PartNumber": "KF560C36-16", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "Gigabyte Technology Co., Ltd.", "Product": "B650 AORUS ELITE AX" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "F31", "ReleaseDate": "2024-12-02" },
+    "os": { "Caption": "Microsoft Windows 11 Home", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["AMD Radeon RX 7800 XT", 17179869184], ["AMD Radeon(TM) Graphics", 536870912]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 5 7600 6-Core Processor",
+    "gpus": ["AMD Radeon RX 7800 XT", "AMD Radeon(TM) Graphics"], "integrated": [false, true],
+    "board_brand": "Gigabyte", "board_model": "B650 AORUS ELITE AX", "chipset": "B650", "socket": "AM5",
+    "bios_version": "F31", "memory_gb": 32, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR5",
+    "rated_mts": 6000, "running_mts": 6000, "form_factor": "Desktop", "system_model": "B650 AORUS ELITE AX"
+  }
+}

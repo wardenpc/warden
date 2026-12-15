@@ -1,0 +1,30 @@
+{
+  "description": "Ryzen 7 5800X3D on ASRock B550 Phantom Gaming 4 (AM4), GeForce RTX 4070, 2 x 16 GB Corsair DDR4-3200. ASRock leaves the computer maker and model as \"To Be Filled By O.E.M.\".",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": false,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen 7 5800X3D 8-Core Processor          ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 8, "NumberOfLogicalProcessors": 16 }],
+    "gpu": [
+      { "Name": "NVIDIA GeForce RTX 4070", "DriverVersion": "32.0.15.6636", "DriverDate": "2024-12-03", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2786&SUBSYS_51361462&REV_A1\\4&1F2C3B4A&0&0009" }
+    ],
+    "cs": { "TotalPhysicalMemory": 34287177728, "Manufacturer": "To Be Filled By O.E.M.", "Model": "To Be Filled By O.E.M.", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 3200, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "Corsair", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMM 1", "PartNumber": "CMK32GX4M2E3200C16", "FormFactor": 8 },
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 3200, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "Corsair", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMM 1", "PartNumber": "CMK32GX4M2E3200C16", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "ASRock", "Product": "B550 Phantom Gaming 4" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "P3.10", "ReleaseDate": "2024-06-12" },
+    "os": { "Caption": "Microsoft Windows 10 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["NVIDIA GeForce RTX 4070", 12884901888]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 7 5800X3D 8-Core Processor",
+    "gpus": ["NVIDIA GeForce RTX 4070"], "integrated": [false],
+    "board_brand": "ASRock", "board_model": "B550 Phantom Gaming 4", "chipset": "B550", "socket": "AM4",
+    "bios_version": "P3.10", "memory_gb": 32, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR4",
+    "rated_mts": 3200, "running_mts": 3200, "form_factor": "Desktop", "system_model": null
+  }
+}

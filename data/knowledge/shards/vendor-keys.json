@@ -1,0 +1,289 @@
+{
+  "_about": "How to enter the BIOS, load defaults and save a profile, per board vendor and platform (and chipset series where the manuals differ), from the same manuals as the menu paths. The first entry that matches is used, so series-specific entries come before general ones.",
+  "vendor_keys": [
+    {
+      "vendor": "msi",
+      "platform": "am5",
+      "applies": { "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "enter": "Delete at the start screen (F11 opens the boot menu).",
+      "defaults": "F6, or Save & Exit > Restore Defaults.",
+      "profile": "F9 saves your settings as a profile and F8 loads one (OC PROFILE menu; can also save to USB).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf"
+    },
+    {
+      "vendor": "msi",
+      "platform": "am5",
+      "applies": { "chipset": ["B840", "B850", "X870", "X870E"] },
+      "enter": "Delete at the start screen (F11 opens the boot menu).",
+      "defaults": "F6, or Save & Exit > Restore Defaults.",
+      "profile": "F9 saves your settings as a profile and F8 loads one (the Profile icon in EZ Mode; can also save to USB).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDAM5800BIOS_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "platform": "am4",
+      "applies": { "chipset": ["X570", "B550"] },
+      "enter": "Delete at the start screen (F11 opens the boot menu).",
+      "defaults": "F6, or Save & Exit > Restore Defaults.",
+      "profile": "F9 saves your settings as a profile and F8 loads one (OC PROFILE menu: Overclocking Profile 1-6, or save to and load from USB).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDX570BIOS.pdf"
+    },
+    {
+      "vendor": "msi",
+      "platform": "am4",
+      "applies": { "chipset": ["B450"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "F6.",
+      "profile": "F9 saves your settings as a profile and F8 loads one (OC PROFILE menu).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/B450TOMAHAWK.pdf"
+    },
+    {
+      "vendor": "msi",
+      "platform": "lga1700",
+      "applies": { "chipset": ["H610", "B660", "H670", "Z690"] },
+      "enter": "Delete at the start screen (F11 opens the boot menu).",
+      "defaults": "F6, or Save & Exit > Restore Defaults.",
+      "profile": "F9 saves your settings as a profile and F8 loads one (OC PROFILE menu; can also save to a USB drive).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel600BIOS.pdf"
+    },
+    {
+      "vendor": "msi",
+      "platform": "lga1700",
+      "applies": { "chipset": ["B760", "H770", "Z790"] },
+      "enter": "Delete at the start screen (F11 opens the boot menu).",
+      "defaults": "F6, or Save & Exit > Restore Defaults.",
+      "profile": "F9 saves your settings as a profile and F8 loads one (OC PROFILE menu; can also save to a USB drive).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel700BIOS.pdf"
+    },
+    {
+      "vendor": "msi",
+      "platform": "lga1851",
+      "enter": "Delete at the start screen (F11 opens the boot menu).",
+      "defaults": "F6, or Save & Exit > Restore Defaults.",
+      "profile": "F9 saves your settings as a profile and F8 loads one (the Profile icon; can also save to a USB drive).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "am5",
+      "applies": { "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile: save to a profile slot or a USB drive.",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "am5",
+      "applies": { "chipset": ["X870E"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile: save to a profile slot or a USB drive.",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "am5",
+      "applies": { "chipset": ["B840", "B850", "X870"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile: save to a profile slot or a USB drive.",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "am4",
+      "applies": { "chipset": ["B550", "A520"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile: save to profile slots 1-8 or a USB drive.",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/misc/Manual/PRIME_TUF_GAMING_B550_Series_BIOS_EM_WEB_EN.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "am4",
+      "applies": { "chipset": ["B450"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile: save to profile slots 1-8 or a USB drive.",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B450-F_GAMING_II/E18263_ROG_STRIX_B450-F_GAMING_II_BIOS_Manual_EM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "am4",
+      "applies": { "chipset": ["X570"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile: save to profile slots 1-8 or a USB drive.",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/PRIME_X570-P/E15829_PRIME_PRO_TUF_GAMING_X570_Series_BIOS_EM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "lga1700",
+      "applies": { "chipset": ["H610", "B660", "H670", "Z690"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile > Save to Profile (profile slots or a USB drive).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_Intel_600_Series_BIOS_EM_WEB_EN.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "lga1700",
+      "applies": { "chipset": ["B760", "H770", "Z790"] },
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "Tool > ASUS User Profile > Save to Profile (profile slots or a USB drive).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_INTEL_700_Series_BIOS_EM_WEB_EN.pdf"
+    },
+    {
+      "vendor": "asus",
+      "platform": "lga1851",
+      "enter": "Delete or F2 at the start screen.",
+      "defaults": "F5, or Exit > Load Optimized Defaults.",
+      "profile": "ASUS User Profile > Save to Profile.",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E26236_Intel_800_Series_BIOS_manual_EM_WEB.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "platform": "am5",
+      "applies": { "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "Save & Exit > Load Optimized Defaults (F7 resets only the menu you're in).",
+      "profile": "Save & Exit > Save Profiles (F3) and Load Profiles (F4).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd600series-bios_e_261019.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "platform": "am5",
+      "applies": { "chipset": ["B840", "B850", "X870", "X870E"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "Load Optimized Defaults (named in the board manual; Gigabyte's 800 series BIOS manual wasn't available, so the menu it's in isn't documented here).",
+      "profile": "Not documented for 800 series boards: Gigabyte's 800 series BIOS manual wasn't available.",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b850-aorus-elite-wf7_1103_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "platform": "am4",
+      "applies": { "chipset": ["B550"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "Save & Exit > Load Optimized Defaults (F7 resets only the menu you're in).",
+      "profile": "Save & Exit > Save Profiles (F3) and Load Profiles (F4).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b550-aorus-elite-ax_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "platform": "am4",
+      "applies": { "chipset": ["B450"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "Save & Exit > Load Optimized Defaults (F7 resets only the menu you're in).",
+      "profile": "Save & Exit > Save Profiles (F3) and Load Profiles (F4).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b450-aorus-elite-v2_e_230221.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "platform": "am4",
+      "applies": { "chipset": ["X570"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "Save & Exit > Load Optimized Defaults (F7 resets only the menu you're in).",
+      "profile": "Save & Exit > Save Profiles (F3) and Load Profiles (F4).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_x570-ud_e_v1.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "platform": "lga1700",
+      "applies": { "chipset": ["B760", "H770", "Z790"] },
+      "enter": "Delete at the start screen (F2 inside the BIOS switches between Easy and Advanced mode).",
+      "defaults": "Save & Exit > Load Optimized Defaults.",
+      "profile": "Save & Exit > Save Profiles (F3) and Load Profiles (F4): up to 8 slots or a file on USB.",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel700series-bios_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "platform": "lga1851",
+      "enter": "Delete at the start screen (F2 inside the BIOS switches between Easy and Advanced mode).",
+      "defaults": "Save & Exit > Load Optimized Defaults.",
+      "profile": "Save & Exit > Save Profiles (F3) and Load Profiles (F4): up to 8 slots or a file on USB.",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel800-bios_e_v2.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "platform": "am5",
+      "applies": { "chipset": ["A620", "B650", "B650E", "X670", "X670E", "B840"] },
+      "enter": "F2 or Delete right after switching on.",
+      "defaults": "F9, or Exit > Load UEFI Defaults.",
+      "profile": "OC Tweaker > Save User Default, or Save User UEFI Setup Profile to Disk.",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B650/Software_BIOS%20Setup%20Guide_English.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "platform": "am5",
+      "applies": { "chipset": ["B850", "X870", "X870E"] },
+      "enter": "F2 or Delete right after switching on.",
+      "defaults": "F9, or Exit > Load UEFI BIOS Defaults.",
+      "profile": "OC Tweaker > Save User Default and Load User Default, or Save User UEFI Setup Profile to Disk.",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "platform": "am4",
+      "applies": { "chipset": ["B550", "A520", "B450"] },
+      "enter": "F2 or Delete right after switching on.",
+      "defaults": "F9, or Exit > Load UEFI BIOS Defaults.",
+      "profile": "OC Tweaker > Save User Default and Load User Default, or save the profile to disk.",
+      "manual_url": "https://download.asrock.com/Manual/Software/B550%20Rock%20WiFi/Software_BIOS%20Setup%20Guide_English.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "platform": "am4",
+      "applies": { "chipset": ["X570"] },
+      "enter": "F2 or Delete right after switching on.",
+      "defaults": "F9, or Exit > Load UEFI BIOS Defaults.",
+      "profile": "OC Tweaker > Save User Default and Load User Default, or save the profile to disk.",
+      "manual_url": "https://download.asrock.com/Manual/X570%20Taichi.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "platform": "lga1700",
+      "applies": { "chipset": ["B760", "H770", "Z790"] },
+      "enter": "F2 or Delete right after switching on.",
+      "defaults": "F9, or Exit > Load UEFI Defaults.",
+      "profile": "OC Tweaker > Save User Default, or Save User UEFI Setup Profile to Disk.",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20Z790/Software_BIOS%20Setup%20Guide_English.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "platform": "lga1851",
+      "enter": "F2 or Delete right after switching on.",
+      "defaults": "F9, or Exit > Load UEFI Defaults.",
+      "profile": "OC Tweaker > Save User Default, or Save User UEFI Setup Profile to Disk.",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20B860/Software_BIOS%20Setup%20Guide_English.pdf"
+    },
+    {
+      "vendor": "biostar",
+      "platform": "am4",
+      "applies": { "chipset": ["B550"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "Save & Exit > Restore Defaults.",
+      "profile": "Save & Exit > Saving SetupData to Profile, and Restoring SetupData from Profile (also to storage).",
+      "manual_url": "https://www.biostar.com.tw/upload/Manual/B550GTQ_BIOS_200603.pdf"
+    },
+    {
+      "vendor": "biostar",
+      "platform": "am5",
+      "applies": { "chipset": ["B650"] },
+      "enter": "Delete at the start screen.",
+      "defaults": "Save & Exit > Restore Defaults.",
+      "profile": "Save & Exit > Saving SetupData to Profile, and Restoring SetupData from Profile (also to storage).",
+      "manual_url": "https://www.biostar.com.tw/upload/Manual/AMD%20B650_Standard_BIOS%20manual.pdf"
+    },
+    {
+      "vendor": "nzxt",
+      "platform": "am5",
+      "applies": { "chipset": ["B650E"] },
+      "enter": "F2 or Delete at the NZXT start screen (NZXT's BIOS update article).",
+      "defaults": "Exit > Load UEFI BIOS Defaults.",
+      "profile": "Overclocking menu: save and load overclocking profiles; NZXT suggests saving the User Default settings to a flash drive first.",
+      "manual_url": "https://support.nzxt.com/hc/en-us/articles/20791754271131"
+    }
+  ]
+}

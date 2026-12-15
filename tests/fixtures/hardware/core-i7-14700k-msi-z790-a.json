@@ -1,0 +1,31 @@
+{
+  "description": "Core i7-14700K on MSI PRO Z790-A WIFI, Intel Arc A770 plus UHD Graphics 770, 2 x 16 GB Corsair DDR5-6000 with XMP on.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "Intel(R) Core(TM) i7-14700K", "Manufacturer": "GenuineIntel", "NumberOfCores": 20, "NumberOfLogicalProcessors": 28 }],
+    "gpu": [
+      { "Name": "Intel(R) Arc(TM) A770 Graphics", "DriverVersion": "32.0.101.6559", "DriverDate": "2025-01-30", "PNPDeviceID": "PCI\\VEN_8086&DEV_56A0&SUBSYS_10208086&REV_08\\6&3C2D1E0F&0&00080008" },
+      { "Name": "Intel(R) UHD Graphics 770", "DriverVersion": "32.0.101.6559", "DriverDate": "2025-01-30", "PNPDeviceID": "PCI\\VEN_8086&DEV_A780&SUBSYS_7E071462&REV_04\\3&11583659&0&10" }
+    ],
+    "cs": { "TotalPhysicalMemory": 34114695168, "Manufacturer": "Micro-Star International Co., Ltd.", "Model": "MS-7E07", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "Corsair", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMMA2", "PartNumber": "CMK32GX5M2B6000C36", "FormFactor": 8 },
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "Corsair", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMMB2", "PartNumber": "CMK32GX5M2B6000C36", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "Micro-Star International Co., Ltd.", "Product": "PRO Z790-A WIFI (MS-7E07)" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "A.H0", "ReleaseDate": "2025-01-22" },
+    "os": { "Caption": "Microsoft Windows 11 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["Intel(R) Arc(TM) A770 Graphics", 17179869184], ["Intel(R) UHD Graphics 770", 134217728]],
+  "expect": {
+    "cpu_vendor": "Intel", "cpu_model": "Intel(R) Core(TM) i7-14700K",
+    "gpus": ["Intel(R) Arc(TM) A770 Graphics", "Intel(R) UHD Graphics 770"], "integrated": [false, true],
+    "board_brand": "MSI", "board_model": "PRO Z790-A WIFI (MS-7E07)", "chipset": "Z790", "socket": "LGA1700",
+    "bios_version": "A.H0", "memory_gb": 32, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR5",
+    "rated_mts": 6000, "running_mts": 6000, "form_factor": "Desktop", "system_model": "MS-7E07"
+  }
+}

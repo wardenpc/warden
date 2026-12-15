@@ -1,0 +1,29 @@
+{
+  "description": "A board name that names two different chipsets (\"B650M/X670E\"), with the OEM placeholder strings ASRock and others leave in the computer and BIOS fields. Ryzen 7 7700X, built-in graphics only. Chipset and socket must be Unknown, not a guess.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": false,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen 7 7700X 8-Core Processor            ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 8, "NumberOfLogicalProcessors": 16 }],
+    "gpu": [
+      { "Name": "AMD Radeon(TM) Graphics", "DriverVersion": "31.0.21912.14", "DriverDate": "2024-03-08", "PNPDeviceID": "PCI\\VEN_1002&DEV_164E&SUBSYS_164E1849&REV_C1\\4&2A1B3C4D&0&0041" }
+    ],
+    "cs": { "TotalPhysicalMemory": 33435475968, "Manufacturer": "To Be Filled By O.E.M.", "Model": "To Be Filled By O.E.M.", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 34359738368, "ConfiguredClockSpeed": 4800, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "Unknown", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMM 1", "PartNumber": "Unknown", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "ASRock", "Product": "B650M/X670E Hybrid" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "To Be Filled By O.E.M.", "ReleaseDate": "2024-01-10" },
+    "os": { "Caption": "Microsoft Windows 11 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["AMD Radeon(TM) Graphics", 536870912]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 7 7700X 8-Core Processor",
+    "gpus": ["AMD Radeon(TM) Graphics"], "integrated": [true],
+    "board_brand": "ASRock", "board_model": "B650M/X670E Hybrid", "chipset": null, "socket": null,
+    "bios_version": null, "memory_gb": 32, "modules": 1, "slots": 4, "channels": 1, "kind": "DDR5",
+    "rated_mts": null, "running_mts": 4800, "form_factor": "Desktop", "system_model": null
+  }
+}

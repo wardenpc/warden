@@ -1,0 +1,230 @@
+{
+  "_about": "MSI Click BIOS 5 menu paths from MSI's BIOS manuals (page numbers are PDF pages; MSI prints the same numbers). AM5 600 and 800 series, AM4 (X570/B550 series guide, B450 TOMAHAWK manual), Intel 600, 700 and 800 series. Rows that were only seen in search snippets (Intel Default Settings by name, 200S Boost, CPPC) are left out: docs/research/0.8-bios-intel.md and 0.8-bios-amd.md.",
+  "menu_paths": [
+    {
+      "setting": "memory_profile",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "EZ Mode: A-XMP/EXPO Profile switch, or OC > EXPO",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf",
+      "page": "5, 32",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "OC > Advanced CPU Configuration > AMD Overclocking > Precision Boost Overdrive = Advanced, then CPU Boost Clock Override and Max CPU Boost Clock Override(+)",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf",
+      "page": "26-27",
+      "verified": "documentation"
+    },
+    {
+      "setting": "curve_optimizer",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "OC > Advanced CPU Configuration > AMD Overclocking > Curve Optimizer (shown when Precision Boost Overdrive is Advanced)",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf",
+      "page": "27-28",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf",
+      "page": "12",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "OC > Memory Context Restore",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf",
+      "page": "32",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "EZ Mode: AXMP/EXPO Profile, or Overclocking > EXPO",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDAM5800BIOS_English.pdf",
+      "page": "9, 48",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Overclocking > Advanced CPU Configuration > AMD Overclocking > Precision Boost Overdrive, then CPU Boost Clock Override and Max CPU Boost Clock Override(+)",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDAM5800BIOS_English.pdf",
+      "page": "37-39",
+      "verified": "documentation"
+    },
+    {
+      "setting": "curve_optimizer",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Overclocking > Advanced CPU Configuration > AMD Overclocking > Curve Optimizer",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDAM5800BIOS_English.pdf",
+      "page": "40",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Advanced > PCIe Sub-system Settings > Re-Size BAR Support",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDAM5800BIOS_English.pdf",
+      "page": "29",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "msi",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Overclocking > Memory Context Restore",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDAM5800BIOS_English.pdf",
+      "page": "49",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "msi",
+      "applies": { "platform": ["am4"], "chipset": ["X570", "B550"] },
+      "path": "EZ Mode: A-XMP Profile switch, or OC > A-XMP",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDX570BIOS.pdf",
+      "page": "5, 28",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "msi",
+      "applies": { "platform": ["am4"], "chipset": ["X570", "B550"] },
+      "path": "SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support (CSM: SETTINGS > Advanced > Windows OS Configuration > BIOS UEFI/CSM Mode, p.15)",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDX570BIOS.pdf",
+      "page": "11",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "msi",
+      "applies": { "platform": ["am4"], "chipset": ["X570", "B550"] },
+      "path": "OC > Advanced CPU Configuration > AMD Overclocking > Precision Boost Overdrive = Advanced, then Max CPU Boost Clock Override",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDX570BIOS.pdf",
+      "page": "24",
+      "verified": "documentation"
+    },
+    {
+      "setting": "curve_optimizer",
+      "vendor": "msi",
+      "applies": { "platform": ["am4"], "chipset": ["X570", "B550"] },
+      "path": "OC > Advanced CPU Configuration > AMD Overclocking > Curve Optimizer (shown when Precision Boost Overdrive is Advanced)",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/AMDX570BIOS.pdf",
+      "page": "25",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "msi",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "EZ Mode: A-XMP switch, or OC > A-XMP (from the B450 TOMAHAWK manual)",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/B450TOMAHAWK.pdf",
+      "page": "42, 53",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "msi",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "SETTINGS > Advanced > PCIe/PCI Sub-system Settings > Above 4G memory/Crypto Currency mining (this 2019 manual has no Re-Size BAR item; a later BIOS may add it next to it)",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/B450TOMAHAWK.pdf",
+      "page": "46",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1700"], "chipset": ["H610", "B660", "H670", "Z690"] },
+      "path": "EZ Mode: XMP Profile switch, or OC > Extreme Memory Profile (XMP)",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel600BIOS.pdf",
+      "page": "5, 42",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1700"], "chipset": ["H610", "B660", "H670", "Z690"] },
+      "path": "SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel600BIOS.pdf",
+      "page": "12-13",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1700"], "chipset": ["H610", "B660", "H670", "Z690"] },
+      "path": "OC > Advanced CPU Configuration > Long Duration Power Limit (W), Long Duration Maintained (s) and Short Duration Power Limit (W)",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel600BIOS.pdf",
+      "page": "36, 39-40",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "EZ Mode: XMP/iEXPO Profile, or OC > Extreme Memory Profile (XMP)",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel700BIOS.pdf",
+      "page": "5, 45",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel700BIOS.pdf",
+      "page": "13-14",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "OC > Advanced CPU Configuration > Long Duration Power Limit (W), Long Duration Maintained (s) and Short Duration Power Limit (W)",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/Intel700BIOS.pdf",
+      "page": "39, 42",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1851"] },
+      "path": "EZ Mode: XMP/iEXPO Profile, or Overclocking > Extreme Memory Profile (XMP)",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf",
+      "page": "8, 53 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Advanced > PCIe Sub-system Settings > Re-Size BAR Support",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf",
+      "page": "29-30",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Overclocking > Advanced CPU Configuration > Long Duration Power Limit (W) and Short Duration Power Limit (W). Overclocking > MSI Performance Preset also sets power limits by use",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf",
+      "page": "40, 43 (preset: 14, 40)",
+      "verified": "documentation"
+    }
+  ]
+}

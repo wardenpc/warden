@@ -1,0 +1,30 @@
+{
+  "description": "Reference PC layout: Ryzen 7 9800X3D on MSI PRO B650M-A WIFI (BIOS 1.R0), Radeon RX 9070 XT (the processor's built-in graphics don't appear), 2 x 16 GB DDR5-6000. Names, BIOS version and date, memory labels and VRAM as Warden read them on the reference PC (read-only, 2026-12-14); driver versions and the Secure Boot state are illustrative.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen 7 9800X3D 8-Core Processor           ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 8, "NumberOfLogicalProcessors": 16 }],
+    "gpu": [
+      { "Name": "AMD Radeon RX 9070 XT", "DriverVersion": "32.0.21025.1024", "DriverDate": "2025-05-20", "PNPDeviceID": "PCI\\VEN_1002&DEV_7550&SUBSYS_24701849&REV_C0\\6&1A2B3C4D&0&00000019" }
+    ],
+    "cs": { "TotalPhysicalMemory": 33435471872, "Manufacturer": "Micro-Star International Co., Ltd.", "Model": "MS-7D77", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 6000, "SMBIOSMemoryType": 34, "Manufacturer": "Unknown", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMMA2", "PartNumber": "UD5-6000", "FormFactor": 8 },
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 6000, "SMBIOSMemoryType": 34, "Manufacturer": "Unknown", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMMB2", "PartNumber": "UD5-6000", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "Micro-Star International Co., Ltd.", "Product": "PRO B650M-A WIFI (MS-7D77)" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "1.R0", "ReleaseDate": "2026-04-23" },
+    "os": { "Caption": "Microsoft Windows 11 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["AMD Radeon RX 9070 XT", 17095983104]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 7 9800X3D 8-Core Processor",
+    "gpus": ["AMD Radeon RX 9070 XT"], "integrated": [false],
+    "board_brand": "MSI", "board_model": "PRO B650M-A WIFI (MS-7D77)", "chipset": "B650", "socket": "AM5",
+    "bios_version": "1.R0", "memory_gb": 32, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR5",
+    "rated_mts": 6000, "running_mts": 6000, "form_factor": "Desktop", "system_model": "MS-7D77"
+  }
+}

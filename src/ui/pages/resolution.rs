@@ -1,0 +1,723 @@
+//! Gaming & Display > Resolution: change a monitor's resolution and refresh
+//! rate. Every change shows a countdown and goes back unless the user keeps it.
+//! The engine (checks, apply, revert, profiles) is `crate::display_modes`.
+
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, ComboBox, Frame, Key, Margin, RichText, Stroke, Ui};
+
+use super::super::theme::{self, Theme};
+use super::super::widgets::{
+    self, card, card_title, chip, primary_button, secondary_button, section_header, small_button, status_badge, Tone,
+};
+use super::super::WardenApp;
+use super::display::{kv_sheet, Kv};
+use crate::display::{self, FeatureState};
+use crate::display_modes::{
+    self as dm, Current, Decision, DisplayIo, Mode, Pending, Profile, Scaling, Status, Target, WinDisplay,
+};
+
+/// One active display, as read for this page.
+#[derive(Clone)]
+struct Screen {
+    device: String,
+    path: Option<String>,
+    name: String,
+    primary: bool,
+    connection: Option<String>,
+    native: Option<(u32, u32)>,
+    current: Result<Current, String>,
+    modes: Vec<Mode>,
+    hdr: FeatureState,
+}
+
+impl Screen {
+    /// "AW2524HF · Display 1 · primary · DisplayPort · left": enough to tell
+    /// two identical monitors apart.
+    fn label(&self, all: &[Screen]) -> String {
+        let mut s =
+            format!("{} · {}", self.name, self.device.trim_start_matches(r"\\.\").replace("DISPLAY", "Display "));
+        if self.primary {
+            s.push_str(" · primary");
+        }
+        if let Some(c) = &self.connection {
+            s.push_str(&format!(" · {c}"));
+        }
+        if let (Ok(c), true) = (&self.current, all.len() > 1) {
+            let min_x = all.iter().filter_map(|o| o.current.as_ref().ok()).map(|o| o.position.0).min().unwrap_or(0);
+            let max_x = all.iter().filter_map(|o| o.current.as_ref().ok()).map(|o| o.position.0).max().unwrap_or(0);
+            if min_x != max_x {
+                s.push_str(if c.position.0 == min_x {
+                    " · left"
+                } else if c.position.0 == max_x {
+                    " · right"
+                } else {
+                    " · middle"
+                });
+            }
+        }
+        s
+    }
+
+    fn rotated(&self) -> bool {
+        self.current.as_ref().is_ok_and(|c| c.orientation != 0)
+    }
+}
+
+fn read_screens() -> Vec<Screen> {
+    let io = WinDisplay;
+    display::collect()
+        .monitors
+        .into_iter()
+        .filter(|m| !m.device_name.is_empty())
+        .map(|m| Screen {
+            current: io.current(&m.device_name),
+            modes: io.modes(&m.device_name).unwrap_or_default(),
+            name: display::monitor_label(&m),
+            device: m.device_name,
+            path: m.device_path,
+            primary: m.primary,
+            connection: m.connection,
+            native: m.native_resolution,
+            hdr: m.hdr,
+        })
+        .collect()
+}
+
+/// A change in progress on its own thread.
+struct Change {
+    rx: Receiver<Status>,
+    decide: Option<Sender<Decision>>,
+    /// The new mode is showing, with when the countdown ends.
+    waiting: Option<(Pending, Instant)>,
+}
+
+/// Everything the Resolution page owns (lives on `WardenApp::reso`).
+#[derive(Default)]
+pub(in crate::ui) struct ResolutionState {
+    screens: Option<Vec<Screen>>,
+    loading: Option<Receiver<Vec<Screen>>>,
+    device: Option<String>,
+    res: Option<(u32, u32)>,
+    hz: Option<u32>,
+    scaling: Scaling,
+    change: Option<Change>,
+    profiles: Option<Vec<Profile>>,
+    profile_name: String,
+    /// Checked once: a change a previous run left unconfirmed.
+    leftover: Option<Option<Pending>>,
+}
+
+impl WardenApp {
+    pub(in crate::ui) fn resolution_enter(&mut self) {
+        if self.reso.loading.is_some() || self.reso.change.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_screens());
+            ctx.request_repaint();
+        });
+        self.reso.loading = Some(rx);
+        if self.reso.leftover.is_none() {
+            self.reso.leftover = Some(dm::leftover());
+        }
+        if self.reso.profiles.is_none() {
+            self.reso.profiles = Some(dm::load_profiles());
+        }
+    }
+
+    fn reso_poll(&mut self) {
+        if let Some(rx) = &self.reso.loading {
+            if let Ok(s) = rx.try_recv() {
+                self.reso.loading = None;
+                let keep = self.reso.device.as_ref().is_some_and(|d| s.iter().any(|x| &x.device == d));
+                if !keep {
+                    self.reso.device = s.iter().find(|x| x.primary).or(s.first()).map(|x| x.device.clone());
+                    self.reso.res = None;
+                }
+                self.reso.screens = Some(s);
+            }
+        }
+        let mut finished = None;
+        if let Some(c) = &mut self.reso.change {
+            while let Ok(st) = c.rx.try_recv() {
+                match st {
+                    Status::Waiting(p) => {
+                        c.waiting = Some((p, Instant::now() + Duration::from_secs(dm::CONFIRM_SECS)));
+                    }
+                    other => finished = Some(other),
+                }
+            }
+        }
+        if let Some(st) = finished {
+            self.reso.change = None;
+            match st {
+                Status::Failed(e) => self.toast(false, e),
+                Status::Kept(p, saved, note) => {
+                    let how = if saved { "saved" } else { "until restart" };
+                    self.toast(true, format!("{}: kept {} ({how}).", p.monitor, p.new.describe()));
+                    if let Some(n) = note {
+                        self.toast(false, n);
+                    }
+                }
+                Status::Reverted(p, d, r) => match r {
+                    Ok(()) => {
+                        let why = if d == Decision::TimedOut { "No answer in time: " } else { "" };
+                        self.toast(true, format!("{why}{} is back to {}.", p.monitor, p.previous.describe()));
+                    }
+                    Err(e) => self.toast(
+                        false,
+                        format!(
+                            "Putting {} back failed: {e}. Restarting Windows also returns it to its saved mode.",
+                            p.monitor
+                        ),
+                    ),
+                },
+                Status::Waiting(_) => {}
+            }
+            self.resolution_enter();
+        }
+    }
+
+    /// Start a change on its own thread. The thread reverts by itself when
+    /// the countdown runs out, so a hidden or stuck window can't block it.
+    fn start_change(&mut self, s: &Screen, target: Target) {
+        if self.reso.change.is_some() {
+            return;
+        }
+        let (status_tx, rx) = channel();
+        let (decide, decision_rx) = channel::<Decision>();
+        let (device, path, name) = (s.device.clone(), s.path.clone(), s.name.clone());
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let mut io = WinDisplay;
+            let mut marker = dm::FileMarker;
+            dm::session(
+                &mut io,
+                &mut marker,
+                &device,
+                path.as_deref(),
+                &name,
+                target,
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                || decision_rx.recv_timeout(Duration::from_secs(dm::CONFIRM_SECS)).unwrap_or(Decision::TimedOut),
+                |st| {
+                    let _ = status_tx.send(st);
+                    ctx.request_repaint();
+                },
+            );
+        });
+        self.reso.change = Some(Change { rx, decide: Some(decide), waiting: None });
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn decide(&mut self, d: Decision) {
+        if let Some(c) = &mut self.reso.change {
+            if let Some(tx) = c.decide.take() {
+                let _ = tx.send(d);
+            }
+        }
+    }
+
+    pub(in crate::ui) fn page_resolution(&mut self, ui: &mut Ui) {
+        self.reso_poll();
+        let t = self.theme;
+        self.leftover_card(ui, &t);
+
+        let Some(screens) = self.reso.screens.clone() else {
+            card(ui, &t, |ui| widgets::loading_line(ui, &t, "Reading display modes…"));
+            return;
+        };
+        if screens.is_empty() {
+            card(ui, &t, |ui| {
+                widgets::empty_state(ui, &t, "No active displays found", "Connect a monitor, then press Refresh.");
+            });
+            return;
+        }
+        let busy = self.reso.change.is_some();
+
+        // Which display.
+        card(ui, &t, |ui| {
+            card_title(ui, &t, "Display");
+            let selected = screens.iter().find(|s| Some(&s.device) == self.reso.device.as_ref());
+            let text = selected.map(|s| s.label(&screens)).unwrap_or_else(|| "Choose a display".into());
+            ui.add_enabled_ui(!busy, |ui| {
+                ComboBox::from_id_salt("reso_display")
+                    .width(ui.available_width().min(460.0))
+                    .selected_text(text)
+                    .show_ui(ui, |ui| {
+                        for s in &screens {
+                            let on = self.reso.device.as_ref() == Some(&s.device);
+                            if ui.selectable_label(on, s.label(&screens)).clicked() && !on {
+                                self.reso.device = Some(s.device.clone());
+                                self.reso.res = None;
+                                self.reso.hz = None;
+                                self.reso.scaling = Scaling::Keep;
+                            }
+                        }
+                    });
+            });
+            widgets::note(ui, &t, "Changes apply to this display only. Others are never touched.");
+        });
+
+        let Some(s) = screens.iter().find(|s| Some(&s.device) == self.reso.device.as_ref()).cloned() else {
+            return;
+        };
+        let current = match &s.current {
+            Ok(c) => *c,
+            Err(e) => {
+                card(ui, &t, |ui| widgets::error_line(ui, &t, e, "Press Refresh to read it again."));
+                return;
+            }
+        };
+
+        // Now.
+        section_header(ui, &t, "Current mode", None);
+        card(ui, &t, |ui| {
+            let native = s.native.map(|r| {
+                let best = dm::rates(&s.modes, r).first().copied();
+                match best {
+                    Some(hz) => format!("{} ({}), up to {hz} Hz", display::fmt_res(r), dm::aspect(r)),
+                    None => format!("{} ({})", display::fmt_res(r), dm::aspect(r)),
+                }
+            });
+            let scaling = match current.scaling {
+                Some(sc) => sc.label().to_string(),
+                None => "Not reported by the driver".into(),
+            };
+            let hdr = match s.hdr {
+                FeatureState::On => "On",
+                FeatureState::Off => "Off",
+                FeatureState::NotSupported => "Not supported",
+                _ => "Unknown",
+            };
+            kv_sheet(
+                ui,
+                &t,
+                ("reso_now", &s.device),
+                150.0,
+                vec![
+                    Kv::new(
+                        "Resolution and rate",
+                        Some(format!("{} ({})", current.mode.label(), dm::aspect(current.mode.res()))),
+                    )
+                    .strong(),
+                    Kv::new("Native (panel)", native).key_help("The monitor's preferred mode, from its EDID."),
+                    Kv::new("Scaling request", Some(scaling)).key_help(
+                        "Windows' request for how a lower resolution fills the screen. GPU driver settings can \
+                         override it.",
+                    ),
+                    Kv::new("HDR", Some(hdr.into())),
+                    Kv::new("Modes Windows lists", Some(s.modes.len().to_string())),
+                ],
+            );
+        });
+
+        if s.rotated() {
+            card(ui, &t, |ui| {
+                status_badge(ui, &t, "Rotated", Tone::Warning);
+                widgets::muted(
+                    ui,
+                    &t,
+                    "This display is rotated. Warden doesn't change rotated displays; use Windows Settings > System > \
+                     Display instead.",
+                );
+            });
+            self.scaling_help(ui, &t);
+            return;
+        }
+
+        // Choose a mode.
+        section_header(ui, &t, "Change", None);
+        let resolutions = dm::resolutions(&s.modes);
+        let res = self.reso.res.filter(|r| resolutions.contains(r)).unwrap_or(current.mode.res());
+        let rates = dm::rates(&s.modes, res);
+        let hz = self
+            .reso
+            .hz
+            .filter(|h| rates.contains(h))
+            .or_else(|| rates.contains(&current.mode.hz).then_some(current.mode.hz))
+            .or(rates.first().copied());
+        let mut apply = None;
+        card(ui, &t, |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Resolution").color(t.text_muted));
+                    ComboBox::from_id_salt(("reso_res", &s.device))
+                        .width(260.0)
+                        .selected_text(res_text(res, &s, current))
+                        .height(420.0)
+                        .show_ui(ui, |ui| {
+                            for r in &resolutions {
+                                if ui.selectable_label(*r == res, res_text(*r, &s, current)).clicked() {
+                                    self.reso.res = Some(*r);
+                                    self.reso.hz = None;
+                                }
+                            }
+                        });
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Refresh rate").color(t.text_muted));
+                    for r in &rates {
+                        let label = if res == current.mode.res() && *r == current.mode.hz {
+                            format!("{r} Hz (now)")
+                        } else {
+                            format!("{r} Hz")
+                        };
+                        if ui.add(chip(&t, &label, Some(*r) == hz)).clicked() {
+                            self.reso.hz = Some(*r);
+                        }
+                    }
+                });
+                if s.native.is_some_and(|(nw, nh)| res != (nw, nh) && res.0 <= nw && res.1 <= nh) {
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Scaling").color(t.text_muted));
+                        for sc in [Scaling::Keep, Scaling::Stretch, Scaling::Center, Scaling::Default] {
+                            if ui.add(chip(&t, sc.label(), self.reso.scaling == sc)).clicked() {
+                                self.reso.scaling = sc;
+                            }
+                        }
+                    });
+                    match self.reso.scaling {
+                        Scaling::Stretch => widgets::note(ui, &t, dm::NOTE_STRETCH),
+                        Scaling::Center => widgets::note(ui, &t, dm::NOTE_CENTER),
+                        _ => widgets::note(ui, &t, "Below the panel's resolution, how the image fills the screen depends on the scaling settings. See \"How scaling works\" below."),
+                    };
+                } else {
+                    // Hidden choices are never sent.
+                    self.reso.scaling = Scaling::Keep;
+                }
+                if s.native.is_some_and(|(nw, nh)| res.0 > nw || res.1 > nh) {
+                    widgets::note(
+                        ui,
+                        &t,
+                        "Above the panel's own resolution: the graphics driver renders more pixels and shrinks them \
+                         to fit (AMD Virtual Super Resolution or NVIDIA DSR). Sharper edges, more GPU load.",
+                    );
+                }
+                ui.add_space(6.0);
+                let same = hz == Some(current.mode.hz) && res == current.mode.res() && self.reso.scaling == Scaling::Keep;
+                ui.horizontal(|ui| {
+                    let mode = hz.and_then(|h| dm::find(&s.modes, res, h));
+                    if ui
+                        .add_enabled(!same && mode.is_some(), primary_button(&t, "Apply"))
+                        .on_hover_text("Shows the new mode for 15 seconds. It goes back unless you keep it.")
+                        .on_disabled_hover_text(if same {
+                            "This is the current mode. Choose a different one to apply."
+                        } else {
+                            "Windows doesn't offer this resolution at this refresh rate. Choose another refresh rate."
+                        })
+                        .clicked()
+                    {
+                        apply = mode.map(|m| Target { mode: m, scaling: self.reso.scaling });
+                    }
+                    if let Some(m) = hz.and_then(|h| dm::find(&s.modes, res, h)) {
+                        widgets::note(ui, &t, format!("{} ({})", m.label(), dm::aspect(m.res())));
+                    }
+                });
+            });
+        });
+        if let Some(target) = apply {
+            self.start_change(&s, target);
+        }
+
+        self.mode_presets_card(ui, &t, &s, current, busy);
+        self.saved_modes_card(ui, &t, &s, res, hz, busy);
+        self.scaling_help(ui, &t);
+    }
+
+    fn mode_presets_card(&mut self, ui: &mut Ui, t: &Theme, s: &Screen, current: Current, busy: bool) {
+        let presets = dm::presets(&s.modes, s.native);
+        if presets.is_empty() {
+            return;
+        }
+        section_header(ui, t, "Presets", Some("Built from the modes Windows lists for this display."));
+        let mut go = None;
+        card(ui, t, |ui| {
+            widgets::group(ui, t, |ui| {
+                for (i, p) in presets.iter().enumerate() {
+                    if i > 0 {
+                        widgets::group_rule(ui, t);
+                    }
+                    widgets::header_row(
+                        ui,
+                        |ui| {
+                            ui.label(RichText::new(&p.name).color(t.text));
+                        },
+                        |ui| {
+                            let now = p.target.mode.res() == current.mode.res()
+                                && p.target.mode.hz == current.mode.hz
+                                && (p.target.scaling == Scaling::Keep || current.scaling == Some(p.target.scaling));
+                            if now {
+                                status_badge(ui, t, "Current", Tone::Success);
+                            } else if ui.add_enabled(!busy, small_button(t, "Apply", t.accent)).clicked() {
+                                go = Some(p.target);
+                            }
+                        },
+                    );
+                }
+            });
+        });
+        if let Some(target) = go {
+            self.start_change(s, target);
+        }
+    }
+
+    fn saved_modes_card(&mut self, ui: &mut Ui, t: &Theme, s: &Screen, res: (u32, u32), hz: Option<u32>, busy: bool) {
+        section_header(ui, t, "Saved modes", Some("Your own named modes for this display."));
+        let all = self.reso.profiles.clone().unwrap_or_default();
+        let mine = dm::profiles_for(&all, s.path.as_deref(), &s.name);
+        let mut go = None;
+        let mut remove = None;
+        card(ui, t, |ui| {
+            if mine.is_empty() {
+                widgets::muted(ui, t, "None yet. Choose a mode above, name it and save it here.");
+            }
+            for p in &mine {
+                let listed = dm::find(&s.modes, p.target.mode.res(), p.target.mode.hz).is_some();
+                widgets::header_row(
+                    ui,
+                    |ui| {
+                        ui.label(RichText::new(&p.name).color(t.text));
+                        widgets::note(ui, t, p.target.describe());
+                    },
+                    |ui| {
+                        let key = ("resolution", &p.monitor_path, &p.name);
+                        if widgets::delete_with_confirm(ui, t, key, "Delete", "Yes, delete", None) {
+                            remove = Some(p.name.clone());
+                        }
+                        let b = ui
+                            .add_enabled(!busy && listed, small_button(t, "Apply", t.accent))
+                            .on_disabled_hover_text("Windows no longer lists this mode for the display.");
+                        if b.clicked() {
+                            go = Some(p.target);
+                        }
+                    },
+                );
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.reso.profile_name)
+                        .hint_text("Name, e.g. CS2 stretched")
+                        .desired_width(220.0)
+                        .margin(Margin::symmetric(8, 6)),
+                );
+                let mode = hz.and_then(|h| dm::find(&s.modes, res, h));
+                let name = self.reso.profile_name.trim().to_string();
+                let label = match mode {
+                    Some(m) => format!("Save {}", Target { mode: m, scaling: self.reso.scaling }.describe()),
+                    None => "Save".into(),
+                };
+                let why = if mode.is_none() {
+                    "Windows doesn't offer this resolution at this refresh rate. Choose another refresh rate."
+                } else {
+                    "Type a name for the preset first"
+                };
+                if ui
+                    .add_enabled(mode.is_some() && !name.is_empty(), secondary_button(t, &label))
+                    .on_disabled_hover_text(why)
+                    .clicked()
+                {
+                    if let Some(m) = mode {
+                        let mut list = all.clone();
+                        list.retain(|p| !(p.name == name && p.monitor_path == s.path));
+                        list.push(Profile {
+                            name,
+                            monitor_path: s.path.clone(),
+                            monitor: s.name.clone(),
+                            target: Target { mode: m, scaling: self.reso.scaling },
+                        });
+                        match dm::save_profiles(&list) {
+                            Ok(()) => {
+                                self.reso.profiles = Some(list);
+                                self.reso.profile_name.clear();
+                            }
+                            Err(e) => self.toast(false, format!("Couldn't save the mode: {e}")),
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(name) = remove {
+            let mut list = all;
+            list.retain(|p| !(p.name == name && (p.monitor_path == s.path || p.monitor_path.is_none())));
+            match dm::save_profiles(&list) {
+                Ok(()) => self.reso.profiles = Some(list),
+                Err(e) => self.toast(false, format!("Couldn't delete the mode: {e}")),
+            }
+        }
+        if let Some(target) = go {
+            self.start_change(s, target);
+        }
+    }
+
+    fn scaling_help(&self, ui: &mut Ui, t: &Theme) {
+        section_header(ui, t, "How scaling works", None);
+        card(ui, t, |ui| {
+            for line in [
+                "A resolution below the panel's own has to be scaled to fill the screen. Windows sends a scaling \
+                 request with the mode; whether it's followed depends on where scaling happens.",
+                "AMD Software: Settings > Display. With GPU Scaling on, the Scaling mode there (Full panel, Preserve \
+                 aspect ratio, Center) decides. With it off, the monitor scales and usually stretches.",
+                "NVIDIA Control Panel: Display > Adjust desktop size and position. \"Perform scaling on\" GPU or \
+                 Display, and the mode (Full-screen, Aspect ratio, No scaling) decide.",
+                "Many monitors also have their own aspect setting in the on-screen menu, which applies when the \
+                 monitor does the scaling.",
+                "Games in exclusive fullscreen set their own resolution while they run. Borderless and windowed \
+                 games use the desktop resolution set here.",
+            ] {
+                widgets::bullet(ui, t, line, t.text_muted);
+            }
+            widgets::note(
+                ui,
+                t,
+                "Warden never changes AMD or NVIDIA driver settings. It only sends Windows' own scaling request when \
+                 you pick one.",
+            );
+        });
+    }
+
+    fn leftover_card(&mut self, ui: &mut Ui, t: &Theme) {
+        let Some(Some(p)) = self.reso.leftover.clone() else { return };
+        if self.reso.change.is_some() {
+            return;
+        }
+        let screen = self
+            .reso
+            .screens
+            .as_ref()
+            .and_then(|v| {
+                v.iter().find(|s| s.device == p.device && (p.monitor_path.is_none() || s.path == p.monitor_path))
+            })
+            .cloned();
+        let mut put_back = false;
+        let mut dismiss = false;
+        card(ui, t, |ui| {
+            status_badge(ui, t, "Not confirmed", Tone::Warning);
+            widgets::muted(
+                ui,
+                t,
+                format!(
+                    "Warden closed while a display change was waiting: {} was changed from {} to {}. If it still \
+                     shows the new mode, you can put the old one back (with the usual countdown). A restart also \
+                     brings back the saved mode.",
+                    p.monitor,
+                    p.previous.describe(),
+                    p.new.describe()
+                ),
+            );
+            ui.horizontal(|ui| {
+                let can = screen.is_some();
+                if ui
+                    .add_enabled(can, secondary_button(t, &format!("Put back {}", p.previous.mode.label())))
+                    .on_disabled_hover_text("That display isn't connected now.")
+                    .clicked()
+                {
+                    put_back = true;
+                }
+                if ui.add(secondary_button(t, "Dismiss")).clicked() {
+                    dismiss = true;
+                }
+            });
+        });
+        if put_back {
+            if let Some(s) = screen {
+                self.start_change(&s, p.previous);
+            }
+        }
+        if put_back || dismiss {
+            dm::forget_leftover();
+            self.reso.leftover = Some(None);
+        }
+    }
+
+    /// The countdown, over every page: Enter keeps, Esc reverts.
+    pub(in crate::ui) fn resolution_modal(&mut self, ctx: &egui::Context) {
+        self.reso_poll();
+        let Some((p, deadline)) = self.reso.change.as_ref().and_then(|c| c.waiting.clone()) else { return };
+        let decided = self.reso.change.as_ref().is_some_and(|c| c.decide.is_none());
+        let t = self.theme;
+        let left = deadline.saturating_duration_since(Instant::now()).as_secs();
+        let mut choice = None;
+        egui::Modal::new(egui::Id::new("reso_modal"))
+            .backdrop_color(t.backdrop())
+            .frame(
+                Frame::new()
+                    .fill(t.floating_glass())
+                    .stroke(Stroke::new(1.0_f32, t.border))
+                    .corner_radius(10)
+                    .inner_margin(20)
+                    .shadow(t.shadow(8, 28)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(RichText::new("Keep this display mode?").font(theme::semibold(17.0)).color(t.text));
+                widgets::muted(ui, &t, format!("{}: {}", p.monitor, p.new.describe()));
+                ui.label(
+                    RichText::new(if decided {
+                        "Working…".to_string()
+                    } else {
+                        format!("Going back to {} in {left} s.", p.previous.describe())
+                    })
+                    .color(t.warning),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!decided, primary_button(&t, "Keep")).clicked() {
+                        choice = Some(Decision::Keep);
+                    }
+                    if ui
+                        .add_enabled(!decided, secondary_button(&t, "Keep until restart"))
+                        .on_hover_text("Not saved: a restart or sign-out brings back the old mode.")
+                        .clicked()
+                    {
+                        choice = Some(Decision::KeepUntilRestart);
+                    }
+                    if ui.add_enabled(!decided, secondary_button(&t, "Revert now")).clicked() {
+                        choice = Some(Decision::Revert);
+                    }
+                });
+                widgets::note(ui, &t, "Enter keeps, Esc goes back.");
+            });
+        if !decided {
+            ctx.input(|i| {
+                if i.key_pressed(Key::Enter) {
+                    choice = Some(Decision::Keep);
+                } else if i.key_pressed(Key::Escape) {
+                    choice = Some(Decision::Revert);
+                }
+            });
+        }
+        if let Some(d) = choice {
+            self.decide(d);
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+fn res_text(r: (u32, u32), s: &Screen, current: Current) -> String {
+    let mut text = format!("{} ({})", display::fmt_res(r), dm::aspect(r));
+    if Some(r) == s.native {
+        text.push_str(" · native");
+    } else if s.native.is_some_and(|(w, h)| r.0 > w || r.1 > h) {
+        text.push_str(" · above native");
+    }
+    if r == current.mode.res() {
+        text.push_str(" · now");
+    }
+    text
+}
+
+/// A read is running (the page header disables Refresh meanwhile).
+impl ResolutionState {
+    pub(super) fn reading(&self) -> bool {
+        self.loading.is_some()
+    }
+}

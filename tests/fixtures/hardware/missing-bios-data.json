@@ -1,0 +1,24 @@
+{
+  "description": "The BIOS query failed and the memory modules weren't reported (a broken WMI provider), Ryzen 5 5600X on MSI MAG B550 TOMAHAWK. BIOS and memory fields are Unknown; the usable memory total is Inferred.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": false,
+  "cim": {
+    "err": ["BIOS: Invalid class", "RAM modules: Invalid class"],
+    "cpu": [{ "Name": "AMD Ryzen 5 5600X 6-Core Processor            ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 6, "NumberOfLogicalProcessors": 12 }],
+    "gpu": [
+      { "Name": "AMD Radeon RX 9070 XT", "DriverVersion": "32.0.21025.1024", "DriverDate": "2025-05-20", "PNPDeviceID": "PCI\\VEN_1002&DEV_7550&SUBSYS_0E361002&REV_C0\\6&1B2C3D4E&0&00000019" }
+    ],
+    "cs": { "TotalPhysicalMemory": 34287177728, "Manufacturer": "Micro-Star International Co., Ltd.", "Model": "MS-7C91", "PCSystemType": 1 },
+    "board": { "Manufacturer": "Micro-Star International Co., Ltd.", "Product": "MAG B550 TOMAHAWK (MS-7C91)" },
+    "os": { "Caption": "Microsoft Windows 10 Home", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["AMD Radeon RX 9070 XT", 17179869184]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 5 5600X 6-Core Processor",
+    "gpus": ["AMD Radeon RX 9070 XT"], "integrated": [false],
+    "board_brand": "MSI", "board_model": "MAG B550 TOMAHAWK (MS-7C91)", "chipset": "B550", "socket": "AM4",
+    "bios_version": null, "memory_gb": 32, "modules": null, "slots": null, "channels": null, "kind": null,
+    "rated_mts": null, "running_mts": null, "form_factor": "Desktop", "system_model": "MS-7C91"
+  }
+}

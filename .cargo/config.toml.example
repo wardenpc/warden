@@ -1,0 +1,8 @@
+# Optional local build config. Only needed if MinGW-w64's dlltool.exe is NOT
+# on your PATH (for example a WinLibs install you didn't add to PATH).
+#
+# Copy this file to .cargo/config.toml (which is git-ignored) and point the
+# path at your own MinGW-w64 bin folder. Backslashes must be doubled.
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "dlltool=C:\\path\\to\\mingw64\\bin\\dlltool.exe"]

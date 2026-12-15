@@ -1,0 +1,12 @@
+# SYNTHETIC test fixture: no timestamp and no Dropped column
+Application,ProcessID,MsBetweenPresents,MsBetweenDisplayChange
+SyntheticGame.exe,1,10.0,NA
+SyntheticGame.exe,1,20.0,NA
+SyntheticGame.exe,1,10.0,NA
+SyntheticGame.exe,1,20.0,NA
+SyntheticGame.exe,1,10.0,NA
+SyntheticGame.exe,1,20.0,NA
+SyntheticGame.exe,1,10.0,NA
+SyntheticGame.exe,1,20.0,NA
+SyntheticGame.exe,1,10.0,NA
+SyntheticGame.exe,1,20.0,NA

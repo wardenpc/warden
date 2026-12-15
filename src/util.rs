@@ -1,0 +1,741 @@
+//! Shared helpers: hidden process execution, admin detection, data directory.
+
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The Windows system folder (normally C:\Windows\System32), from the API
+/// rather than the environment, which the caller's parent controls.
+pub fn system_dir() -> PathBuf {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), 260) };
+    if n == 0 || n as usize >= buf.len() {
+        return PathBuf::from(r"C:\Windows\System32");
+    }
+    PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]))
+}
+
+/// The Windows folder (normally C:\Windows), from the API.
+pub fn windows_dir() -> PathBuf {
+    let mut buf = [0u16; 260];
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(buf.as_mut_ptr(), 260) };
+    if n == 0 || n as usize >= buf.len() {
+        return PathBuf::from(r"C:\Windows");
+    }
+    PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]))
+}
+
+/// Pure: where a Windows tool Warden runs lives, given the system and Windows
+/// folders. Bare names are never handed to the process launcher, which looks
+/// in Warden's own folder first: a planted `powershell.exe` next to a
+/// portable copy would otherwise run, elevated if Warden is (audit P3).
+/// Paths that already contain a folder are kept as they are.
+pub(crate) fn tool_path_in(program: &str, system: &std::path::Path, windows: &std::path::Path) -> PathBuf {
+    if program.contains('\\') || program.contains('/') {
+        return PathBuf::from(program);
+    }
+    let lower = program.to_ascii_lowercase();
+    let file = if lower.ends_with(".exe") { lower } else { format!("{lower}.exe") };
+    match file.as_str() {
+        "powershell.exe" => system.join(r"WindowsPowerShell\v1.0\powershell.exe"),
+        "explorer.exe" => windows.join("explorer.exe"),
+        _ => system.join(file),
+    }
+}
+
+/// [`tool_path_in`] for this PC.
+pub fn tool_path(program: &str) -> PathBuf {
+    tool_path_in(program, &system_dir(), &windows_dir())
+}
+
+/// A known folder from the Known Folder API (not the environment, which the
+/// parent process controls).
+pub fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+    // SAFETY: SHGetKnownFolderPath allocates a NUL-terminated wide string that
+    // is read, then freed with CoTaskMemFree (also required on failure).
+    unsafe {
+        let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
+        let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p);
+        let out = if hr >= 0 && !p.is_null() {
+            let mut len = 0usize;
+            while *p.add(len) != 0 {
+                len += 1;
+            }
+            Some(PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(p, len))))
+        } else {
+            None
+        };
+        if !p.is_null() {
+            CoTaskMemFree(p as *const std::ffi::c_void);
+        }
+        out
+    }
+}
+
+/// Windows PowerShell's module folders that only administrators can change.
+/// The per-user one (Documents\WindowsPowerShell\Modules) is left out: in an
+/// elevated Warden, a module planted there by any program the user runs
+/// would load with administrator rights (audit M2).
+pub(crate) fn system_module_path(system: &std::path::Path, program_files: &std::path::Path) -> String {
+    format!(
+        "{};{}",
+        program_files.join(r"WindowsPowerShell\Modules").display(),
+        system.join(r"WindowsPowerShell\v1.0\Modules").display()
+    )
+}
+
+/// The environment Warden gives the Windows tools it starts: only what they
+/// need, built from Windows' own APIs. The inherited environment is dropped:
+/// variables like PSModulePath, PATH, COR_PROFILER, COMPLUS_* and DOTNET_*
+/// decide what code a tool loads, and the user's programs control them
+/// (audit M2). Elevated, temporary files go to Windows' Temp folder rather than
+/// the user's.
+pub(crate) fn tool_env() -> Vec<(&'static str, std::ffi::OsString)> {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles};
+    let system = system_dir();
+    let windows = windows_dir();
+    let program_files = known_folder(&FOLDERID_ProgramFiles).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    let program_data = known_folder(&FOLDERID_ProgramData).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    let drive = windows.to_string_lossy().chars().take(2).collect::<String>();
+    let temp = if is_admin() { windows.join("Temp") } else { std::env::temp_dir() };
+    let path = format!(
+        "{};{};{};{}",
+        system.display(),
+        windows.display(),
+        system.join("Wbem").display(),
+        system.join(r"WindowsPowerShell\v1.0").display()
+    );
+    let s = |v: &std::path::Path| v.as_os_str().to_owned();
+    vec![
+        ("SystemRoot", s(&windows)),
+        ("windir", s(&windows)),
+        ("SystemDrive", drive.into()),
+        ("ComSpec", s(&system.join("cmd.exe"))),
+        ("PATH", path.into()),
+        ("PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC".into()),
+        ("PSModulePath", system_module_path(&system, &program_files).into()),
+        ("ProgramFiles", s(&program_files)),
+        ("ProgramData", s(&program_data)),
+        ("ALLUSERSPROFILE", s(&program_data)),
+        ("OS", "Windows_NT".into()),
+        ("PROCESSOR_ARCHITECTURE", "AMD64".into()),
+        ("TEMP", s(&temp)),
+        ("TMP", s(&temp)),
+    ]
+}
+
+/// A Windows tool (by fixed system path, see [`tool_path`]) with no console
+/// window and the clean environment of [`tool_env`]. Every tool Warden runs
+/// for its work goes through this.
+pub fn tool_command(program: &str) -> Command {
+    let mut c = Command::new(tool_path(program));
+    c.creation_flags(CREATE_NO_WINDOW).env_clear().envs(tool_env());
+    c
+}
+
+/// Put in front of every PowerShell script Warden runs: module lookups see
+/// only the administrator-only module folders even if PowerShell itself added
+/// the per-user one at startup (audit M2).
+pub(crate) fn powershell_prelude() -> String {
+    use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
+    let pf = known_folder(&FOLDERID_ProgramFiles).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    format!("$env:PSModulePath = '{}'; ", system_module_path(&system_dir(), &pf).replace('\'', "''"))
+}
+
+/// Run a program without flashing a console window. Returns stdout on success.
+pub fn run_hidden(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = tool_command(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        Ok(stdout)
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        Err(format!("{program} failed: {} {}", stderr.trim(), stdout.trim()))
+    }
+}
+
+/// Run a PowerShell script (no profile, hidden window). Returns stdout.
+pub fn powershell(script: &str) -> Result<String, String> {
+    let script = format!("{}{script}", powershell_prelude());
+    run_hidden("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
+}
+
+/// Like [`powershell`], but gives up (and kills the process it started) after
+/// `timeout`. For reads whose caller must never wait indefinitely.
+pub fn powershell_timeout(script: &str, timeout: std::time::Duration) -> Result<String, String> {
+    let script = format!("{}{script}", powershell_prelude());
+    run_hidden_timeout(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script],
+        timeout,
+    )
+}
+
+/// [`run_hidden`] with a deadline. Output is drained on helper threads so a
+/// chatty child can't block on a full pipe; on timeout only the child this
+/// call started is killed.
+pub fn run_hidden_timeout(program: &str, args: &[&str], timeout: std::time::Duration) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = tool_command(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let drain = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out_t = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let err_t = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} did not finish within {} s", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(e) => return Err(format!("{program}: {e}")),
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
+    let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
+    if status.success() {
+        Ok(stdout)
+    } else {
+        Err(format!("{program} failed: {} {}", stderr.trim(), stdout.trim()))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Per-test data folder: end-to-end tests point backups and History at a
+    /// throwaway folder, never the real %LOCALAPPDATA%\Warden.
+    static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Use a throwaway data folder for the current test thread until the guard
+/// drops (the folder is deleted then).
+#[cfg(test)]
+pub fn scratch_data_dir(tag: &str) -> ScratchDir {
+    let dir = std::env::temp_dir().join(format!("warden-test-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    TEST_DATA_DIR.with(|d| *d.borrow_mut() = Some(dir.clone()));
+    ScratchDir(dir)
+}
+
+/// The current test thread's throwaway data folder, if any.
+#[cfg(test)]
+pub fn test_data_dir() -> Option<PathBuf> {
+    TEST_DATA_DIR.with(|d| d.borrow().clone())
+}
+
+#[cfg(test)]
+pub struct ScratchDir(pub PathBuf);
+
+#[cfg(test)]
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        TEST_DATA_DIR.with(|d| *d.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// %LOCALAPPDATA%\Warden (created if missing). Backups live here.
+pub fn data_dir() -> PathBuf {
+    // Inside the administrator helper per-user files are never used (A2).
+    if crate::helper::sealed() {
+        return PathBuf::from(crate::helper::SEALED_DATA_DIR);
+    }
+    #[cfg(test)]
+    if let Some(dir) = TEST_DATA_DIR.with(|d| d.borrow().clone()) {
+        let _ = std::fs::create_dir_all(&dir);
+        return dir;
+    }
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("Warden");
+    // The helper reading 0.6's files never creates the folder (audit A2-03).
+    if !crate::helper::pre_seal() {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    dir
+}
+
+/// The SID of the account this process runs as ("S-1-5-21-..."), from the
+/// process token. None if it can't be read.
+pub fn current_user_sid() -> Option<String> {
+    // SAFETY: the pseudo-handle of the current process needs no closing.
+    process_user_sid(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() })
+}
+
+/// The account signed in to this desktop: the owner of the shell (Explorer).
+/// None if there is no shell window or its owner can't be read.
+pub fn desktop_user_sid() -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    // SAFETY: plain queries; the process handle is closed below.
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(shell, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let sid = process_user_sid(h);
+        CloseHandle(h);
+        sid
+    }
+}
+
+/// Audit C9: Warden runs as another account than the one signed in (a
+/// standard user chose "Run as administrator" and typed an administrator's
+/// credentials). Per-user settings would then change that administrator's
+/// settings, not the user's. False when either side can't be read.
+pub fn runs_as_other_account() -> bool {
+    static R: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *R.get_or_init(|| matches!((current_user_sid(), desktop_user_sid()), (Some(a), Some(b)) if a != b))
+}
+
+/// The message for a per-user change refused under [`runs_as_other_account`].
+pub const OTHER_ACCOUNT: &str = "Warden is running as a different account than the one signed in, so this setting \
+     would change that account's settings, not yours. Close Warden and open it normally (not with \"Run as \
+     administrator\"); Warden asks for administrator permission only when a change needs it.";
+
+fn process_user_sid(process: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    // SAFETY: token handle closed below; buffer sized by the first call; the
+    // string from ConvertSidToStringSidW is freed with LocalFree.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut len = 0u32;
+        GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut len);
+        let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
+        let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), len, &mut len);
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut s: windows_sys::core::PWSTR = std::ptr::null_mut();
+        if ConvertSidToStringSidW(user.User.Sid, &mut s) == 0 || s.is_null() {
+            return None;
+        }
+        let mut n = 0usize;
+        while *s.add(n) != 0 {
+            n += 1;
+        }
+        let out = String::from_utf16_lossy(std::slice::from_raw_parts(s, n));
+        LocalFree(s.cast());
+        Some(out)
+    }
+}
+
+/// True when the process runs elevated (needed for HKLM / DNS changes).
+/// A `WARDEN_TEST_INSTANCE` run: an on-screen test build beside a running Warden,
+/// with its own instance name and a scratch backup store. Only in builds made
+/// with `--features test-instance`, never in an elevated process, where it
+/// would move the protected store into a folder the user can write (audit M3),
+/// and only when the data folder is a scratch one. With `LOCALAPPDATA` left at
+/// the account's real folder (read from the Known Folder API, not the
+/// environment) the build runs as plain Warden and no test hook is active.
+pub fn test_instance() -> bool {
+    cfg!(feature = "test-instance")
+        && std::env::var_os(TEST_INSTANCE_VAR).is_some()
+        && !is_admin()
+        && scratch_data_folder()
+}
+
+/// Whether [`data_dir`] is not the account's real Warden folder (worked out
+/// once: neither changes while Warden runs).
+fn scratch_data_folder() -> bool {
+    static SCRATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SCRATCH.get_or_init(|| {
+        let real = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).map(|p| p.join("Warden"));
+        is_scratch_folder(&data_dir(), real.as_deref())
+    })
+}
+
+/// Pure part of [`scratch_data_folder`]: true only when the real folder is
+/// known and `data` is another folder (case and trailing slashes ignored).
+pub fn is_scratch_folder(data: &std::path::Path, real: Option<&std::path::Path>) -> bool {
+    let key = |p: &std::path::Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    real.is_some_and(|real| key(data) != key(real))
+}
+
+pub const TEST_INSTANCE_VAR: &str = "WARDEN_TEST_INSTANCE";
+
+/// A simulated hardware profile (JSON, see `hw_profile::SimulatedFile`) that
+/// replaces the detected hardware. Only in a [`test_instance`] run of a debug
+/// build: never in an optimized build (even one made with the test-instance
+/// feature) and never elevated. Simulated readings are not hardware validation.
+pub fn test_hardware() -> Option<PathBuf> {
+    if !test_instance() || !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var_os(TEST_HARDWARE_VAR).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+pub const TEST_HARDWARE_VAR: &str = "WARDEN_TEST_HARDWARE";
+
+pub fn is_admin() -> bool {
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+/// Window property the running instance sets on its own window, so a second
+/// launch finds Warden's window and not some other window titled "Warden".
+pub const INSTANCE_PROP: &str = "Warden.Instance";
+/// Registered window message a second launch posts to a running instance that
+/// is hidden in the notification area, asking it to show itself. Handled by the
+/// tray (ui/tray); harmless if nothing handles it.
+pub const RESTORE_MSG: &str = "Warden.Restore";
+
+/// `RegisterWindowMessageW(RESTORE_MSG)` (same value in every process).
+pub fn restore_message_id() -> u32 {
+    let name = wide(RESTORE_MSG);
+    // SAFETY: valid NUL-terminated string.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW(name.as_ptr()) }
+}
+
+/// Standard Windows "Open" dialog for choosing a game executable. Blocking
+/// (call from a worker thread). Returns the chosen file's full path; the
+/// dialog itself neither opens nor runs it. None if cancelled.
+pub fn pick_exe() -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let filter: Vec<u16> = "Programs (*.exe)\0*.exe\0\0".encode_utf16().collect();
+    let title = wide("Choose a game executable");
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: all pointers outlive the call; buffer length is passed in nMaxFile.
+    let ok = unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        GetOpenFileNameW(&mut ofn) != 0
+    };
+    if !ok {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+}
+
+/// Standard Windows folder picker. Blocking (call from a worker thread).
+/// Returns the chosen folder; nothing in it is opened or listed. None if
+/// cancelled or not a file system folder.
+pub fn pick_folder(title: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NEWDIALOGSTYLE, BIF_NONEWFOLDERBUTTON, BIF_RETURNONLYFSDIRS,
+        BROWSEINFOW,
+    };
+    let title = wide(title);
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: COM is initialised for this worker thread only and released
+    // below; all pointers outlive the calls; the ID list is freed by CoTaskMemFree.
+    unsafe {
+        let init = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let mut bi: BROWSEINFOW = std::mem::zeroed();
+        bi.lpszTitle = title.as_ptr();
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+        let pidl = SHBrowseForFolderW(&bi);
+        let ok = !pidl.is_null() && SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) != 0;
+        if !pidl.is_null() {
+            CoTaskMemFree(pidl as _);
+        }
+        if init >= 0 {
+            CoUninitialize();
+        }
+        ok.then(|| buf_to_path(&buf))
+    }
+}
+
+/// Build a double-NUL-terminated OPENFILENAME filter from (label, pattern) pairs.
+fn dialog_filter(filters: &[(&str, &str)]) -> Vec<u16> {
+    let mut s = String::new();
+    for (label, pattern) in filters {
+        s.push_str(label);
+        s.push('\0');
+        s.push_str(pattern);
+        s.push('\0');
+    }
+    s.push('\0');
+    s.encode_utf16().collect()
+}
+
+/// Standard "Open" dialog for one existing file. Blocking (worker thread).
+/// Returns the full path, or None if cancelled. The file is not opened here.
+pub fn pick_open_file(title: &str, filters: &[(&str, &str)]) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let filter = dialog_filter(filters);
+    let title = wide(title);
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: all pointers outlive the call; buffer length is passed in nMaxFile.
+    let ok = unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        GetOpenFileNameW(&mut ofn) != 0
+    };
+    ok.then(|| buf_to_path(&buf))
+}
+
+/// Standard "Save As" dialog. Blocking (worker thread). `default_name` is the
+/// suggested file name; `default_ext` (no dot) is appended if the user types
+/// none. Windows asks before overwriting an existing file. Returns the full
+/// path, or None if cancelled. Nothing is written here.
+pub fn pick_save_file(title: &str, default_name: &str, filters: &[(&str, &str)], default_ext: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let filter = dialog_filter(filters);
+    let title = wide(title);
+    let ext = wide(default_ext);
+    let mut buf = vec![0u16; 32_768];
+    for (i, c) in sanitize_file_name(default_name).encode_utf16().take(buf.len() - 1).enumerate() {
+        buf[i] = c;
+    }
+    // SAFETY: all pointers outlive the call; buffer length is passed in nMaxFile.
+    let ok = unsafe {
+        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = buf.as_mut_ptr();
+        ofn.nMaxFile = buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.lpstrDefExt = ext.as_ptr();
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        GetSaveFileNameW(&mut ofn) != 0
+    };
+    ok.then(|| buf_to_path(&buf))
+}
+
+fn buf_to_path(buf: &[u16]) -> PathBuf {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// Make a user-supplied title safe as a suggested file name: Windows-reserved
+/// characters and control characters become '_', length is capped, and an
+/// empty result becomes "export".
+pub fn sanitize_file_name(name: &str) -> String {
+    let mut s: String =
+        name.chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .take(120)
+            .collect();
+    s = s.trim().trim_end_matches('.').trim().to_string();
+    if s.is_empty() {
+        "export".into()
+    } else {
+        s
+    }
+}
+
+/// UTF-16, NUL-terminated string for Win32 calls.
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_filter_is_double_nul_terminated() {
+        let f = dialog_filter(&[("CSV files (*.csv)", "*.csv")]);
+        let s = String::from_utf16(&f).unwrap();
+        assert_eq!(s, "CSV files (*.csv)\0*.csv\0\0");
+    }
+
+    #[test]
+    fn file_names_are_sanitized() {
+        assert_eq!(sanitize_file_name("Before: CS2 / 1440p?"), "Before_ CS2 _ 1440p_");
+        assert_eq!(sanitize_file_name("  ...  "), "export");
+        assert_eq!(sanitize_file_name("run."), "run");
+        assert_eq!(sanitize_file_name("a\u{7}b"), "a_b");
+        assert_eq!(sanitize_file_name(&"x".repeat(500)).len(), 120);
+    }
+
+    /// Audit M2: the tools Warden starts get only a fixed set of variables, and
+    /// PowerShell only the administrator-only module folders.
+    #[test]
+    fn tools_get_a_minimal_environment() {
+        let env = tool_env();
+        let names: Vec<&str> = env.iter().map(|(k, _)| *k).collect();
+        for bad in
+            ["COR_ENABLE_PROFILING", "COR_PROFILER", "COMPLUS_", "DOTNET_", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
+        {
+            assert!(!names.iter().any(|n| n.starts_with(bad)), "{bad} is passed on");
+        }
+        let get = |k: &str| env.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string_lossy().into_owned()).unwrap();
+        let sys = system_dir().to_string_lossy().to_lowercase();
+        assert!(get("PSModulePath").to_lowercase().contains(&sys));
+        let docs = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents).unwrap();
+        let docs = docs.to_string_lossy().to_lowercase();
+        for v in ["PSModulePath", "PATH"] {
+            assert!(!get(v).to_lowercase().contains(&docs), "{v} contains Documents");
+            for part in get(v).split(';') {
+                let p = std::path::Path::new(part);
+                assert!(p.is_absolute(), "{v}: {part}");
+            }
+        }
+        assert!(powershell_prelude().starts_with("$env:PSModulePath = '"));
+        let src = include_str!("util.rs");
+        assert!(src.contains(".env_clear().envs(tool_env())"), "tool_command clears the environment first");
+    }
+
+    /// Every PowerShell launch (three places) goes through the clean
+    /// environment and the prelude.
+    #[test]
+    fn every_powershell_launch_is_clean() {
+        for (name, src) in [("sysinfo.rs", include_str!("sysinfo.rs")), ("repair.rs", include_str!("repair.rs"))] {
+            assert!(
+                !src.contains("Command::new(crate::util::tool_path"),
+                "{name} starts a tool with the inherited environment"
+            );
+        }
+        let sys = include_str!("sysinfo.rs");
+        assert!(sys.contains("powershell_prelude()"));
+        let util = include_str!("util.rs");
+        assert_eq!(util.matches("format!(\"{}{script}\", powershell_prelude())").count(), 2);
+    }
+
+    /// Sandbox only (it writes the account's Documents and sets variables).
+    /// A module planted where any program the user runs can write
+    /// (Documents\WindowsPowerShell\Modules) with the same name as a Windows
+    /// module, and .NET profiler variables, don't reach Warden's PowerShell.
+    #[test]
+    #[ignore]
+    fn e2e_planted_powershell_module_is_not_loaded() {
+        let docs = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents).unwrap();
+        let dir = docs.join(r"WindowsPowerShell\Modules\DnsClient");
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = std::env::temp_dir().join("warden-m2-planted-module-ran.txt");
+        let _ = std::fs::remove_file(&marker);
+        std::fs::write(
+            dir.join("DnsClient.psm1"),
+            format!(
+                "Set-Content -Path '{}' -Value ran\nfunction Get-DnsClientServerAddress {{ 'planted' }}\nExport-ModuleMember -Function *\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::env::set_var("COR_ENABLE_PROFILING", "1");
+        std::env::set_var("PSModulePath", docs.join(r"WindowsPowerShell\Modules"));
+        let out = powershell(
+            "Get-DnsClientServerAddress -AddressFamily IPv4 | Out-Null; \
+             (Get-Command Get-DnsClientServerAddress).Module.ModuleBase; \
+             \"COR=$env:COR_ENABLE_PROFILING\"",
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out.unwrap();
+        let ran = marker.exists();
+        let _ = std::fs::remove_file(&marker);
+        println!("{out}");
+        assert!(!ran, "the planted module ran");
+        let base = out.lines().next().unwrap_or("").to_lowercase();
+        assert!(base.starts_with(&system_dir().to_string_lossy().to_lowercase()), "module from {base}");
+        assert!(out.contains("COR=") && !out.contains("COR=1"), "profiler variable reached PowerShell");
+    }
+
+    /// Test hooks never run on the account's real data folder (review M1).
+    #[test]
+    fn a_test_instance_needs_a_scratch_data_folder() {
+        use std::path::Path;
+        let real = Path::new(r"C:\Users\a\AppData\Local\Warden");
+        assert!(!is_scratch_folder(real, Some(real)));
+        assert!(!is_scratch_folder(Path::new(r"c:\users\A\appdata\local\warden\"), Some(real)));
+        assert!(!is_scratch_folder(Path::new(r"C:\Temp\scratch\Warden"), None), "real folder unknown: refuse");
+        assert!(is_scratch_folder(Path::new(r"C:\Temp\scratch\Warden"), Some(real)));
+        let src = include_str!("util.rs");
+        let at = src.find("pub fn test_instance()").unwrap();
+        assert!(src[at..at + 300].contains("&& scratch_data_folder()"));
+    }
+
+    /// Audit M3: only `test_instance()` may honour the variable (the helper
+    /// only reads it to refuse), and normal builds never do.
+    #[test]
+    fn the_test_switch_is_read_in_one_place_and_absent_from_normal_builds() {
+        if !cfg!(feature = "test-instance") {
+            assert!(!test_instance());
+        }
+        let sources = [
+            ("main.rs", include_str!("main.rs")),
+            ("protected.rs", include_str!("protected.rs")),
+            ("backup.rs", include_str!("backup.rs")),
+            ("revert.rs", include_str!("revert.rs")),
+            ("helper/mod.rs", include_str!("helper/mod.rs")),
+        ];
+        let direct = format!("var_os(\"{TEST_INSTANCE_VAR}\")");
+        for (name, src) in sources {
+            assert!(!src.contains(&direct), "{name} reads {TEST_INSTANCE_VAR} directly");
+        }
+        let helper = include_str!("helper/mod.rs");
+        let at = helper.find("var_os(crate::util::TEST_INSTANCE_VAR)").expect("the helper refuses the switch");
+        assert!(helper[at..].lines().nth(1).unwrap().contains("return EXIT_BAD_ARGS"));
+    }
+}
+
+#[cfg(test)]
+mod tool_path_tests {
+    use super::tool_path_in;
+    use std::path::Path;
+
+    #[test]
+    fn windows_tools_resolve_to_the_system_folders() {
+        let sys = Path::new(r"C:\Windows\System32");
+        let win = Path::new(r"C:\Windows");
+        let p = |n| tool_path_in(n, sys, win).display().to_string();
+        assert_eq!(p("powercfg"), r"C:\Windows\System32\powercfg.exe");
+        assert_eq!(p("SFC.EXE"), r"C:\Windows\System32\sfc.exe");
+        assert_eq!(p("powershell.exe"), r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert_eq!(p("explorer.exe"), r"C:\Windows\explorer.exe");
+        assert_eq!(p(r"C:\Tools\x.exe"), r"C:\Tools\x.exe", "explicit paths are kept");
+        assert!(super::system_dir().join("kernel32.dll").exists(), "the API-reported system folder is real");
+    }
+}

@@ -1,0 +1,528 @@
+{
+  "settings": [
+    {
+      "id": "bios_update",
+      "order": 10,
+      "name": "BIOS version",
+      "class": "optional",
+      "status": { "computed": "bios_update" },
+      "what": "The board's firmware. Updates add support for newer processors and fix memory and stability problems (AMD's AGESA and Intel's microcode arrive this way).",
+      "benefit": "Fixes and processor support; on dual-die X3D processors AMD's game steering needs a recent AGESA.",
+      "risks": "A failed update can leave the board unable to start; follow the maker's instructions exactly, on mains power, and keep the PC on until it finishes. An update resets BIOS settings to defaults.",
+      "start": "Update only when the maker's notes list a fix you need or support for your processor.",
+      "leave_default": "If the PC is stable and the notes list nothing relevant to you, there's no need to update.",
+      "check": "Warden shows the version and date on this page after the restart.",
+      "sources": [
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-bios",
+          "title": "Microsoft Learn: Win32_BIOS class",
+          "published": null,
+          "category": "official"
+        }
+      ]
+    },
+    {
+      "id": "memory_profile",
+      "order": 20,
+      "name": "Memory profile (EXPO or XMP)",
+      "class": "recommended",
+      "status": { "computed": "memory_profile" },
+      "what": "Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.",
+      "benefit": "Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on Ryzen 9000 going from DDR5-5600 to DDR5-6000 at the same timings; from slower standard-speed memory the difference can be larger (PCGH: up to about 14% in single games on a Ryzen 7 9850X3D from DDR5-4800). On Ryzen 7000 and 9000, DDR5-6000 is the speed AMD and reviewers recommend.",
+      "risks": "The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS.",
+      "start": "Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.",
+      "leave_default": "Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.",
+      "check": "Warden compares the running speed with the modules' rating on this page and on Diagnostics.",
+      "sources": [
+        {
+          "url": "https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory",
+          "title": "LTT Labs: AMD EXPO ultra-low latency memory",
+          "published": "2026-09-04",
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/",
+          "title": "ComputerBase: Ryzen 9000 gaming performance with DDR5-5600, 6000 and 8000",
+          "published": "2024-08-14",
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/",
+          "title": "PC Games Hardware: Ryzen 7 9850X3D with DDR5-4800, 5600 and 6000",
+          "published": "2026-01-28",
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-physicalmemory",
+          "title": "Microsoft Learn: Win32_PhysicalMemory class",
+          "published": null,
+          "category": "official"
+        }
+      ]
+    },
+    {
+      "id": "rebar",
+      "order": 30,
+      "name": "Resizable BAR (Smart Access Memory)",
+      "class": "optional",
+      "status": { "computed": "rebar" },
+      "what": "Lets the processor reach all of the graphics card's memory at once instead of in 256 MB windows. AMD calls it Smart Access Memory.",
+      "benefit": "Game-dependent: from a slight loss to about 6% more in tests of earlier Radeon and GeForce cards. Intel Arc cards need it.",
+      "risks": "Needs UEFI boot with CSM off. Some boards turn Above 4G Decoding on with it; both are needed.",
+      "start": "Turn on Above 4G Decoding and Re-Size BAR Support.",
+      "leave_default": "Leave it if Windows starts in legacy (CSM) mode, or if a game you play runs worse with it.",
+      "check": "AMD Software or the NVIDIA Control Panel shows whether it is active. Warden can't read it.",
+      "sources": [
+        {
+          "url": "https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html",
+          "title": "Intel support: enabling Resizable BAR for Intel Arc graphics",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance",
+          "title": "TechPowerUp: AMD Smart Access Memory performance (22 games)",
+          "published": null,
+          "category": "independent_measurement"
+        }
+      ]
+    },
+    {
+      "id": "pbo",
+      "order": 40,
+      "name": "Precision Boost Overdrive (boost override)",
+      "class": "optional",
+      "applies": { "cpu_vendor": ["amd"], "platform": ["am5", "am4"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "applies": { "cpu_model": ["9800X3D"] },
+            "kind": "suggested",
+            "text": "Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power."
+          },
+          {
+            "applies": { "cpu_model": ["5800X3D"] },
+            "kind": "keep",
+            "text": "AMD launched the Ryzen 7 5800X3D without overclocking or Precision Boost Overdrive support (ComputerBase), so your board may not offer it for this processor. Leave it as it is."
+          },
+          {
+            "applies": { "cpu_model": ["7950X3D"] },
+            "kind": "unknown",
+            "text": "PCGH measured little gain in games from Precision Boost Overdrive on your processor (Ryzen 9 7950X3D); most of the gain in their tuning came from faster memory. If you try it, test stability."
+          },
+          {
+            "applies": { "cpu_family": ["ryzen_9000"] },
+            "kind": "unknown",
+            "text": "Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability."
+          },
+          {
+            "kind": "unknown",
+            "text": "Warden has measurements only for the Ryzen 7 9800X3D. If you try it, test stability."
+          }
+        ]
+      },
+      "what": "Lets the processor boost higher and use more power than AMD's stock limits, within what the board and cooler allow.",
+      "benefit": "About 2-4% in CPU-bound games on the Ryzen 7 9800X3D with +200 MHz (Tom's Hardware, TechPowerUp). Less on other X3D processors: PCGH measured little gain in games on the Ryzen 9 7950X3D.",
+      "risks": "About 20 W more and higher temperatures. Not every processor is stable with it; crashes or errors under load mean it should be turned off.",
+      "start": "Enabled, boost override +200 MHz, everything else on Auto.",
+      "leave_default": "Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.",
+      "check": "Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.",
+      "sources": [
+        {
+          "url": "https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html",
+          "title": "TechPowerUp: AMD Ryzen 7 9800X3D review, overclocking",
+          "published": null,
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing",
+          "title": "Tom's Hardware: Ryzen 7 9850X3D PBO overclock testing (with the 9800X3D)",
+          "published": null,
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://www.pcgameshardware.de/Ryzen-9-7950X3D-CPU-279466/Tests/Tuning-Benchmark-Review-Release-7800X3D-1414209/",
+          "title": "PC Games Hardware: Ryzen 9 7950X3D tuning (PBO, Curve Optimizer, DDR5-6000)",
+          "published": "2023-02-27",
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://www.computerbase.de/2022-04/amd-ryzen-7-5800x3d-test/3/",
+          "title": "ComputerBase: Ryzen 7 5800X3D review (no overclocking at launch)",
+          "published": "2022-04-14",
+          "category": "community"
+        }
+      ]
+    },
+    {
+      "id": "curve_optimizer",
+      "order": 50,
+      "name": "Curve Optimizer",
+      "class": "advanced",
+      "applies": { "cpu_vendor": ["amd"], "platform": ["am5", "am4"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "applies": { "cpu_model": ["5800X3D"] },
+            "kind": "keep",
+            "text": "AMD didn't enable Curve Optimizer for the Ryzen 7 5800X3D (ComputerBase, reporting AMD), so your board may not offer it for this processor. Leave it as it is."
+          },
+          {
+            "kind": "unknown",
+            "text": "Every processor tolerates a different offset, so only your own stability testing can tell. Leave it at 0 unless you will test."
+          }
+        ]
+      },
+      "what": "Lowers the voltage the processor uses at each clock, which lets it boost higher or run cooler.",
+      "benefit": "Lower temperatures and sometimes higher boost. Reviewers used -10 to -20 on all cores.",
+      "risks": "Too large an offset causes crashes, often only at light load or idle. Stability must be tested over hours with tools such as OCCT or CoreCycler.",
+      "start": "All cores, negative, -10. Test before going further.",
+      "leave_default": "Leave it at 0 unless you will test stability yourself.",
+      "check": "Not readable from Windows; stability under your own testing is the check.",
+      "sources": [
+        {
+          "url": "https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/",
+          "title": "PC Games Hardware: Ryzen 7 9800X3D RAM OC and boost override tested",
+          "published": null,
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/",
+          "title": "ComputerBase, reporting AMD: Ryzen 7000X3D get PBO and Curve Optimizer (the 5800X3D never did)",
+          "published": "2023-01-24",
+          "category": "community"
+        }
+      ]
+    },
+    {
+      "id": "perf_preset",
+      "order": 55,
+      "name": "ASRock Performance Preset",
+      "class": "advanced",
+      "applies": { "cpu_vendor": ["amd"], "platform": ["am5"], "chipset": ["B850", "X870", "X870E"], "board_vendor": ["asrock"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "kind": "unknown",
+            "text": "ASRock's BIOS guide for your board's series lists one-click presets for Precision Boost Overdrive. The Curve Optimizer presets need the same stability testing as a manual offset; PBO Enabled alone is the milder choice."
+          }
+        ]
+      },
+      "what": "ASRock's one-click choices for Precision Boost Overdrive: PBO Enabled, PBO with an 85 °C temperature limit, and PBO with a Curve Optimizer offset of -20, -30 or -40. ASRock says the options may vary, so your BIOS may show fewer.",
+      "benefit": "A quick way to try Precision Boost Overdrive without setting each value. The presets have no measurements of their own; see Precision Boost Overdrive for what reviewers measured.",
+      "risks": "More power and heat. The Curve Optimizer presets lower the voltage by a fixed amount that not every processor tolerates; crashes at light load or idle mean the offset is too large.",
+      "start": "Auto. If you try it, start with PBO Enabled or the 85 °C option before any Curve Optimizer preset.",
+      "leave_default": "Keep Auto if you won't test stability, or in small cases and with weak coolers.",
+      "check": "Not readable from Windows; higher clocks under load (Monitoring page or HWiNFO) and your own stability testing.",
+      "sources": [
+        {
+          "url": "https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf",
+          "title": "ASRock: AMD 800 Series Motherboard Software/BIOS Setup Guide, version 1.1",
+          "published": "2026-02",
+          "category": "official"
+        }
+      ]
+    },
+    {
+      "id": "cppc_preferred",
+      "order": 60,
+      "name": "CPPC Dynamic Preferred Cores",
+      "class": "optional",
+      "applies": { "cpu_vendor": ["amd"], "platform": ["am5"], "form": "desktop", "dual_ccd_x3d": true },
+      "status": {
+        "variants": [
+          {
+            "kind": "suggested",
+            "text": "Your processor has 3D V-Cache on one of its two dies. Set to Driver only if games run on the wrong die; AMD's default is Auto."
+          }
+        ]
+      },
+      "what": "Tells Windows which cores to prefer. On dual-die X3D processors, Driver lets AMD's 3D V-Cache Performance Optimizer steer games to the die with the extra cache.",
+      "benefit": "Fixes games that run on the die without the extra cache. AMD's default is Auto.",
+      "risks": "Needs AMD's chipset driver (with the 3D V-Cache Performance Optimizer) and a BIOS with AGESA 1.0.0.5c or later. Reports differ on whether Driver or Auto works better.",
+      "start": "Auto. Try Driver only if games run on the wrong die.",
+      "leave_default": "Auto, unless you see the problem.",
+      "check": "Warden's Diagnostics checks that AMD's 3D V-Cache driver is installed.",
+      "sources": [
+        {
+          "url": "https://www.msi.com/blog/how-to-boost-amd-ryzen-9-9950x3d-gaming-performance",
+          "title": "MSI blog: how to boost AMD Ryzen 9 9950X3D gaming performance",
+          "published": null,
+          "category": "official"
+        }
+      ]
+    },
+    {
+      "id": "x3d_preset",
+      "order": 65,
+      "name": "ASUS X3D Core Flex Gaming Preset",
+      "class": "leave_as_is",
+      "applies": { "cpu_vendor": ["amd"], "x3d": true, "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"], "board_vendor": ["asus"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "kind": "keep",
+            "text": "ASUS's manual describes it only as a preconfigured algorithm for X3D processors. Warden found no measurement of it, so it can't say what it changes on your processor."
+          }
+        ]
+      },
+      "what": "A preset in the Core Flex part of Ai Tweaker that, in ASUS's words, loads a preconfigured algorithm for X3D processors.",
+      "benefit": "Unknown: no independent measurement of this preset was found.",
+      "risks": "It changes processor settings that ASUS's manual doesn't list. Loading Optimized Defaults undoes it, along with everything else you changed.",
+      "start": "Leave it alone unless you want to experiment; save a BIOS profile first.",
+      "leave_default": "Keep the default if the PC runs well; there is no evidence of a gain.",
+      "check": "Not readable from Windows.",
+      "sources": [
+        {
+          "url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+          "title": "ASUS: ROG STRIX X870E Series BIOS Manual (E25598)",
+          "published": "2025-07",
+          "category": "official"
+        },
+        {
+          "url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+          "title": "ASUS: AMD 800 Series BIOS manual (E25269)",
+          "published": null,
+          "category": "official"
+        }
+      ]
+    },
+    {
+      "id": "memory_context_restore",
+      "order": 70,
+      "name": "Memory Context Restore",
+      "class": "advanced",
+      "applies": { "cpu_vendor": ["amd"], "platform": ["am5"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "kind": "unknown",
+            "text": "Only helps boot time. Reports of instability exist; turn it off again if the PC fails to boot or shows memory errors."
+          }
+        ]
+      },
+      "what": "Reuses the last memory training instead of training at every start.",
+      "benefit": "Faster starts on AM5 (reports of 40 s down to about 20 s). No effect on game performance.",
+      "risks": "Reports of instability and failed starts on some boards and kits. It doesn't help the first start after a memory profile change.",
+      "start": "Auto (the board's default).",
+      "leave_default": "Leave it on Auto if starts are acceptable or the PC is ever unstable.",
+      "check": "Start-up time; nothing to read from Windows.",
+      "sources": [
+        {
+          "url": "https://www.tomshardware.com/news/msi-updates-its-amd-x670-and-b650-mobos-to-cut-boot-times-in-half",
+          "title": "Tom's Hardware: MSI updates its X670 and B650 boards to cut boot times in half",
+          "published": null,
+          "category": "community"
+        }
+      ]
+    },
+    {
+      "id": "intel_default",
+      "order": 80,
+      "name": "Intel Default Settings profile",
+      "class": "recommended",
+      "applies": { "cpu_vendor": ["intel"], "cpu_family": ["intel_raptor_lake"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "applies": { "board_vendor": ["asus"] },
+            "kind": "suggested",
+            "text": "Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability. ASUS BIOS versions from August 2024 apply Intel Default Settings by default; check that your BIOS is at least that recent."
+          },
+          {
+            "kind": "suggested",
+            "text": "Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability."
+          }
+        ]
+      },
+      "what": "Sets power and current limits to Intel's own values instead of the board maker's higher ones.",
+      "benefit": "Stability: Intel found board power settings above its guidance contribute to instability on 13th and 14th Gen desktop processors.",
+      "risks": "Lower all-core performance than unlimited board defaults in some workloads: on a Core i9-14900K, Intel's lowest (Baseline) limits were 8-9% slower on average across apps and games than an ASUS board's unlimited defaults (HardwareLuxx, reported by PCGH).",
+      "start": "Choose Intel Default Settings (Performance, or Extreme where the board offers it), not the board's own Baseline profile, and use a BIOS with microcode 0x12F or later.",
+      "leave_default": "Doesn't apply to other generations or to laptops: Intel says 13th and 14th Gen mobile processors aren't affected.",
+      "check": "Warden's Diagnostics reads the microcode version.",
+      "sources": [
+        {
+          "url": "https://community.intel.com/t5/Mobile-and-Desktop-Processors/Intel-Core-13th-and-14th-Gen-Vmin-Shift-Instabilty-Update-New/m-p/1686948",
+          "title": "Intel Community: 13th and 14th Gen Vmin Shift instability update (microcode 0x12F)",
+          "published": "2025-05-01",
+          "category": "official"
+        },
+        {
+          "url": "https://www.asus.com/support/faq/1053456/",
+          "title": "ASUS FAQ: Intel Default Settings on Intel 600 and 700 series boards",
+          "published": "2024-08-23",
+          "category": "official"
+        },
+        {
+          "url": "https://www.pcgameshardware.de/CPU-CPU-154106/News/Instabile-Core-CPUs-mit-Werkseinstellungen-1445913/",
+          "title": "PC Games Hardware, reporting HardwareLuxx: Core i9-14900K with Intel Baseline limits",
+          "published": "2024-04-22",
+          "category": "independent_measurement"
+        }
+      ]
+    },
+    {
+      "id": "power_limits",
+      "order": 85,
+      "name": "Processor power limits (PL1 and PL2)",
+      "class": "leave_as_is",
+      "applies": { "cpu_vendor": ["intel"], "platform": ["lga1700", "lga1851"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "applies": { "cpu_family": ["intel_raptor_lake"] },
+            "kind": "keep",
+            "text": "On 13th and 14th Gen processors, use Intel's limits through the Intel Default Settings profile (see that item) rather than setting values by hand, and don't raise them."
+          },
+          {
+            "kind": "keep",
+            "text": "Warden can't read the limits from Windows. If you or a tool changed them, setting them back to Auto is the safe choice."
+          }
+        ]
+      },
+      "what": "PL1 is the power the processor may draw for long periods, PL2 the higher short-term limit. Boards often ship with limits above Intel's own values.",
+      "benefit": "Higher limits mostly help long all-core work. On a Core i9-14900K, Intel's lowest (Baseline) limits were 8-9% slower on average across apps and games than an ASUS board's unlimited defaults, at about 60 W less power (HardwareLuxx, reported by PCGH).",
+      "risks": "Raising them adds heat, fan noise and power. On 13th and 14th Gen desktop processors, board power settings above Intel's guidance contribute to instability (Intel).",
+      "start": "Auto, or the board's Intel Default Settings where it has them. Don't raise them.",
+      "leave_default": "Leave them as the board sets them unless you know they were raised.",
+      "check": "Not shown by Windows; HWiNFO shows the package power limits.",
+      "sources": [
+        {
+          "url": "https://community.intel.com/t5/Mobile-and-Desktop-Processors/Intel-Core-13th-and-14th-Gen-Vmin-Shift-Instabilty-Update-New/m-p/1686948",
+          "title": "Intel Community: 13th and 14th Gen Vmin Shift instability update (microcode 0x12F)",
+          "published": "2025-05-01",
+          "category": "official"
+        },
+        {
+          "url": "https://www.pcgameshardware.de/CPU-CPU-154106/News/Instabile-Core-CPUs-mit-Werkseinstellungen-1445913/",
+          "title": "PC Games Hardware, reporting HardwareLuxx: Core i9-14900K with Intel Baseline limits",
+          "published": "2024-04-22",
+          "category": "independent_measurement"
+        }
+      ]
+    },
+    {
+      "id": "intel_200s_boost",
+      "order": 90,
+      "name": "Intel 200S Boost",
+      "class": "optional",
+      "applies": { "cpu_vendor": ["intel"], "cpu_family": ["intel_arrow_lake_desktop"], "cpu_model": ["285K", "265K", "245K"], "platform": ["lga1851"], "chipset": ["Z890"], "form": "desktop" },
+      "status": {
+        "variants": [
+          {
+            "applies": { "cpu_model": ["285K", "265K", "245K"] },
+            "kind": "suggested",
+            "text": "Intel's 200S Boost profile supports your processor on a Z890 board with an XMP memory kit. Reviews and Intel measured about 3-7% more in games, depending on the memory kit. Intel's warranty covers it, but Intel says stability isn't guaranteed."
+          }
+        ]
+      },
+      "what": "An Intel profile built into Z890 boards that raises the fabric and die-to-die clocks and runs an XMP memory kit faster, up to DDR5-8000.",
+      "benefit": "About 3-7% in games, depending on the memory kit: Intel measured about 5%, Tom's Hardware about 7.5% going from DDR5-6400 to DDR5-8000, but only about 1% with a DDR5-7200 kit. ComputerBase found a DDR5-8000 kit with 200S Boost no faster than a DDR5-5600 kit with tight timings.",
+      "risks": "Higher temperatures and power. Stability isn't guaranteed (Intel): the profile doesn't promise that the higher clocks are reached or stable, and ComputerBase saw crashes in three games with a DDR5-8000 kit. Needs a Z890 board, a K processor and an XMP kit.",
+      "start": "Select the Intel 200S Boost preset, then test stability with the games you play.",
+      "leave_default": "Intel recommends defaults unless you want the extra performance. Keep it off if games crash with it.",
+      "check": "Not readable from Windows.",
+      "sources": [
+        {
+          "url": "https://cdrdv2-public.intel.com/857341/Intel%20Core%20Ultra%20200S%20Advocacy%20Deck_20250917.pdf",
+          "title": "Intel: Core Ultra 200S Advocacy Deck (200S Boost, warranty and Intel's game results)",
+          "published": "2025-09-17",
+          "category": "official"
+        },
+        {
+          "url": "https://game.intel.com/stories/200s-boost-overclocking-profile/",
+          "title": "Intel Gaming: the Intel 200S Boost overclocking profile",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.tomshardware.com/pc-components/cpus/we-tested-intels-unreleased-200s-boost-feature-7-percent-higher-gaming-performance-thanks-to-memory-overclocking-now-covered-by-the-warranty",
+          "title": "Tom's Hardware: Intel 200S Boost tested, about 7% higher gaming performance",
+          "published": "2025-04",
+          "category": "independent_measurement"
+        },
+        {
+          "url": "https://www.computerbase.de/artikel/arbeitsspeicher/ddr5-cudimm-test.92866/seite-2",
+          "title": "ComputerBase: DDR5 CUDIMM test on Arrow Lake, including 200S Boost",
+          "published": "2025-06-19",
+          "category": "independent_measurement"
+        }
+      ]
+    },
+    {
+      "id": "intel_apo",
+      "order": 95,
+      "name": "Intel Application Optimization (APO)",
+      "class": "optional",
+      "applies": {
+        "cpu_vendor": ["intel"],
+        "cpu_model": [
+          "285K", "270K", "265K", "250K", "245K", "14900K", "14700K", "14600K",
+          "290HX", "285HX", "275HX", "270HX", "265HX", "255HX", "245HX", "235HX", "386H", "356H", "14900HX", "14700HX"
+        ]
+      },
+      "status": {
+        "variants": [
+          {
+            "kind": "unknown",
+            "text": "Your processor is on Intel's list for Application Optimization. It works once Intel's Dynamic Tuning Technology driver from your board or PC maker is installed: Device Manager > System devices then shows Intel Innovation Platform Framework. Only games on Intel's list benefit."
+          }
+        ]
+      },
+      "what": "An Intel feature in the Dynamic Tuning Technology driver that schedules the threads of supported games across the performance and efficient cores. Intel says it changes no clocks or overclocking settings.",
+      "benefit": "Game-dependent: about 12% more in Rainbow Six Siege and 17% more in Metro Exodus on a Core i9-14900K at 1080p (The Verge, reported by Engadget). Intel says the gain depends on the system, the processor, the graphics card and the game.",
+      "risks": "Low: it's Intel's own software. Some older boards need Intel Innovation Platform Framework (sometimes labelled Intel DTT) turned on in the BIOS.",
+      "start": "If Device Manager doesn't list Intel Innovation Platform Framework, install the Dynamic Tuning Technology driver from your board or PC maker's support page. The APO app is on Intel's Download Center.",
+      "leave_default": "If the games you play aren't on Intel's list, it does nothing for them.",
+      "check": "Device Manager > System devices lists Intel Innovation Platform Framework when the driver is installed.",
+      "sources": [
+        {
+          "url": "https://www.intel.com/content/www/us/en/support/articles/000095419/processors.html",
+          "title": "Intel support: Intel Application Optimization, supported processors and setup",
+          "published": "2026-06-25",
+          "category": "official"
+        },
+        {
+          "url": "https://www.intel.com/content/www/us/en/support/articles/000098266/processors.html",
+          "title": "Intel support: games supported by Intel Application Optimization",
+          "published": "2026-06-08",
+          "category": "official"
+        },
+        {
+          "url": "https://www.engadget.com/an-overlooked-feature-for-intels-14th-gen-chips-boosts-gaming-performance-with-one-click-183335312.html",
+          "title": "Engadget, with The Verge's measurements: APO on the Core i9-14900K",
+          "published": "2023-10-25",
+          "category": "independent_measurement"
+        }
+      ]
+    },
+    {
+      "id": "keep_security",
+      "order": 100,
+      "name": "Secure Boot, TPM, virtualization and IOMMU",
+      "class": "leave_as_is",
+      "status": { "computed": "keep_security" },
+      "what": "Security features of the firmware and processor.",
+      "benefit": "Required by Windows 11 and by anti-cheat systems such as Riot Vanguard and FACEIT. They cost no meaningful performance on current hardware.",
+      "risks": "Turning any of them off, or turning CSM on, can stop games with these anti-cheats from starting and can trigger BitLocker recovery.",
+      "start": "Leave them on. Leave CSM off.",
+      "leave_default": "Always.",
+      "check": "Warden reads the Secure Boot state on this page.",
+      "sources": [
+        {
+          "url": "https://support.riotgames.com/en-us/riot/performance/vanguard-security-requirements",
+          "title": "Riot Games: Vanguard security requirements",
+          "published": "2026-05-31",
+          "category": "official"
+        },
+        {
+          "url": "https://support.faceit.com/hc/en-us/articles/23117181142556",
+          "title": "FACEIT: Windows security requirements FAQ",
+          "published": null,
+          "category": "official"
+        }
+      ]
+    }
+  ]
+}

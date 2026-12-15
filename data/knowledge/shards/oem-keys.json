@@ -1,0 +1,26 @@
+{
+  "_about": "How to enter the firmware settings on PC makers' prebuilts and laptops. Their menus differ by model, so there are no menu paths for them. Each entry says how sure it is: these were seen only in search summaries of the makers' support pages (the pages refused automated reading on 2026-12-14), so they are marked unverified and shown that way. Defaults keys were not verified and are left out. Research: docs/research/0.8-bios-intel.md, section D.",
+  "oem_keys": [
+    {
+      "maker": "Dell",
+      "match_makers": ["dell", "alienware"],
+      "enter": "Tap F2 at the Dell logo (Fn+F2 on some laptops), or F12 for the one-time boot menu, then BIOS Setup.",
+      "verified": "unverified",
+      "urls": ["https://www.dell.com/support/kbdoc/en-us/000126121"]
+    },
+    {
+      "maker": "HP",
+      "match_makers": ["hp", "hewlett-packard"],
+      "enter": "Press Esc repeatedly right after switching on for the Startup Menu, then F10 for BIOS Setup. Some older models open it with F10 directly.",
+      "verified": "unverified",
+      "urls": ["https://www.support.hp.com/us-en/document/ish_3900499-3190557-16"]
+    },
+    {
+      "maker": "Lenovo",
+      "match_makers": ["lenovo"],
+      "enter": "ThinkPad, ThinkCentre and ThinkStation: tap F1 at the logo (on some models Enter first, then F1). IdeaPad and other consumer models: F2 or Fn+F2 right after switching on, or the Novo button, then BIOS Setup.",
+      "verified": "unverified",
+      "urls": ["https://support.lenovo.com/solutions/ht500222", "https://support.lenovo.com/solutions/ht500216"]
+    }
+  ]
+}

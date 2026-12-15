@@ -1,0 +1,6 @@
+# Warden builds with the GNU toolchain (MinGW-w64), on any machine. The host
+# triple is part of the channel on purpose: plain "stable" would resolve to
+# the MSVC toolchain on machines whose rustup default host is MSVC.
+[toolchain]
+channel = "stable-x86_64-pc-windows-gnu"
+targets = ["x86_64-pc-windows-gnu"]

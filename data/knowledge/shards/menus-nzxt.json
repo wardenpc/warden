@@ -1,0 +1,23 @@
+{
+  "_about": "NZXT N7 B650E menu paths from NZXT's UEFI/BIOS Guide support articles (web pages, no page numbers). The N7 B650E and N7 B550 board manuals have no BIOS chapter.",
+  "menu_paths": [
+    {
+      "setting": "memory_profile",
+      "vendor": "nzxt",
+      "applies": { "platform": ["am5"], "chipset": ["B650E"] },
+      "path": "Overclocking > DRAM Profile Configuration > DRAM Profile Setting (AMD EXPO, XMP or DOCP profiles)",
+      "manual_url": "https://support.nzxt.com/hc/en-us/articles/23408027260699",
+      "page": "web article: N7 B650E UEFI/BIOS Guide, Overclocking",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "nzxt",
+      "applies": { "platform": ["am5"], "chipset": ["B650E"] },
+      "path": "Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support (NZXT lists both as on by default)",
+      "manual_url": "https://support.nzxt.com/hc/en-us/articles/24745516726555",
+      "page": "web article: N7 B650E UEFI/BIOS Guide, Advanced Settings",
+      "verified": "documentation"
+    }
+  ]
+}

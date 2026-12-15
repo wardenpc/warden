@@ -1,0 +1,31 @@
+{
+  "description": "Laptop: OMEN by HP Laptop 16 with a Ryzen 7 7840HS, GeForce RTX 4070 Laptop GPU plus Radeon 780M, 2 x 8 GB DDR5-5600 SODIMM. Windows reports it as a mobile PC with a battery.",
+  "battery": true,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics     ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 8, "NumberOfLogicalProcessors": 16 }],
+    "gpu": [
+      { "Name": "NVIDIA GeForce RTX 4070 Laptop GPU", "DriverVersion": "32.0.15.6094", "DriverDate": "2024-08-14", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2860&SUBSYS_8A4D103C&REV_A1\\4&1C2D3E4F&0&0009" },
+      { "Name": "AMD Radeon 780M Graphics", "DriverVersion": "31.0.24033.1003", "DriverDate": "2024-06-06", "PNPDeviceID": "PCI\\VEN_1002&DEV_15BF&SUBSYS_8A4D103C&REV_C1\\4&3D4E5F60&0&0041" }
+    ],
+    "cs": { "TotalPhysicalMemory": 16337842176, "Manufacturer": "HP", "Model": "OMEN by HP Laptop 16-xf0xxx", "PCSystemType": 2 },
+    "mem": [
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 5600, "Speed": 5600, "SMBIOSMemoryType": 34, "Manufacturer": "Samsung", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMM 0", "PartNumber": "M425R1GB4BB0-CQKOL", "FormFactor": 12 },
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 5600, "Speed": 5600, "SMBIOSMemoryType": 34, "Manufacturer": "Samsung", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMM 0", "PartNumber": "M425R1GB4BB0-CQKOL", "FormFactor": 12 }
+    ],
+    "memarr": [{ "MemoryDevices": 2, "Use": 3 }],
+    "board": { "Manufacturer": "HP", "Product": "8A4D" },
+    "bios": { "Manufacturer": "AMI", "SMBIOSBIOSVersion": "F.12", "ReleaseDate": "2024-07-11" },
+    "os": { "Caption": "Microsoft Windows 11 Home", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["NVIDIA GeForce RTX 4070 Laptop GPU", 8589934592], ["AMD Radeon 780M Graphics", 536870912]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 7 7840HS w/ Radeon 780M Graphics",
+    "gpus": ["NVIDIA GeForce RTX 4070 Laptop GPU", "AMD Radeon 780M Graphics"], "integrated": [false, true],
+    "board_brand": null, "board_model": "8A4D", "chipset": null, "socket": null,
+    "bios_version": "F.12", "memory_gb": 16, "modules": 2, "slots": 2, "channels": 2, "kind": "DDR5",
+    "rated_mts": null, "running_mts": 5600, "form_factor": "Laptop", "system_model": "OMEN by HP Laptop 16-xf0xxx"
+  }
+}

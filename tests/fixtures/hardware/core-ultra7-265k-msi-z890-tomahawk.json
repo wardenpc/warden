@@ -1,0 +1,31 @@
+{
+  "description": "Core Ultra 7 265K on MSI MAG Z890 TOMAHAWK WIFI (LGA1851), GeForce RTX 5070 plus the processor's built-in graphics, 2 x 24 GB G.Skill DDR5-8200 running at 6400 MT/s (XMP off). Realistic example strings for the simulated BIOS guide matrix, not read from such a PC; the per-controller slot labels are not verified on such a board.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "Intel(R) Core(TM) Ultra 7 265K", "Manufacturer": "GenuineIntel", "NumberOfCores": 20, "NumberOfLogicalProcessors": 20 }],
+    "gpu": [
+      { "Name": "NVIDIA GeForce RTX 5070", "DriverVersion": "32.0.15.7680", "DriverDate": "2025-06-27", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2F04&SUBSYS_51141462&REV_A1\\4&1B2C3D4E&0&0008" },
+      { "Name": "Intel(R) Graphics", "DriverVersion": "32.0.101.6739", "DriverDate": "2025-04-10", "PNPDeviceID": "PCI\\VEN_8086&DEV_7D67&SUBSYS_7E321462&REV_06\\3&11583659&0&10" }
+    ],
+    "cs": { "TotalPhysicalMemory": 51180044288, "Manufacturer": "Micro-Star International Co., Ltd.", "Model": "MS-7E32", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 25769803776, "ConfiguredClockSpeed": 6400, "Speed": 6400, "SMBIOSMemoryType": 34, "Manufacturer": "G Skill Intl", "BankLabel": "BANK 0", "DeviceLocator": "Controller0-ChannelA-DIMM1", "PartNumber": "F5-8200J4052F24G", "FormFactor": 8 },
+      { "Capacity": 25769803776, "ConfiguredClockSpeed": 6400, "Speed": 6400, "SMBIOSMemoryType": 34, "Manufacturer": "G Skill Intl", "BankLabel": "BANK 0", "DeviceLocator": "Controller1-ChannelA-DIMM1", "PartNumber": "F5-8200J4052F24G", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "Micro-Star International Co., Ltd.", "Product": "MAG Z890 TOMAHAWK WIFI (MS-7E32)" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "1.A60", "ReleaseDate": "2025-04-28" },
+    "os": { "Caption": "Microsoft Windows 11 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["NVIDIA GeForce RTX 5070", 12884901888], ["Intel(R) Graphics", 134217728]],
+  "expect": {
+    "cpu_vendor": "Intel", "cpu_model": "Intel(R) Core(TM) Ultra 7 265K",
+    "gpus": ["NVIDIA GeForce RTX 5070", "Intel(R) Graphics"], "integrated": [false, true],
+    "board_brand": "MSI", "board_model": "MAG Z890 TOMAHAWK WIFI (MS-7E32)", "chipset": "Z890", "socket": "LGA1851",
+    "bios_version": "1.A60", "memory_gb": 48, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR5",
+    "rated_mts": 8200, "running_mts": 6400, "form_factor": "Desktop", "system_model": "MS-7E32"
+  }
+}

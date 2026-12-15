@@ -1,0 +1,30 @@
+{
+  "description": "Ryzen 7 2700X on ASRock B450 Steel Legend (AM4), AMD Radeon VII, 2 x 8 GB G.Skill DDR4-3200. An older discrete AMD card whose name has no \"RX\" and whose PCI id isn't in Warden's chip table: the device id range says it's a card (review B L4).",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": false,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen 7 2700X Eight-Core Processor         ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 8, "NumberOfLogicalProcessors": 16 }],
+    "gpu": [
+      { "Name": "AMD Radeon VII", "DriverVersion": "31.0.12027.7000", "DriverDate": "2022-09-20", "PNPDeviceID": "PCI\\VEN_1002&DEV_66AF&SUBSYS_081E1002&REV_C1\\4&2A1B3C4D&0&0019" }
+    ],
+    "cs": { "TotalPhysicalMemory": 17112449024, "Manufacturer": "To Be Filled By O.E.M.", "Model": "To Be Filled By O.E.M.", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 3200, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "G Skill Intl", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMM 1", "PartNumber": "F4-3200C16-8GVKB", "FormFactor": 8 },
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 3200, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "G Skill Intl", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMM 1", "PartNumber": "F4-3200C16-8GVKB", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "ASRock", "Product": "B450 Steel Legend" },
+    "bios": { "Manufacturer": "American Megatrends Inc.", "SMBIOSBIOSVersion": "P4.30", "ReleaseDate": "2021-12-06" },
+    "os": { "Caption": "Microsoft Windows 10 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["AMD Radeon VII", 17163091968]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 7 2700X Eight-Core Processor",
+    "gpus": ["AMD Radeon VII"], "integrated": [false],
+    "board_brand": "ASRock", "board_model": "B450 Steel Legend", "chipset": "B450", "socket": "AM4",
+    "bios_version": "P4.30", "memory_gb": 16, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR4",
+    "rated_mts": 3200, "running_mts": 3200, "form_factor": "Desktop", "system_model": null
+  }
+}

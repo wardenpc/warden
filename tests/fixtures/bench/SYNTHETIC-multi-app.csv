@@ -1,0 +1,22 @@
+# SYNTHETIC test fixture: several applications in one capture
+Application,ProcessID,SwapChainAddress,Dropped,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange
+SyntheticGame.exe,100,0xA,0,0.0050,7.0,7.0
+SyntheticGame.exe,100,0xA,0,0.0100,7.0,7.0
+dwm.exe,200,0x0,0,0.0150,16.6,16.6
+SyntheticGame.exe,100,0xA,0,0.0200,7.0,7.0
+SyntheticGame.exe,100,0xA,0,0.0250,7.0,7.0
+Overlay.exe,300,0xB,0,0.0300,33.3,33.3
+SyntheticGame.exe,100,0xA,0,0.0350,7.0,7.0
+SyntheticGame.exe,100,0xA,0,0.0400,7.0,7.0
+dwm.exe,200,0x0,0,0.0450,16.6,16.6
+SyntheticGame.exe,100,0xA,0,0.0500,7.0,7.0
+Overlay.exe,301,0xB,0,0.0550,33.4,33.4
+SyntheticGame.exe,100,0xA,0,0.0600,7.0,7.0
+dwm.exe,200,0x0,0,0.0650,16.6,16.6
+SyntheticGame.exe,100,0xA,0,0.0700,7.0,7.0
+SyntheticGame.exe,100,0xA,0,0.0750,7.0,7.0
+Overlay.exe,300,0xB,0,0.0800,33.3,33.3
+SyntheticGame.exe,100,0xA,0,0.0850,7.0,7.0
+dwm.exe,200,0x0,0,0.0900,16.6,16.6
+Overlay.exe,301,0xB,0,0.0950,33.4,33.4
+SyntheticGame.exe,100,0xA,0,0.1000,7.0,7.0

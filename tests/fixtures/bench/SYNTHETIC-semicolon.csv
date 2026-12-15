@@ -1,0 +1,12 @@
+# SYNTHETIC test fixture: semicolon delimiter with decimal commas
+Application;ProcessID;TimeInSeconds;MsBetweenPresents;MsBetweenDisplayChange
+SyntheticGame.exe;1;0,0000;16,67;16,70
+SyntheticGame.exe;1;0,0167;16,67;16,70
+SyntheticGame.exe;1;0,0334;16,67;16,70
+SyntheticGame.exe;1;0,0501;16,67;16,70
+SyntheticGame.exe;1;0,0668;16,67;16,70
+SyntheticGame.exe;1;0,0835;16,67;16,70
+SyntheticGame.exe;1;0,1002;16,67;16,70
+SyntheticGame.exe;1;0,1169;16,67;16,70
+SyntheticGame.exe;1;0,1336;16,67;16,70
+SyntheticGame.exe;1;0,1503;16,67;16,70

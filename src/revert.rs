@@ -1,0 +1,390 @@
+//! "Revert everything": undo every change Warden has in effect. Shared by the
+//! Overview button and the uninstaller (`warden.exe --revert-all`).
+
+use crate::backup::Backup;
+use crate::{history, net_dns, priority, startup, tweaks};
+
+/// Hidden command-line options used by the installer.
+pub const FLAG_CHECK: &str = "--uninstall-check";
+pub const FLAG_REVERT: &str = "--revert-all";
+/// Installer (elevated, after install): set up the protected backup store.
+pub const FLAG_INIT_STORE: &str = "--init-store";
+/// Uninstaller (elevated, user said yes): delete Warden's data, link-safe.
+pub const FLAG_DELETE_DATA: &str = "--delete-data";
+/// Run the clean migration from Warden versions before 0.7.0 without the
+/// window (Windows Sandbox tests; the window runs it at every start).
+pub const FLAG_MIGRATE: &str = "--migrate-older";
+/// Every option the installer runs (the app must not be open for any of them).
+pub const CLI_FLAGS: [&str; 5] = [FLAG_CHECK, FLAG_REVERT, FLAG_INIT_STORE, FLAG_DELETE_DATA, FLAG_MIGRATE];
+
+/// Exit codes for the command-line options.
+pub const EXIT_NOTHING: i32 = 0;
+pub const EXIT_HAS_CHANGES: i32 = 10;
+pub const EXIT_REVERT_ERRORS: i32 = 1;
+pub const EXIT_APP_OPEN: i32 = 3;
+/// `--revert-all` undid what it could and deliberately left some entries as
+/// they are (listed in the summary): the installer shows them and recommends
+/// keeping Warden's data.
+pub const EXIT_KEPT: i32 = 11;
+/// `--delete-data` left something (listed in the summary file).
+pub const EXIT_DATA_KEPT: i32 = 12;
+
+/// True if Warden holds a backup of anything still changed, or any game
+/// priority record at all (non-Managed ones must still be listed to the user
+/// before Warden's data can be deleted; review M2/L2). A backup that can't be
+/// read whole counts: it may hold records this run can't see.
+pub fn has_active_changes() -> bool {
+    let b = Backup::load();
+    b.restore_blocker().is_some()
+        || crate::legacy::pending()
+        || !b.tweaks.is_empty()
+        || !priority::list_entries().is_empty()
+        || priority::legacy_pending()
+        || tweaks::has_backup("power_plan")
+        || !startup::backed_up_ids(&b).is_empty()
+        || net_dns::has_dns_backup()
+}
+
+/// Undo everything. Returns (no errors, human-readable summary).
+pub fn revert_everything() -> (bool, String) {
+    let (ok, _, text) = revert_everything_detailed();
+    (ok, text)
+}
+
+/// Like `revert_everything`, plus whether some entries were deliberately left
+/// unchanged (game priorities Warden can't confirm as its own).
+pub fn revert_everything_detailed() -> (bool, bool, String) {
+    // A backup that can't be read whole would look empty or partial: stop
+    // before anything is restored, and say why (never "Nothing to revert").
+    if let Some(reason) = crate::backup::restores_blocked() {
+        return (false, false, format!("Nothing was reverted. {reason}"));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = Vec::new();
+    let push_err = |errors: &mut Vec<String>, e: String| {
+        if !errors.contains(&e) {
+            errors.push(e);
+        }
+    };
+
+    // 1) Everything recorded in history: tweaks, DNS, game priorities, startup entries.
+    let mut restored = 0;
+    for (name, r) in history::revert_all() {
+        match r {
+            Ok(()) => restored += 1,
+            Err(e) => push_err(&mut errors, format!("{name}: {e}")),
+        }
+    }
+    if restored > 0 {
+        parts.push(format!("restored {restored} recorded change{}", plural(restored)));
+    }
+
+    // 2) Tweak backups not covered by history.
+    let mut ok = 0;
+    for (id, r) in tweaks::revert_all_via(crate::elevated::revert_tweak) {
+        match r {
+            Ok(()) => ok += 1,
+            Err(e) => {
+                let name = tweaks::display_name(&id).map(str::to_string);
+                push_err(&mut errors, format!("{}: {e}", name.unwrap_or(id)));
+            }
+        }
+    }
+    if ok > 0 {
+        parts.push(format!("reverted {ok} more tweak{}", plural(ok)));
+    }
+
+    // 2b) Startup entries still backed up (e.g. history file lost or cleared).
+    let mut startup_ok = 0;
+    for id in startup::backed_up_ids(&Backup::load()) {
+        match crate::elevated::restore_startup(&id) {
+            Ok(()) => startup_ok += 1,
+            Err(e) => push_err(&mut errors, format!("Startup entry: {e}")),
+        }
+    }
+    if startup_ok > 0 {
+        parts.push(format!("re-enabled {startup_ok} more startup app{}", plural(startup_ok)));
+    }
+
+    // 3) DNS, if a backup is still present.
+    if net_dns::has_dns_backup() {
+        match crate::elevated::restore_dns() {
+            Ok(()) => parts.push("restored DNS".into()),
+            Err(e) => push_err(&mut errors, format!("DNS: {e}")),
+        }
+    }
+
+    // 4) Remaining Warden game priorities: only entries whose value is still
+    //    Warden's own write are removed; the rest are listed, never touched.
+    let mut removed = 0;
+    let mut skipped: Vec<String> = Vec::new();
+    for l in priority::list_entries() {
+        match &l.state {
+            priority::State::Managed { .. } => match crate::elevated::remove_game_priority(&l.exe) {
+                Ok(()) => removed += 1,
+                Err(e) => push_err(&mut errors, format!("{}: {e}", l.exe)),
+            },
+            other => skipped.push(format!("{} ({})", l.exe, skip_reason(other))),
+        }
+    }
+    if removed > 0 {
+        parts.push(format!("removed {removed} game priorit{}", if removed == 1 { "y" } else { "ies" }));
+    }
+    if priority::legacy_pending() {
+        skipped.push(
+            "game priorities from an older version of Warden (their records couldn't be converted yet, so nothing was changed)".into(),
+        );
+    }
+    let kept = !skipped.is_empty();
+    if kept {
+        parts.push(format!("not changed: {}", skipped.join(", ")));
+    }
+
+    let mut text = if parts.is_empty() {
+        if errors.is_empty() {
+            "Nothing to revert. No Warden changes are in effect.".to_string()
+        } else {
+            "Nothing was reverted".to_string()
+        }
+    } else {
+        let joined = parts.join(", ");
+        let mut c = joined.chars();
+        match c.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            None => joined,
+        }
+    };
+    if !errors.is_empty() {
+        text.push_str(&format!(". {} error(s): {}", errors.len(), errors[0]));
+    }
+    (errors.is_empty(), kept, text)
+}
+
+/// Exit code of `--revert-all`: errors win over "kept", which wins over 0.
+fn revert_exit_code(ok: bool, kept: bool) -> i32 {
+    match (ok, kept) {
+        (false, _) => EXIT_REVERT_ERRORS,
+        (true, true) => EXIT_KEPT,
+        (true, false) => EXIT_NOTHING,
+    }
+}
+
+fn skip_reason(s: &priority::State) -> &'static str {
+    match s {
+        priority::State::Managed { .. } => "managed",
+        priority::State::ChangedOutside { .. } => "changed outside Warden",
+        priority::State::RemovedOutside => "removed outside Warden",
+        priority::State::Unclear { .. } => "ownership unclear",
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        ""
+    } else {
+        "s"
+    }
+}
+
+/// Where `--revert-all` writes its summary for the uninstaller to show.
+pub fn result_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("warden-uninstall-revert.txt")
+}
+
+/// Write `path` as a new file. Whatever is there first is removed (a link is
+/// removed itself, never followed), then the file is created only if nothing
+/// has appeared in its place. The uninstaller runs this elevated in a folder
+/// other programs can write to, so it must never write through a planted link
+/// (audit P5).
+fn write_fresh(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::safe_fs::replace_file(path, bytes)
+}
+
+/// `--delete-data`: the protected store (only Warden's own files, fails
+/// closed) and the per-user folder (never through a link). Returns whether
+/// everything went, and notes on what was left.
+fn delete_all_data() -> (bool, Vec<String>) {
+    let mut notes = Vec::new();
+    let mut ok = true;
+    let store = crate::protected::store_dir();
+    match crate::protected::delete_store() {
+        Ok(kept) => notes.extend(kept),
+        Err(e) => {
+            ok = false;
+            notes.push(format!("{} was left as it is: {e}", store.display()));
+        }
+    }
+    let user = crate::util::data_dir();
+    if let Err(e) = crate::safe_fs::remove_tree(&user) {
+        ok = false;
+        notes.push(format!("{} was left as it is: {e}", user.display()));
+    }
+    (ok, notes)
+}
+
+/// Whether an elevated start sets up the protected store first: a normal
+/// start, `--init-store` and `--migrate-older` do. The uninstaller's options
+/// don't: uninstalling must not leave a new folder behind (found in the
+/// Sandbox run). A revert that saves still sets it up through the normal save
+/// path when it needs to.
+pub fn sets_up_store_at_start(args: &[String]) -> bool {
+    !args.iter().any(|a| a == FLAG_CHECK || a == FLAG_REVERT || a == FLAG_DELETE_DATA)
+}
+
+/// Runs a hidden installer option if one was passed. Returns the exit code, or
+/// None for a normal launch. The caller must hold the single-instance mutex.
+pub fn run_cli(args: &[String]) -> Option<i32> {
+    // Records of a Warden version before 0.7.0 are handled first by the clean
+    // migration's checks (never trusted for values), before anything else
+    // reads the per-user backup.
+    let older = args.iter().any(|a| a == FLAG_REVERT).then(crate::legacy::run).flatten();
+    if args.iter().any(|a| a == FLAG_CHECK || a == FLAG_REVERT) {
+        // The uninstaller may run before v0.4 was ever opened: convert v0.3
+        // priority records first (registry read-only) so none are missed.
+        priority::prepare();
+    }
+    if args.iter().any(|a| a == FLAG_CHECK) {
+        return Some(if has_active_changes() { EXIT_HAS_CHANGES } else { EXIT_NOTHING });
+    }
+    if args.iter().any(|a| a == FLAG_REVERT) {
+        let (mut ok, mut kept, mut text) = revert_everything_detailed();
+        if let Some(n) = older {
+            ok &= !n.retry;
+            kept |= !n.left.is_empty() || !n.waiting.is_empty();
+            text = format!("{} {text}", n.uninstall_text().replace("\r\n", " "));
+        }
+        let _ = write_fresh(&result_path(), text.as_bytes());
+        return Some(revert_exit_code(ok, kept));
+    }
+    if args.iter().any(|a| a == FLAG_MIGRATE) {
+        let n = crate::legacy::run();
+        let text = n.as_ref().map(|n| n.text()).unwrap_or_else(|| "Nothing from an older version of Warden.".into());
+        let _ = write_fresh(&result_path(), text.as_bytes());
+        return Some(match n {
+            Some(n) if n.retry => EXIT_REVERT_ERRORS,
+            Some(n) if !n.left.is_empty() || !n.waiting.is_empty() => EXIT_KEPT,
+            _ => EXIT_NOTHING,
+        });
+    }
+    if args.iter().any(|a| a == FLAG_INIT_STORE) {
+        // Best effort: Warden retries at its next elevated start.
+        return Some(match crate::backup::ensure_store() {
+            Ok(()) => EXIT_NOTHING,
+            Err(_) => EXIT_REVERT_ERRORS,
+        });
+    }
+    if args.iter().any(|a| a == FLAG_DELETE_DATA) {
+        let (ok, notes) = delete_all_data();
+        let _ = write_fresh(&result_path(), notes.join("\r\n").as_bytes());
+        return Some(if ok && notes.is_empty() { EXIT_NOTHING } else { EXIT_DATA_KEPT });
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_normal_start_or_init_store_sets_up_the_store_eagerly() {
+        let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(sets_up_store_at_start(&a(&["warden.exe"])));
+        assert!(sets_up_store_at_start(&a(&["warden.exe", FLAG_INIT_STORE])));
+        assert!(sets_up_store_at_start(&a(&["warden.exe", FLAG_MIGRATE])));
+        for f in [FLAG_CHECK, FLAG_REVERT, FLAG_DELETE_DATA] {
+            assert!(!sets_up_store_at_start(&a(&["warden.exe", f])), "{f}");
+        }
+    }
+
+    #[test]
+    fn revert_exit_codes_match_the_installer_contract() {
+        // installer/warden.iss: 0 = undone, 1 = errors, 11 = some left as they are.
+        assert_eq!(revert_exit_code(true, false), 0);
+        assert_eq!(revert_exit_code(false, false), 1);
+        assert_eq!(revert_exit_code(false, true), 1, "errors are reported first");
+        assert_eq!(revert_exit_code(true, true), 11);
+        assert_eq!((EXIT_NOTHING, EXIT_REVERT_ERRORS, EXIT_HAS_CHANGES, EXIT_APP_OPEN, EXIT_KEPT), (0, 1, 10, 3, 11));
+        let iss = include_str!("../installer/warden.iss");
+        for line in ["EXIT_HAS_CHANGES = 10;", "EXIT_APP_OPEN = 3;", "EXIT_KEPT = 11;"] {
+            assert!(iss.contains(line), "installer constant {line}");
+        }
+    }
+
+    #[test]
+    fn installer_calls_the_flags_and_reads_the_file_this_app_implements() {
+        let iss = include_str!("../installer/warden.iss");
+        assert!(iss.contains(&format!("Exec(Exe, '{FLAG_CHECK}'")), "uninstaller runs {FLAG_CHECK}");
+        assert!(iss.contains(&format!("Exec(Exe, '{FLAG_REVERT}'")), "uninstaller runs {FLAG_REVERT}");
+        assert!(
+            iss.contains(&format!("Exec(Exe, '{FLAG_DELETE_DATA}'")),
+            "uninstaller deletes data via {FLAG_DELETE_DATA}"
+        );
+        assert!(iss.contains(&format!("'{FLAG_INIT_STORE}'")), "installer runs {FLAG_INIT_STORE}");
+        assert!(iss.contains(&format!("EXIT_DATA_KEPT = {EXIT_DATA_KEPT};")));
+        // The elevated uninstaller never deletes files itself (no link checks in Pascal).
+        for unsafe_call in ["DelTree(", "DeleteFile(ProtectedDir", "RemoveDir("] {
+            assert!(!iss.contains(unsafe_call), "{unsafe_call} in warden.iss");
+        }
+        let file = result_path().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(iss.contains(&format!("'{file}'")), "uninstaller reads the summary from {file}");
+        assert!(iss.contains("Code = EXIT_HAS_CHANGES") || iss.contains("Code <> EXIT_HAS_CHANGES"));
+    }
+
+    #[test]
+    fn a_normal_launch_runs_no_installer_option() {
+        // Must return before touching any data: only the two flags act.
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(run_cli(&args(&["warden.exe"])), None);
+        assert_eq!(run_cli(&args(&["warden.exe", "--uninstall", "--revert"])), None);
+    }
+
+    /// What the Sandbox writes: the protected backup cut off mid-record.
+    const CUT_MACHINE: &str = r#"{ "version": 2, "protected_store": true, "tweaks": { "hags": [ { "root"#;
+
+    /// Sandbox run.ps1 section 5: with a damaged protected backup,
+    /// `--revert-all` (and Overview's Revert everything) refuses with an
+    /// explanation and the errors exit code; it never reads the file as empty
+    /// ("Nothing to revert") and never saves over it. `--uninstall-check`
+    /// reports records, so the uninstaller asks first.
+    #[test]
+    fn a_damaged_protected_backup_stops_revert_everything() {
+        let _d = crate::util::scratch_data_dir("revert-damaged-machine");
+        crate::backup::ensure_store().unwrap();
+        let path = crate::backup::machine_file_path();
+        std::fs::write(&path, CUT_MACHINE).unwrap();
+
+        let (ok, kept, text) = revert_everything_detailed();
+        assert!(!ok, "{text}");
+        assert!(text.contains("damaged") && !text.contains("Nothing to revert"), "{text}");
+        assert_eq!(revert_exit_code(ok, kept), EXIT_REVERT_ERRORS);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), CUT_MACHINE, "never saved over");
+        assert!(has_active_changes(), "the uninstaller must ask, not see nothing");
+        let (ok, text) = revert_everything();
+        assert!(!ok && text.contains("damaged"), "{text}");
+    }
+
+    /// The same for a damaged per-user backup.json.
+    #[test]
+    fn a_damaged_user_backup_stops_revert_everything() {
+        let _d = crate::util::scratch_data_dir("revert-damaged-user");
+        let path = crate::backup::file_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let cut = r#"{ "version": 2, "tweaks": { "game_mode": [ { "root"#;
+        std::fs::write(&path, cut).unwrap();
+
+        let (ok, kept, text) = revert_everything_detailed();
+        assert!(!ok, "{text}");
+        assert!(text.contains("damaged") && !text.contains("Nothing to revert"), "{text}");
+        assert_eq!(revert_exit_code(ok, kept), EXIT_REVERT_ERRORS);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), cut, "never saved over");
+        assert!(has_active_changes());
+    }
+
+    #[test]
+    fn every_priority_state_has_a_skip_reason() {
+        use priority::State;
+        assert_eq!(skip_reason(&State::Unclear { reason: String::new() }), "ownership unclear");
+        assert_eq!(skip_reason(&State::RemovedOutside), "removed outside Warden");
+        assert_eq!(skip_reason(&State::ChangedOutside { current: "1".into() }), "changed outside Warden");
+    }
+}

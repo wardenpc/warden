@@ -1,0 +1,41 @@
+{
+  "_about": "Biostar menu paths from Biostar's BIOS user guides: B550GTQ (AM4) and the AMD B650 Standard Series (AM5). Only the memory profile and Resizable BAR are documented.",
+  "menu_paths": [
+    {
+      "setting": "memory_profile",
+      "vendor": "biostar",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "EZ Mode: XMP Settings button (the Tweaker menu's Memory Clock Mode has no XMP choice in this guide)",
+      "manual_url": "https://www.biostar.com.tw/upload/Manual/B550GTQ_BIOS_200603.pdf",
+      "page": "7",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "biostar",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "Advanced > PCI Subsystem Settings > Above 4G Decoding (this guide has no Re-Size BAR item; a later BIOS may add it). CSM: Advanced > CSM Configuration > CSM Support (p.22)",
+      "manual_url": "https://www.biostar.com.tw/upload/Manual/B550GTQ_BIOS_200603.pdf",
+      "page": "19",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "biostar",
+      "applies": { "platform": ["am5"], "chipset": ["B650"] },
+      "path": "Tweaker > Memory Clock Mode = XMP/EXPO, then XMP/EXPO Profile",
+      "manual_url": "https://www.biostar.com.tw/upload/Manual/AMD%20B650_Standard_BIOS%20manual.pdf",
+      "page": "33",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "biostar",
+      "applies": { "platform": ["am5"], "chipset": ["B650"] },
+      "path": "Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support. CSM: Advanced > CSM Configuration > CSM Support (p.23)",
+      "manual_url": "https://www.biostar.com.tw/upload/Manual/AMD%20B650_Standard_BIOS%20manual.pdf",
+      "page": "20",
+      "verified": "documentation"
+    }
+  ]
+}

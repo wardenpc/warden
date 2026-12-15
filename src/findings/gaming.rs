@@ -1,0 +1,673 @@
+//! Gaming setup findings (0.8 diagnostics). Pure rules over
+//! `probe::gaming::GamingReadings` and the hardware facts, so every decision
+//! (including the "couldn't read it" paths) is tested with fixtures.
+//!
+//! All of these only read and explain. Where a fix exists, the finding says
+//! where Windows keeps the setting; background recording also offers its
+//! Tweaks switch (applied only after the usual confirmation).
+//!
+//! Research: Warden 0.8 research, gaming-and-wording.md Part 2 (C1, C4, C5,
+//! C6, C9, C10, C12, C14). Summary of what was built and what wasn't:
+//! docs/design/v0.8-diagnostics.md.
+
+use super::{Area, Confidence, Finding, Fix, Origin, Severity, READ_DIRECTLY};
+use crate::audit::{self, ConfigState};
+use crate::hw::{CpuFacts, HwFacts};
+use crate::probe::gaming::{
+    CacheDir, DefenderPrefs, GamingReadings, MemCompression, PlanReading, PowerMode, ServiceState, BALANCED_PLAN,
+};
+
+const REGISTRY: &str = "Read directly from the registry.";
+const POWERSHELL: &str = "Reported by Windows (PowerShell).";
+/// Windows 11's first build (the Power mode slider on desktops).
+const WINDOWS_11_BUILD: u32 = 22000;
+/// Windows 11 24H2: the first build line with Intel's Core Ultra 200S power package.
+const BUILD_24H2: u32 = 26100;
+
+fn base(key: &str, area: Area, title: impl Into<String>, severity: Severity) -> Finding {
+    let mut f = super::hardware::base_finding(key, area, title, severity);
+    f.origin = Origin::GamingSetup;
+    f.key = format!("game:{key}");
+    f
+}
+
+fn unreadable(key: &str, area: Area, title: &str, what: &str, err: &str) -> Finding {
+    let mut f = base(key, area, title, Severity::UnableToVerify);
+    f.found = format!("Warden couldn't read {what}, so it can't say whether it's fine.");
+    f.evidence = vec![err.to_string()];
+    f.why = "A reading that fails is shown as unknown rather than healthy.".into();
+    f
+}
+
+/// All gaming setup findings.
+pub(crate) fn evaluate(g: &GamingReadings, facts: &HwFacts) -> Vec<Finding> {
+    let mut out = Vec::new();
+    if let Some(cpu) = facts.cpu.as_ref().filter(|c| c.dual_ccd_x3d()) {
+        out.push(x3d_audit(g, cpu, facts.windows_build));
+    }
+    out.extend(background_recording(&g.historical_capture));
+    let on_battery = facts.power.on_ac == Some(false);
+    out.extend(power_mode(&g.power_mode, &g.plan, facts.windows_build, on_battery));
+    if let Some(cpu) = &facts.cpu {
+        out.extend(arrow_lake(cpu, facts.windows_build));
+    }
+    out.extend(defender_scans(&g.ps.defender));
+    out.extend(indexer_backoff(&g.indexer_backoff_policy));
+    out.extend(memory_compression(&g.ps.mem_compression));
+    out.extend(shader_caches(&g.shader_caches));
+    out
+}
+
+// ---------------------------------------------------------------------------
+// C1. Dual-CCD X3D health audit
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Item {
+    Problem,
+    /// Not AMD's recommended setup, but not a confirmed failure.
+    Check,
+    /// Worth knowing; not judged.
+    Note,
+    Unknown,
+    Ok,
+}
+
+impl Item {
+    fn prefix(self) -> &'static str {
+        match self {
+            Item::Problem => "Problem",
+            Item::Check => "Check",
+            Item::Note => "Note",
+            Item::Unknown => "Not read",
+            Item::Ok => "OK",
+        }
+    }
+}
+
+fn short_cpu(model: &str) -> String {
+    let m = model.split(" Processor").next().unwrap_or(model);
+    let m = m.trim_start_matches("AMD ").trim();
+    // "Ryzen 9 9950X3D 16-Core" -> "Ryzen 9 9950X3D"
+    match m.rfind(" ") {
+        Some(i) if m[i + 1..].ends_with("-Core") => m[..i].to_string(),
+        _ => m.to_string(),
+    }
+}
+
+fn x3d_audit(g: &GamingReadings, cpu: &CpuFacts, build: Option<u32>) -> Finding {
+    let mut items: Vec<(Item, String)> = Vec::new();
+    let mut todo: Vec<&str> = Vec::new();
+
+    // 1 and 8. The driver service; whether it runs also shows whether Windows
+    // sees AMD's optimizer device (the BIOS preferred-cores setting).
+    match &g.ps.vcache_service {
+        Ok(ServiceState::Running) => {
+            items.push((Item::Ok, "AMD 3D V-Cache Performance Optimizer driver: installed and running.".into()));
+            items.push((
+                Item::Ok,
+                "BIOS preferred-cores setting: the driver could start, so Windows sees AMD's optimizer device \
+                 (inferred from the driver state)."
+                    .into(),
+            ));
+        }
+        Ok(ServiceState::NotRunning(state)) => {
+            items.push((
+                Item::Problem,
+                format!("AMD 3D V-Cache Performance Optimizer driver: installed but not running (state: {state})."),
+            ));
+            items.push((
+                Item::Problem,
+                "BIOS preferred-cores setting: the driver starts only when the BIOS exposes AMD's optimizer device, \
+                 so CPPC Dynamic Preferred Cores is likely not on Auto or Driver (inferred from the driver state; a \
+                 pending restart can also cause this)."
+                    .into(),
+            ));
+            todo.push(
+                "Restart the PC. If the driver still doesn't run, set CPPC Dynamic Preferred Cores to Auto or Driver \
+                 in the BIOS (System > BIOS guide shows where), then reinstall the AMD chipset driver.",
+            );
+        }
+        Ok(ServiceState::NotInstalled) => {
+            items.push((Item::Problem, "AMD 3D V-Cache Performance Optimizer driver: not installed.".into()));
+            items.push((
+                Item::Unknown,
+                "BIOS preferred-cores setting: can't be told without AMD's driver installed.".into(),
+            ));
+            todo.push("Install the latest AMD chipset driver for your processor from AMD's website, then restart.");
+        }
+        Err(e) => {
+            items.push((Item::Unknown, format!("AMD 3D V-Cache driver state: couldn't be read ({e}).")));
+            items.push((
+                Item::Unknown,
+                "BIOS preferred-cores setting: not inferred, because the driver state wasn't read.".into(),
+            ));
+        }
+    }
+
+    // 2. Game Mode.
+    match &g.game_mode {
+        Ok(v) => match audit::game_mode_state(v, build) {
+            (ConfigState::Enabled, txt) => items.push((Item::Ok, format!("Game Mode: {txt}."))),
+            (ConfigState::Disabled, _) => {
+                items.push((Item::Problem, "Game Mode: off. AMD's driver relies on it.".into()));
+                todo.push("Turn on Game Mode in Settings > Gaming > Game Mode.");
+            }
+            (_, txt) => items.push((Item::Unknown, format!("Game Mode: {txt}."))),
+        },
+        Err(e) => items.push((Item::Unknown, format!("Game Mode: couldn't be read ({e})."))),
+    }
+
+    // 3. Xbox Game Bar (AMD's driver uses its game detection).
+    match &g.ps.game_bar {
+        Ok(Some(ver)) => items.push((Item::Ok, format!("Xbox Game Bar: installed (version {ver})."))),
+        Ok(None) => {
+            items.push((
+                Item::Problem,
+                "Xbox Game Bar: not installed for this user, so AMD's driver can't tell when a game is running.".into(),
+            ));
+            todo.push("Install Xbox Game Bar from the Microsoft Store and keep it updated.");
+        }
+        Err(e) => items.push((Item::Unknown, format!("Xbox Game Bar: couldn't be read ({e})."))),
+    }
+
+    // 4 and 5. Plan and core parking.
+    match &g.plan {
+        Ok(p) => {
+            items.push(plan_item(p));
+            if !p.is_balanced() {
+                todo.push("Choose the Balanced plan in Control Panel > Power Options (AMD's recommended setup).");
+            }
+            match (p.core_parking_allowed(), p.min_cores_ac) {
+                (Some(false), _) => {
+                    items.push((
+                        Item::Problem,
+                        "Core parking: off in the active plan (\"Processor performance core parking min cores\" is \
+                         100%), which stops AMD's driver keeping games on the V-Cache cores."
+                            .into(),
+                    ));
+                    todo.push(
+                        "Set \"Processor performance core parking min cores\" back to its default, or switch to \
+                         Windows' Balanced plan. Tools that \"unpark\" cores set it to 100%.",
+                    );
+                }
+                (Some(true), Some(v)) => {
+                    items.push((Item::Ok, format!("Core parking: allowed (minimum unparked cores {v}%).")))
+                }
+                _ => items.push((Item::Unknown, "Core parking: the plan didn't report the setting.".into())),
+            }
+        }
+        Err(e) => items.push((Item::Unknown, format!("Power plan and core parking: couldn't be read ({e})."))),
+    }
+
+    // 6. Game Bar capture turned off: caution only (unverified effect).
+    match &g.game_dvr {
+        Ok(v) if audit::game_dvr_state(v).0 == ConfigState::Disabled => {
+            items.push((
+                Item::Note,
+                "Game Bar capture is turned off. Whether that stops AMD's driver recognising games hasn't been \
+                 verified; if games don't stay on the V-Cache cores, turn capture back on and test again."
+                    .into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(e) => items.push((Item::Unknown, format!("Game Bar capture settings: couldn't be read ({e})."))),
+    }
+
+    let worst = items.iter().map(|(i, _)| *i).min().unwrap_or(Item::Ok);
+    let severity = match worst {
+        Item::Problem => Severity::NeedsAttention,
+        Item::Check => Severity::PotentialImprovement,
+        Item::Unknown => Severity::UnableToVerify,
+        Item::Note => Severity::Informational,
+        Item::Ok => Severity::Healthy,
+    };
+    let name = short_cpu(&cpu.model);
+    let mut f = base("x3d_audit", Area::Processor, "V-Cache game steering (dual-CCD X3D)", severity);
+    if severity == Severity::UnableToVerify {
+        f.confidence = None;
+    } else {
+        f.confidence = Some((
+            Confidence::Confirmed,
+            "Read directly from Windows; the BIOS setting is inferred from whether AMD's driver runs.",
+        ));
+    }
+    let problems = items.iter().filter(|(i, _)| *i == Item::Problem).count();
+    f.found = match severity {
+        Severity::NeedsAttention => format!(
+            "{name}: {problems} of AMD's requirements for keeping games on the V-Cache cores {} not met.",
+            if problems == 1 { "is" } else { "are" }
+        ),
+        Severity::PotentialImprovement => {
+            format!("{name}: AMD's driver is in place, but the setup differs from AMD's recommendation.")
+        }
+        Severity::UnableToVerify => format!("{name}: some of AMD's requirements couldn't be read."),
+        _ => format!("{name}: everything AMD's driver needs to keep games on the V-Cache cores is in place."),
+    };
+    f.evidence = items.iter().map(|(i, t)| format!("{}: {t}", i.prefix())).collect();
+    f.why = "Only one of the two CCDs has the extra 3D V-Cache. AMD's 3D V-Cache Performance Optimizer driver parks \
+             the other CCD while Game Bar reports a game in front, which needs Game Mode, Xbox Game Bar, the \
+             Balanced plan's core parking and the BIOS preferred-cores setting on Auto or Driver. Reviewers measured \
+             cache-sensitive games running much faster on the V-Cache cores (about 20% in one test)."
+        .into();
+    if !todo.is_empty() {
+        f.todo = Some(todo.join(" "));
+        f.validation = Some(
+            "After the change, press Refresh on System > Hardware. The finding should \
+         move to Healthy."
+                .into(),
+        );
+    }
+    f
+}
+
+fn plan_item(p: &PlanReading) -> (Item, String) {
+    let name = p.name.clone().unwrap_or_else(|| p.guid.clone());
+    if p.is_balanced() {
+        (Item::Ok, format!("Power plan: {name} (Windows' Balanced plan)."))
+    } else {
+        (
+            Item::Check,
+            format!(
+                "Power plan: \"{name}\" is active, not Windows' Balanced plan, which AMD recommends for these \
+                 processors."
+            ),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C4. Background recording ("Record what happened")
+// ---------------------------------------------------------------------------
+
+/// Judged like the Tweaks switch and Competitive readiness: by
+/// HistoricalCaptureEnabled alone, through `audit::background_recording_state`
+/// (the shared reader is `audit::read_background_recording`). While it is on,
+/// the finding offers that switch. 0.8.0 also called it Healthy when Game Bar
+/// capture as a whole was off, while Tweaks offered the switch: the pages
+/// disagreed.
+fn background_recording(historical: &Result<Option<u32>, String>) -> Option<Finding> {
+    const TITLE: &str = "Background recording";
+    let v = match historical {
+        Err(e) => {
+            return Some(unreadable("background_recording", Area::Gaming, TITLE, "the background recording setting", e))
+        }
+        Ok(v) => *v,
+    };
+    let mut f = base("background_recording", Area::Gaming, TITLE, Severity::Healthy);
+    f.evidence = vec![format!(
+        "HistoricalCaptureEnabled: {}.",
+        v.map_or("not set (Windows' default: off)".to_string(), |v| v.to_string())
+    )];
+    f.why = "With \"Record what happened\" on, Game Bar keeps recording the last minutes of every game in the \
+             background, which costs performance all the time. Microsoft ships it off."
+        .into();
+    match audit::background_recording_state(v).0 {
+        ConfigState::Disabled => {
+            f.confidence = Some((Confidence::Confirmed, REGISTRY));
+            f.found = "Game Bar isn't recording games in the background (\"Record what happened\" is off).".into();
+        }
+        ConfigState::Enabled => {
+            f.severity = Severity::PotentialImprovement;
+            f.confidence = Some((
+                Confidence::Likely,
+                "Read from the registry value that Settings' \"Record what happened\" switch stores (documented by \
+                 the community, not by Microsoft).",
+            ));
+            f.found = "Game Bar is set to record the last minutes of play in the background, in every game.".into();
+            f.why = "Background recording encodes video the whole time a game runs. One test measured 1.4 to 4 FPS \
+                     less on a budget PC while it recorded. Microsoft ships it off."
+                .into();
+            f.todo = Some(
+                "If you don't use it, turn it off with the switch in Optimize > Tweaks, or turn off \"Record what \
+                 happened\" in Settings > Gaming > Captures. Manual clips and screenshots (Windows+Alt+R, \
+                 Windows+Alt+PrtScn) keep working."
+                    .into(),
+            );
+            f.fix = Some(Fix::Tweak("game_dvr_off"));
+            f.tradeoffs = Some("You can no longer save a clip of something that already happened.".into());
+            f.reversibility = Some("Turn the switch back on in the same place.".into());
+            f.validation = Some(
+                "After the change, press Refresh on System > Hardware. The finding should \
+                 move to Healthy."
+                    .into(),
+            );
+        }
+        _ => {
+            let mut u = unreadable(
+                "background_recording",
+                Area::Gaming,
+                TITLE,
+                "the background recording setting",
+                &format!("HistoricalCaptureEnabled has an unrecognised value ({}).", v.unwrap_or_default()),
+            );
+            u.found = "The background recording setting has a value Windows' Settings doesn't write, so Warden can't \
+                       say whether it's on."
+                .into();
+            return Some(u);
+        }
+    }
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// C5. Windows power mode
+// ---------------------------------------------------------------------------
+
+fn power_mode(
+    mode: &Result<PowerMode, String>,
+    plan: &Result<PlanReading, String>,
+    build: Option<u32>,
+    on_battery: bool,
+) -> Option<Finding> {
+    // The slider is shown with the Balanced plan, on Windows 11 desktops too.
+    let balanced = plan.as_ref().ok()?.guid.eq_ignore_ascii_case(BALANCED_PLAN);
+    if !balanced || on_battery || !build.is_some_and(|b| b >= WINDOWS_11_BUILD) {
+        return None;
+    }
+    const TITLE: &str = "Windows power mode";
+    let m = match mode {
+        Ok(m) => *m,
+        Err(e) => return Some(unreadable("power_mode", Area::Processor, TITLE, "the Windows power mode", e)),
+    };
+    let mut f = base("power_mode", Area::Processor, TITLE, Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, "Reported by Windows (effective power mode)."));
+    f.evidence = vec![format!("Windows reports the effective power mode as \"{}\".", m.label())];
+    f.why = "Power mode (Settings > System > Power & battery) adjusts how quickly the processor raises its clocks \
+             while keeping the Balanced plan, which AMD and Intel tune their drivers for. Intel names Balanced and \
+             Best performance as both giving full performance on its newest desktop processors. No gaming \
+             measurement of the setting was found."
+        .into();
+    if m == PowerMode::MaxPerformance {
+        f.found = "Power mode is Best performance.".into();
+    } else {
+        f.found = "Power mode isn't Best performance.".into();
+        f.todo = Some(
+            "Optional: if you want the processor to respond faster, choose Best performance in Settings > System > \
+             Power & battery > Power mode. It keeps the Balanced plan."
+                .into(),
+        );
+        f.tradeoffs = Some("More power use and heat when the PC is busy.".into());
+    }
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// C6. Intel Core Ultra 200S (Arrow Lake) and Windows' power package
+// ---------------------------------------------------------------------------
+
+/// Desktop Core Ultra 200S: "Core(TM) Ultra 9 285K", "Ultra 5 245", "Ultra 7 265KF",
+/// "Ultra 9 285T". Mobile parts (H, HX, U, V suffixes) are left out.
+pub(crate) fn core_ultra_200s(model: &str) -> bool {
+    let words: Vec<&str> = model.split(|c: char| c.is_whitespace() || c == '(' || c == ')').collect();
+    let Some(i) = words.iter().position(|w| w.eq_ignore_ascii_case("Ultra")) else { return false };
+    let Some(sku) = words.get(i + 2) else { return false };
+    let digits: String = sku.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let suffix = &sku[digits.len()..];
+    digits.len() == 3
+        && digits.starts_with('2')
+        && ["", "K", "KF", "F", "T"].iter().any(|s| suffix.eq_ignore_ascii_case(s))
+        && model.to_ascii_lowercase().contains("intel")
+}
+
+fn arrow_lake(cpu: &CpuFacts, build: Option<u32>) -> Option<Finding> {
+    if !core_ultra_200s(&cpu.model) {
+        return None;
+    }
+    const TITLE: &str = "Windows support for Core Ultra 200S";
+    let Some(b) = build else {
+        return Some(unreadable("arrow_lake", Area::Processor, TITLE, "the Windows build", "Not reported."));
+    };
+    if b >= BUILD_24H2 {
+        return None; // Whether the latest updates are installed isn't checked here.
+    }
+    let mut f = base("arrow_lake", Area::Processor, TITLE, Severity::PotentialImprovement);
+    f.confidence = Some((Confidence::Likely, READ_DIRECTLY));
+    f.found = format!(
+        "This PC runs Windows build {b}. Intel's power management package for Core Ultra 200S processors arrived \
+         through Windows 11 version 24H2 updates."
+    );
+    f.why = "Intel traced lower than expected performance on these processors (6 to 30% in its own tests) to the \
+             missing package and to firmware; the fixes came through Windows Update and a BIOS update."
+        .into();
+    f.todo = Some(
+        "Update to Windows 11 version 24H2 or later and install all updates, and install your board maker's \
+         latest BIOS."
+            .into(),
+    );
+    f.validation = Some("After updating, press Refresh on System > Hardware. The finding should be gone.".into());
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// C9. Defender scheduled scans
+// ---------------------------------------------------------------------------
+
+/// Windows' default scan CPU limit (percent).
+const DEFAULT_SCAN_LOAD: u32 = 50;
+
+fn defender_scans(r: &Result<DefenderPrefs, String>) -> Option<Finding> {
+    const TITLE: &str = "Defender scheduled scans";
+    let d = match r {
+        Ok(d) => d,
+        Err(e) => return Some(unreadable("defender_scans", Area::Windows, TITLE, "Defender's scan settings", e)),
+    };
+    match d.active() {
+        Some(false) => return None, // Another antivirus is in charge; Defender's scans don't run.
+        None => {
+            return Some(unreadable(
+                "defender_scans",
+                Area::Windows,
+                TITLE,
+                "whether Defender is the active antivirus",
+                "Get-MpComputerStatus reported neither a running mode nor the antivirus state.",
+            ))
+        }
+        Some(true) => {}
+    }
+    let (Some(idle), Some(load)) = (d.scan_only_if_idle, d.scan_avg_cpu_load) else {
+        return Some(unreadable(
+            "defender_scans",
+            Area::Windows,
+            TITLE,
+            "Defender's scan settings",
+            "Get-MpPreference didn't report ScanOnlyIfIdleEnabled and ScanAvgCPULoadFactor.",
+        ));
+    };
+    let mut flags = Vec::new();
+    let mut fixes = Vec::new();
+    if !idle {
+        flags.push("scheduled scans may start while the PC is in use (ScanOnlyIfIdleEnabled is False)".to_string());
+        fixes.push("Set-MpPreference -ScanOnlyIfIdleEnabled $true");
+    }
+    if load == 0 || load > DEFAULT_SCAN_LOAD {
+        flags.push(if load == 0 {
+            "a scan's processor use isn't limited (ScanAvgCPULoadFactor is 0)".to_string()
+        } else {
+            format!("a scan may use up to {load}% of the processor (ScanAvgCPULoadFactor; Windows' default is 50)")
+        });
+        fixes.push("Set-MpPreference -ScanAvgCPULoadFactor 50");
+    }
+    let evidence = vec![format!("ScanOnlyIfIdleEnabled: {idle}. ScanAvgCPULoadFactor: {load}.")];
+    let mut f = base("defender_scans", Area::Windows, TITLE, Severity::Healthy);
+    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.evidence = evidence;
+    f.why = "Defender's daily quick scan normally waits until the PC isn't in use and keeps its processor use near \
+             half. These changes let a scan run, or run harder, while you play."
+        .into();
+    if flags.is_empty() {
+        f.found = "Defender's scheduled scans wait until the PC is idle and keep Windows' processor limit.".into();
+        return Some(f);
+    }
+    f.severity = Severity::PotentialImprovement;
+    f.found = format!("Defender's settings differ from Windows' defaults: {}.", flags.join("; "));
+    f.todo = Some(format!(
+        "If you didn't change this on purpose, run in PowerShell as administrator: {}. If Settings says your \
+         organization manages it, the value comes from a policy instead. Warden doesn't change Defender itself.",
+        fixes.join(" and ")
+    ));
+    f.tradeoffs = Some("None for gaming; scans that wait for idle time may finish later.".into());
+    f.validation = Some(
+        "After the change, press Refresh on System > Hardware. The finding should \
+     move to Healthy."
+            .into(),
+    );
+    f.link = Some("https://learn.microsoft.com/en-us/powershell/module/defender/set-mppreference");
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// C10. Search indexer back-off
+// ---------------------------------------------------------------------------
+
+fn indexer_backoff(r: &Result<Option<u32>, String>) -> Option<Finding> {
+    const TITLE: &str = "Search indexing while you play";
+    let v = match r {
+        Ok(v) => *v,
+        Err(e) => {
+            return Some(unreadable("indexer_backoff", Area::Windows, TITLE, "the indexer back-off policy", e));
+        }
+    };
+    let mut f = base("indexer_backoff", Area::Windows, TITLE, Severity::Healthy);
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.evidence = vec![format!("DisableBackoff policy: {}.", v.map_or("not set".to_string(), |v| v.to_string()))];
+    f.why = "Since Windows 10 version 2004, Windows Search pauses or slows indexing while a game is in Game Mode and \
+             when the processor or disk is busy. The \"Disable indexer backoff\" policy turns that off."
+        .into();
+    match v {
+        None | Some(0) => {
+            f.found = "The policy that stops Windows Search backing off isn't set.".into();
+        }
+        Some(1) => {
+            f.severity = Severity::PotentialImprovement;
+            f.found = "The \"Disable indexer backoff\" policy is set, so indexing doesn't pause while you play.".into();
+            f.todo = Some(
+                "If this PC isn't managed by an organization, set the policy back to Not configured: Group Policy \
+                 editor > Computer Configuration > Administrative Templates > Windows Components > Search > \
+                 \"Disable indexer backoff\". Don't turn Windows Search off: it already pauses during games."
+                    .into(),
+            );
+            f.validation = Some(
+                "After the change, press Refresh on System > Hardware. The finding should \
+                 move to Healthy."
+                    .into(),
+            );
+        }
+        Some(other) => {
+            f.severity = Severity::UnableToVerify;
+            f.confidence = None;
+            f.found = format!("The DisableBackoff policy has an unrecognised value ({other}).");
+        }
+    }
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// C14. Memory compression
+// ---------------------------------------------------------------------------
+
+fn memory_compression(r: &Result<MemCompression, String>) -> Option<Finding> {
+    const TITLE: &str = "Memory compression";
+    let m = match r {
+        Ok(m) => *m,
+        Err(e) => {
+            return Some(unreadable("memory_compression", Area::Memory, TITLE, "the memory compression state", e))
+        }
+    };
+    let (on, confidence): (bool, (Confidence, &'static str)) = match m {
+        MemCompression::Reported(on) => (on, (Confidence::Confirmed, "Reported by Windows (Get-MMAgent).")),
+        MemCompression::ProcessPresent(p) => (
+            p,
+            (
+                Confidence::Likely,
+                "Get-MMAgent needs administrator rights, so this is inferred from whether Windows' Memory \
+                 Compression process exists. Changes take effect after a restart, so it can lag behind.",
+            ),
+        ),
+    };
+    let mut f = base("memory_compression", Area::Memory, TITLE, Severity::Healthy);
+    f.confidence = Some(confidence);
+    f.why = "Windows compresses memory pages before writing them to the page file, which is faster than reading \
+             them back from disk. Windows turns it on by default; no test shows that turning it off helps games."
+        .into();
+    if on {
+        f.found = "Memory compression is on (Windows' default).".into();
+    } else {
+        f.severity = Severity::Informational;
+        f.found = if matches!(m, MemCompression::Reported(_)) {
+            "Memory compression is off.".into()
+        } else {
+            "Memory compression appears to be off.".into()
+        };
+        f.todo = Some(
+            "To return to Windows' default, run Enable-MMAgent -MemoryCompression in PowerShell as administrator, \
+             then restart. Warden doesn't change it itself."
+                .into(),
+        );
+        f.link = Some("https://learn.microsoft.com/en-us/powershell/module/mmagent/enable-mmagent");
+    }
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// C12. Shader caches
+// ---------------------------------------------------------------------------
+
+fn size_text(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let mb = bytes as f64 / MB;
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
+fn shader_caches(r: &Result<Vec<CacheDir>, String>) -> Option<Finding> {
+    const TITLE: &str = "Shader caches";
+    let dirs = match r {
+        Ok(d) if d.is_empty() => return None,
+        Ok(d) => d,
+        Err(e) => return Some(unreadable("shader_caches", Area::Gaming, TITLE, "the shader cache folders", e)),
+    };
+    // Every folder failed: nothing was measured.
+    if let [CacheDir { bytes: Err(e), .. }, ..] = dirs.as_slice() {
+        if dirs.iter().all(|d| d.bytes.is_err()) {
+            return Some(unreadable("shader_caches", Area::Gaming, TITLE, "the shader cache folders", e));
+        }
+    }
+    let mut f = base("shader_caches", Area::Gaming, TITLE, Severity::Informational);
+    let complete = dirs.iter().all(|d| d.bytes.is_ok() && !d.partial);
+    f.confidence = Some(if complete {
+        (Confidence::Confirmed, "Folder sizes read from disk (no file is opened).")
+    } else {
+        (Confidence::Likely, "Folder sizes read from disk; some files or folders couldn't be read or counted.")
+    });
+    let size = |d: &CacheDir| match &d.bytes {
+        Ok(b) => format!("{}{}", if d.partial { "at least " } else { "" }, size_text(*b)),
+        Err(_) => "couldn't be read".into(),
+    };
+    let parts: Vec<String> = dirs.iter().map(|d| format!("{} {}", d.label, size(d))).collect();
+    f.found = format!("Shader caches on this PC: {}.", parts.join(", "));
+    f.evidence = dirs
+        .iter()
+        .map(|d| match &d.bytes {
+            Err(e) => format!("%LOCALAPPDATA%\\{}: couldn't be read ({e}).", d.rel),
+            Ok(_) => format!("%LOCALAPPDATA%\\{}: {}.", d.rel, size(d)),
+        })
+        .collect();
+    f.why = "Games and graphics drivers keep compiled shaders here so they don't compile them again. Disk Cleanup's \
+             \"DirectX Shader Cache\" and Storage Sense can clear the Windows cache, and a driver update resets the \
+             driver's. The next session can then stutter while shaders compile again."
+        .into();
+    f.todo = Some(
+        "Nothing to do. When comparing benchmark runs after a clean-up or driver update, play once first and \
+         capture the run after that. Warden never clears these caches."
+            .into(),
+    );
+    f.link = Some("https://microsoft.github.io/DirectX-Specs/d3d/ShaderCache.html");
+    Some(f)
+}
+
+#[cfg(test)]
+mod tests;

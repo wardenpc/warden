@@ -1,0 +1,30 @@
+{
+  "description": "Core i5-13400F (no built-in graphics) on ASUS PRIME B760M-A D4, Intel Arc B580, 2 x 8 GB Kingston FURY DDR4-3200 running at 2133 MT/s (XMP off).",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "13th Gen Intel(R) Core(TM) i5-13400F", "Manufacturer": "GenuineIntel", "NumberOfCores": 10, "NumberOfLogicalProcessors": 16 }],
+    "gpu": [
+      { "Name": "Intel(R) Arc(TM) B580 Graphics", "DriverVersion": "32.0.101.6739", "DriverDate": "2025-04-10", "PNPDeviceID": "PCI\\VEN_8086&DEV_E20B&SUBSYS_10008086&REV_00\\6&2E3F4A5B&0&00080008" }
+    ],
+    "cs": { "TotalPhysicalMemory": 17007411200, "Manufacturer": "ASUS", "Model": "System Product Name", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 2133, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "Kingston", "BankLabel": "BANK 0", "DeviceLocator": "ChannelA-DIMM1", "PartNumber": "KF432C16BB/8", "FormFactor": 8 },
+      { "Capacity": 8589934592, "ConfiguredClockSpeed": 2133, "Speed": 3200, "SMBIOSMemoryType": 26, "Manufacturer": "Kingston", "BankLabel": "BANK 2", "DeviceLocator": "ChannelB-DIMM1", "PartNumber": "KF432C16BB/8", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 2, "Use": 3 }],
+    "board": { "Manufacturer": "ASUSTeK COMPUTER INC.", "Product": "PRIME B760M-A D4" },
+    "bios": { "Manufacturer": "American Megatrends Inc.", "SMBIOSBIOSVersion": "1820", "ReleaseDate": "2024-08-15" },
+    "os": { "Caption": "Microsoft Windows 11 Home", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["Intel(R) Arc(TM) B580 Graphics", 12884901888]],
+  "expect": {
+    "cpu_vendor": "Intel", "cpu_model": "13th Gen Intel(R) Core(TM) i5-13400F",
+    "gpus": ["Intel(R) Arc(TM) B580 Graphics"], "integrated": [false],
+    "board_brand": "ASUS", "board_model": "PRIME B760M-A D4", "chipset": "B760", "socket": "LGA1700",
+    "bios_version": "1820", "memory_gb": 16, "modules": 2, "slots": 2, "channels": 2, "kind": "DDR4",
+    "rated_mts": 3200, "running_mts": 2133, "form_factor": "Desktop", "system_model": null
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "version": 3,
+  "generated": "2026-12-14",
+  "shards": [
+    { "name": "boards.json", "size": 27548, "sha256": "57fa0cc6b028f5bf60523d647a168ba9ee4767315cbc95cc184689a7b2da69ee" },
+    { "name": "menus-asrock.json", "size": 7829, "sha256": "d21dd1a279d8adb0580b9191e58220012f1e0a528065038918bdd4912e275b13" },
+    { "name": "menus-asus.json", "size": 16645, "sha256": "26a190f21782db0bb9386932005b7143c9b2367c12f653b64ea4ede3cc1273ee" },
+    { "name": "menus-biostar.json", "size": 1870, "sha256": "eaaece2856fd17958f4272b684d5aef16291dfe6f41240f0d68d6793b296ef9b" },
+    { "name": "menus-gigabyte.json", "size": 7567, "sha256": "d5319c2a7bfe8aa38de49d02badd171d3632c3f983b6154380e0b2d0d9a42e4f" },
+    { "name": "menus-msi.json", "size": 10678, "sha256": "5cefe43a9bcb4801131657b55249c3b10d6e1f36fe1e6f26daa79b73502fdd38" },
+    { "name": "menus-nzxt.json", "size": 1078, "sha256": "bc107fe4d1bff6c5e126c04e4440069d12d0604146dcf718b69e73830d6b9537" },
+    { "name": "oem-keys.json", "size": 1583, "sha256": "d180cae11e07666d4cf58855e434effda2a5c3c35eaca085f93ad28aff724ae1" },
+    { "name": "settings.json", "size": 29729, "sha256": "99fa1e419715c5921a776ee4cf4d786f5455a8474ede7aba120a3d43037d50ab" },
+    { "name": "vendor-keys.json", "size": 14599, "sha256": "a3c5770b8be2233f6a733a3020816ce42ce842159282286c9f3fbb0b2b953d71" }
+  ]
+}

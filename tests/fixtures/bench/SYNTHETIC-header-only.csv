@@ -1,0 +1,2 @@
+# SYNTHETIC test fixture: header row only
+Application,ProcessID,SwapChainAddress,Dropped,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange

@@ -1,0 +1,30 @@
+{
+  "description": "A board maker Warden doesn't recognise (Colorful), Core i5-13600KF, GeForce RTX 4070. The chipset is still inferred from the board name; the BIOS guide's vendor paths stay unknown.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "13th Gen Intel(R) Core(TM) i5-13600KF", "Manufacturer": "GenuineIntel", "NumberOfCores": 14, "NumberOfLogicalProcessors": 20 }],
+    "gpu": [
+      { "Name": "NVIDIA GeForce RTX 4070", "DriverVersion": "32.0.15.6636", "DriverDate": "2024-12-03", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2786&SUBSYS_14117377&REV_A1\\4&6A7B8C9D&0&0008" }
+    ],
+    "cs": { "TotalPhysicalMemory": 34098167808, "Manufacturer": "COLORFUL", "Model": "Default string", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 5600, "Speed": 5600, "SMBIOSMemoryType": 34, "Manufacturer": "Unknown", "BankLabel": "BANK 0", "DeviceLocator": "ChannelA-DIMM1", "PartNumber": "Default string", "FormFactor": 8 },
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 5600, "Speed": 5600, "SMBIOSMemoryType": 34, "Manufacturer": "Unknown", "BankLabel": "BANK 2", "DeviceLocator": "ChannelB-DIMM1", "PartNumber": "Default string", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 2, "Use": 3 }],
+    "board": { "Manufacturer": "COLORFUL", "Product": "CVN B760M FROZEN WIFI D5 V20" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "5.27", "ReleaseDate": "2024-03-18" },
+    "os": { "Caption": "Microsoft Windows 11 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["NVIDIA GeForce RTX 4070", 12884901888]],
+  "expect": {
+    "cpu_vendor": "Intel", "cpu_model": "13th Gen Intel(R) Core(TM) i5-13600KF",
+    "gpus": ["NVIDIA GeForce RTX 4070"], "integrated": [false],
+    "board_brand": null, "board_model": "CVN B760M FROZEN WIFI D5 V20", "chipset": "B760", "socket": "LGA1700",
+    "bios_version": "5.27", "memory_gb": 32, "modules": 2, "slots": 2, "channels": 2, "kind": "DDR5",
+    "rated_mts": null, "running_mts": 5600, "form_factor": "Desktop", "system_model": null
+  }
+}

@@ -1,0 +1,14 @@
+# SYNTHETIC test fixture (not a real capture): PresentMon 2.x style CSV with FrameTime and NA values (column spellings from documentation, unverified)
+Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange,FrameTime,CPUBusy,CPUWait,GPULatency,GPUTime,GPUBusy,DisplayLatency,DisplayedTime
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0000,6.9000,6.9100,6.8800,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0070,6.9500,6.9600,6.9300,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0140,7.0000,NA,6.9800,5.1,1.8,0.9,5.5,5.0,9.2,NA
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0210,7.0500,7.0600,7.0300,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0280,6.9000,6.9100,6.8800,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0350,6.9500,NA,6.9300,5.1,1.8,0.9,5.5,5.0,9.2,NA
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0420,7.0000,7.0100,6.9800,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0490,7.0500,7.0600,7.0300,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0560,6.9000,6.9100,6.8800,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0630,6.9500,NA,6.9300,5.1,1.8,0.9,5.5,5.0,9.2,NA
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0700,7.0000,7.0100,6.9800,5.1,1.8,0.9,5.5,5.0,9.2,7.0
+SyntheticGame.exe,4321,0x00000200AABBCC00,DXGI,0,512,1,Hardware: Independent Flip,Application,0.0770,7.0500,7.0600,7.0300,5.1,1.8,0.9,5.5,5.0,9.2,7.0

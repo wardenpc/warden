@@ -1,0 +1,412 @@
+{
+  "_about": "Recovery facts from each board's own manual, matched against the exact model Windows reports (case ignored, MSI's (MS-xxxx) code dropped). Page numbers are PDF pages unless the text says printed. A board whose manual has no flash button gets no flashback entry. Gigabyte manuals don't give the Q-Flash Plus file name, so it isn't given here.",
+  "boards": [
+    {
+      "vendor": "msi",
+      "model": "PRO B650M-A",
+      "match_models": ["PRO B650M-A", "PRO B650M-A WIFI"],
+      "_note": "The PRO B650M-A and PRO B650M-A WIFI share one manual.",
+      "clear_cmos": "JBAT1 jumper: switch off and unplug the PC, short the two pins with a jumper cap for 5-10 seconds, remove the cap, then switch on (manual p.41). It's on the bottom edge of the board; the diagram on p.26 shows where.",
+      "safe_boot": "JOCFS1 Safe Boot jumper: starts with default BIOS settings without erasing your saved ones; gentler than clearing the CMOS (manual p.39).",
+      "flashback": "Flash BIOS Button on the back panel: put the BIOS file, renamed MSI.ROM, on a USB stick in the Flash BIOS port and press the button; no processor or memory is needed (manual p.22, p.53).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/PROB650M-AWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG B650 TOMAHAWK WIFI",
+      "match_models": ["MAG B650 TOMAHAWK WIFI"],
+      "clear_cmos": "JBAT1 Clear CMOS jumper: switch off and unplug the PC, short the pins for 5-10 seconds, then remove the cap (manual PDF p.44).",
+      "safe_boot": "JOCFS1 Safe Boot jumper: starts with default BIOS settings without erasing your saved ones (manual PDF p.42).",
+      "flashback": "Flash BIOS button and Flash BIOS port on the back panel: rename the BIOS file MSI.ROM in the root of a USB drive and connect the CPU and ATX power cables; no processor needed (manual PDF p.57).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/MAGB650TOMAHAWKWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG X870 TOMAHAWK WIFI",
+      "match_models": ["MAG X870 TOMAHAWK WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel (manual p.24), or the JBAT1 jumper (p.50). Switch the PC off first.",
+      "safe_boot": "JOCFS1 OC Safe Boot jumper: starts with default BIOS settings without erasing your saved ones (manual p.49).",
+      "flashback": "Flash BIOS button and port on the back panel: rename the BIOS file MSI.ROM in the root of a USB drive; no processor or memory needed (manual p.72).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/MAGX870TOMAHAWKWIFI_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG B850 TOMAHAWK MAX WIFI",
+      "match_models": ["MAG B850 TOMAHAWK MAX WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off, press and hold it for 5-10 seconds (manual p.23); or the JBAT1 jumper (p.45).",
+      "safe_boot": "JOC_FS1 Safe Boot jumper: starts with default BIOS settings without erasing your saved ones (manual p.45).",
+      "flashback": "Flash BIOS button and port: rename the BIOS file MSI.ROM in the root of a USB drive (manual p.60).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/MAGB850TOMAHAWKMAXWIFI_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "PRO B850-P WIFI",
+      "match_models": ["PRO B850-P WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off, hold it for 5-10 seconds (manual p.23); or the JBAT1 jumper (p.45).",
+      "safe_boot": "JOCFS1 Safe Boot jumper: starts with default BIOS settings without erasing your saved ones (manual p.42).",
+      "flashback": "Flash BIOS button and port: rename the BIOS file MSI.ROM in the root of a USB drive (manual p.59).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/PROB850-PWIFI_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG B550 TOMAHAWK",
+      "match_models": ["MAG B550 TOMAHAWK"],
+      "clear_cmos": "JBAT1 jumper: switch off and unplug the PC, short the pins with a jumper cap for 5-10 seconds, then remove the cap (manual p.37-38).",
+      "flashback": "Flash BIOS button and port: rename the BIOS file MSI.ROM in the root of a USB drive; no processor needed (manual p.48).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/MAGB550TOMAHAWK.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "B550-A PRO",
+      "match_models": ["B550-A PRO"],
+      "clear_cmos": "JBAT1 jumper: switch off and unplug the PC, short the pins for 5-10 seconds, then remove the cap (manual p.38).",
+      "flashback": "Flash BIOS button and port: rename the BIOS file MSI.ROM in the root of a USB drive (manual p.49).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/B550-APRO.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "PRO Z790-A WIFI",
+      "match_models": ["PRO Z790-A WIFI"],
+      "clear_cmos": "JBAT1 jumper: switch the PC off, short the pins with a jumper cap for 5-10 seconds, then remove the cap (manual printed p.43, PDF p.45).",
+      "flashback": "Flash BIOS button: rename the BIOS file MSI.ROM in the root of a USB drive in the Flash BIOS port (manual printed p.55, PDF p.57).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/PROZ790-AWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG Z790 TOMAHAWK WIFI",
+      "match_models": ["MAG Z790 TOMAHAWK WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off, hold it for 5-10 seconds (manual printed p.22); or the JBAT1 jumper (p.45).",
+      "safe_boot": "JOC_FS1 Safe Boot jumper: starts with default BIOS settings (manual printed p.43).",
+      "flashback": "Flash BIOS button: rename the BIOS file MSI.ROM in the root of a USB drive in the Flash BIOS port (manual printed p.57).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/MAGZ790TOMAHAWKWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG B760 TOMAHAWK WIFI",
+      "match_models": ["MAG B760 TOMAHAWK WIFI"],
+      "_note": "No flash button in the manual (M-FLASH inside the BIOS only), so no flashback entry.",
+      "clear_cmos": "JBAT1 jumper: switch the PC off, short the pins for 5-10 seconds, then remove the cap (manual printed p.41).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/MAGB760TOMAHAWKWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "PRO B760M-A WIFI",
+      "match_models": ["PRO B760M-A WIFI"],
+      "_note": "No flash button in the manual.",
+      "clear_cmos": "JBAT1 jumper: switch the PC off, short the pins for 5-10 seconds, then remove the cap (manual printed p.37).",
+      "manual_url": "https://download.msi.com/archive/mnu_exe/mb/PROB760M-AWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG Z890 TOMAHAWK WIFI",
+      "match_models": ["MAG Z890 TOMAHAWK WIFI"],
+      "_note": "The WIFI II and III are separate models with their own manuals.",
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off, hold it for 5-10 seconds (manual p.24); or the JBAT1 jumper (p.53).",
+      "safe_boot": "JOC_FS1 Safe Boot jumper: starts with default BIOS settings (manual p.51).",
+      "flashback": "Flash BIOS button: rename the BIOS file MSI.ROM in the root of a USB drive in the Flash BIOS port (manual p.75).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/MAGZ890TOMAHAWKWIFI_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "PRO Z890-A WIFI",
+      "match_models": ["PRO Z890-A WIFI"],
+      "clear_cmos": "JBAT1 jumper: switch the PC off, short the pins for 5-10 seconds, then remove the cap (manual p.52).",
+      "safe_boot": "JOC_FS1 Safe Boot jumper: starts with default BIOS settings (manual p.50).",
+      "flashback": "Flash BIOS button: rename the BIOS file MSI.ROM in the root of a USB drive in the Flash BIOS port (manual p.74).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/PROZ890-AWIFI_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG B860 TOMAHAWK WIFI",
+      "match_models": ["MAG B860 TOMAHAWK WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off, hold it for 5-10 seconds (manual p.22); or the JBAT1 jumper (p.49).",
+      "flashback": "Flash BIOS button: rename the BIOS file MSI.ROM in the root of a USB drive in the Flash BIOS port (manual p.64).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/MAGB860TOMAHAWKWIFI_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "PRO B860M-A WIFI",
+      "match_models": ["PRO B860M-A WIFI"],
+      "_note": "No flash button in the manual.",
+      "clear_cmos": "Clear CMOS button on the back panel (manual p.19, p.24), or the JBAT1 jumper (p.47). Switch the PC off first.",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/PROB860M-AWIFI_English.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "TUF GAMING B650-PLUS WIFI",
+      "match_models": ["TUF GAMING B650-PLUS WIFI"],
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 for 5-10 seconds (manual p.15). Don't leave a jumper cap on it: the PC won't start.",
+      "flashback": "BIOS FlashBack button: put the BIOS file on a USB drive in the FlashBack port, renamed with BIOSRenamer.exe from the BIOS download, and hold the button 3 seconds until the light blinks 3 times (manual p.19).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/TUF%20GAMING%20B650-PLUS%20WIFI/E21902_TUF_GAMING_B650-PLUS_WIFI_UM_V3_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX B650E-F GAMING WIFI",
+      "match_models": ["ROG STRIX B650E-F GAMING WIFI"],
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short the pins for 5-10 seconds (manual p.29-30).",
+      "flashback": "BIOS FlashBack button and FlashBack port on the back panel: rename the BIOS file SB650EF.CAP, or use BIOSRenamer.exe from the BIOS download (manual p.59).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/ROG_STRIX_B650E-F_GAMING_WIFI/E23880_ROG_STRIX_B650E-F_GAMING_WIFI_UM_V4_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "TUF GAMING B850-PLUS WIFI",
+      "match_models": ["TUF GAMING B850-PLUS WIFI"],
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 for 5-10 seconds (manual p.20).",
+      "flashback": "BIOS FlashBack button with USB port 5: rename the BIOS file A5602.CAP, or use BIOSRenamer.exe from the BIOS download (manual p.12, p.22, p.31).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/TUF_GAMING_B850-PLUS_WIFI/E25809_TUF_GAMING_B850-PLUS_WIFI_UM_V2_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "TUF GAMING X870-PLUS WIFI",
+      "match_models": ["TUF GAMING X870-PLUS WIFI"],
+      "clear_cmos": "Clear CMOS header: with the PC off and unplugged, short the pins for 5-10 seconds (manual p.28).",
+      "flashback": "BIOS FlashBack button and port: rename the BIOS file A5569.CAP, or use BIOSRenamer.exe from the BIOS download (manual p.12, p.43).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/TUF_GAMING_X870-PLUS_WIFI/E25811_TUF_GAMING_X870-PLUS_WIFI_EM_V2_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX X870E-E GAMING WIFI",
+      "match_models": ["ROG STRIX X870E-E GAMING WIFI"],
+      "clear_cmos": "CLR_CMOS button on the back panel, with the PC off (manual p.30, p.51).",
+      "flashback": "BIOS_FLBK button and FlashBack port on the back panel: rename the BIOS file A5557.CAP, or use BIOSRenamer.exe from the BIOS download (manual p.12, p.50).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ROG_STRIX_X870E-E_GAMING_WIFI/E26676_ROG_STRIX_X870E-E_GAMING_WIFI_EM_V4_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX B550-F GAMING WIFI II",
+      "match_models": ["ROG STRIX B550-F GAMING WIFI II"],
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short the pins for 5-10 seconds (manual p.29-30).",
+      "flashback": "BIOS FlashBack button and port: rename the BIOS file SB550FW2.CAP, or use BIOSRenamer.exe from the BIOS download (manual p.49).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B550-F_GAMING_WIFI_II/E18592_ROG_STRIX_B550-F_GAMING_WI-FI_II_UM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "TUF GAMING Z790-PLUS WIFI",
+      "match_models": ["TUF GAMING Z790-PLUS WIFI"],
+      "_note": "No BIOS FlashBack in the manual (CrashFree BIOS 3 only). The D4 variant has its own manual.",
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 for 5-10 seconds with a metal object or a jumper cap (manual p.1-17, PDF p.29).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/TUF_GAMING_Z790-PLUS_WIFI/E21279_TUF_GAMING_Z790-PLUS_WIFI_UM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX Z790-E GAMING WIFI",
+      "match_models": ["ROG STRIX Z790-E GAMING WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel, with the PC off (manual p.2-28, PDF p.64).",
+      "flashback": "BIOS FlashBack button: rename the BIOS file SZ790E.CAP or use BIOSRenamer.exe, put it on a USB drive in the FlashBack port, and hold the button 3 seconds until the light blinks 3 times (manual p.2-26, PDF p.62).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/ROG_STRIX_Z790-E_GAMING_WIFI/E21883_ROG_STRIX_Z790-E_GAMING_WIFI_UM_V2_draft1.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX B760-F GAMING WIFI",
+      "match_models": ["ROG STRIX B760-F GAMING WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel, with the PC off (manual p.2-22, PDF p.54).",
+      "flashback": "BIOS FlashBack button: rename the BIOS file SB760F.CAP or use BIOSRenamer.exe, and hold the button 3 seconds (manual p.2-21, PDF p.53).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/ROG_STRIX_B760-F_GAMING_WIFI/E21380_ROG_STRIX_B760-F_GAMING_WIFI_UM_V2_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "PRIME B760M-A WIFI",
+      "match_models": ["PRIME B760M-A WIFI"],
+      "_note": "No BIOS FlashBack in the manual. The D4 variants have their own manuals.",
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 for 5-10 seconds (manual p.1-5, PDF p.15).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/PRIME_B760M-A_WIFI/E21693_PRIME_B760M-A_WIFI_UM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "TUF GAMING B760M-PLUS WIFI",
+      "match_models": ["TUF GAMING B760M-PLUS WIFI"],
+      "_note": "No BIOS FlashBack in the manual.",
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 for 5-10 seconds (manual p.1-5, PDF p.15).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/TUF_GAMING_B760M-PLUS_WIFI/E21633_TUF_GAMING_B760M-PLUS_WIFI_UM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "TUF GAMING Z890-PLUS WIFI",
+      "match_models": ["TUF GAMING Z890-PLUS WIFI"],
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 for 5-10 seconds (manual p.28).",
+      "flashback": "BIOS FlashBack button: rename the BIOS file A5578.CAP or use BIOSRenamer.exe; the 24-pin power cable must be connected with the power supply on, but the PC doesn't need to be on (manual p.12, p.50).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1851/TUF_GAMING_Z890-PLUS_WIFI/E24160_TUF_GAMING_Z890-PLUS_WIFI_EM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "PRIME Z890-P",
+      "match_models": ["PRIME Z890-P"],
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 for 5-10 seconds (manual p.26).",
+      "flashback": "BIOS FlashBack button: rename the BIOS file A5580.CAP or use BIOSRenamer.exe, with the 24-pin power cable connected (manual p.11, p.43).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1851/PRIME%20Z890-P/E24345_PRIME_Z890-P_EM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX B860-F GAMING WIFI",
+      "match_models": ["ROG STRIX B860-F GAMING WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel, with the PC off (manual p.51).",
+      "flashback": "BIOS FlashBack button: rename the BIOS file A5595.CAP or use BIOSRenamer.exe, with the 24-pin power cable connected (manual p.12, p.50).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/LGA1851/ROG_STRIX_B860-F_GAMING_WIFI/E26432_ROG_STRIX_B860-F_GAMING_WIFI_EM_v2_WEB.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B650 AORUS ELITE AX",
+      "match_models": ["B650 AORUS ELITE AX"],
+      "_note": "Rev. 1204 manual. The non-AX, V2 and ICE boards are not matched.",
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, touch the two pins with a metal object such as a screwdriver for a few seconds (manual p.30).",
+      "flashback": "Q-Flash Plus button and the red Q-Flash Plus USB port: updates the BIOS from a USB drive. The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do (manual p.17-18).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b650-aorus-elite-ax_1204_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B850 AORUS ELITE WIFI7",
+      "match_models": ["B850 AORUS ELITE WIFI7", "B850 AORUS ELITE WIFI7 ICE"],
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, short the two pins for a few seconds (manual p.30).",
+      "flashback": "Q-Flash Plus button and the red Q-Flash Plus USB port. The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do (manual p.16-17).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b850-aorus-elite-wf7_1103_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "X870 AORUS ELITE WIFI7",
+      "match_models": ["X870 AORUS ELITE WIFI7", "X870 AORUS ELITE WIFI7 ICE"],
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, short the two pins for a few seconds (manual p.32-33).",
+      "flashback": "Q-Flash Plus button and the red Q-Flash Plus USB port, with the 24-pin and 2x4-pin power cables connected. The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do (manual p.17-18).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_x870-aorus-elite-wifi7_1203_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B550 AORUS ELITE AX",
+      "match_models": ["B550 AORUS ELITE AX"],
+      "_note": "Rev. 1002 manual. V2 and V3 boards have their own manuals and are not matched.",
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, short the two pins for a few seconds (manual p.20-21).",
+      "flashback": "Q-Flash Plus button and port. The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do (manual p.11-12).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b550-aorus-elite-ax_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "Z790 AORUS ELITE AX",
+      "match_models": ["Z790 AORUS ELITE AX"],
+      "_note": "Series manual Rev. 1105; only the board named in the row is matched.",
+      "clear_cmos": "CLR_SW Clear CMOS button (manual p.20), or the CLR_CMOS jumper: short the pins with the PC off and unplugged (p.34).",
+      "flashback": "Q-Flash Plus button: updates the BIOS with the PC off from a USB drive in the red port. The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do (manual p.21).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_z790-ae-series_1105_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B760M DS3H",
+      "match_models": ["B760M DS3H"],
+      "_note": "The series manual marks the Q-Flash Plus button 'Only for B760M DS3H'; the AX and DDR4 variants are separate entries without it.",
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, short the two pins for a few seconds (manual p.29).",
+      "flashback": "Q-Flash Plus button and its USB port (manual p.17, p.30). The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do.",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b760m-ds3h-series_1304_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B760M DS3H (AX and DDR4 variants)",
+      "match_models": ["B760M DS3H AX", "B760M DS3H DDR4", "B760M DS3H AX DDR4"],
+      "_note": "Same series manual; Q-Flash Plus is only on the plain B760M DS3H, so no flashback entry.",
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, short the two pins for a few seconds (manual p.29).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b760m-ds3h-series_1304_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "Z890 UD",
+      "match_models": ["Z890 UD WIFI7", "Z890 UD WIFI6E", "Z890 UD"],
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, short the two pins for a few seconds (manual p.32).",
+      "flashback": "Q-Flash Plus button (QF_PLUS). The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do (manual p.19).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_z890-ud-series_1303_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B860 EAGLE WIFI6E",
+      "match_models": ["B860 EAGLE WIFI6E"],
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, short the two pins for a few seconds (manual p.29).",
+      "flashback": "Q-Flash Plus button (QF_PLUS). The manual doesn't give the file name; Gigabyte's Q-Flash Plus instructions for this board do (manual p.17).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b860-eagle-wifi6e_1007_e.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B650M Pro RS",
+      "match_models": ["B650M Pro RS", "B650M Pro RS WiFi"],
+      "clear_cmos": "CLRCMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual p.40).",
+      "flashback": "BIOS Flashback button and USB BIOS Flashback port: rename the BIOS file creative.rom in the root of a FAT32 USB drive; only the 24-pin power cable is needed, no processor. ASRock says to suspend BitLocker first (manual p.52-53).",
+      "manual_url": "https://download.asrock.com/Manual/B650M%20Pro%20RS.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B850M Pro RS",
+      "match_models": ["B850M Pro RS", "B850M Pro RS WiFi"],
+      "clear_cmos": "CLRCMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual p.42).",
+      "flashback": "BIOS Flashback button: rename the BIOS file creative.rom in the root of a USB drive in the Flashback port. ASRock says to suspend BitLocker first (manual p.54-55).",
+      "manual_url": "https://download.asrock.com/Manual/B850M%20Pro%20RS.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "X870 Steel Legend WiFi",
+      "match_models": ["X870 Steel Legend WiFi"],
+      "clear_cmos": "CLRCMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual p.42).",
+      "flashback": "BIOS Flashback button: rename the BIOS file creative.rom in the root of a USB drive in the Flashback port. ASRock says to suspend BitLocker first (manual p.56-57).",
+      "manual_url": "https://download.asrock.com/Manual/X870%20Steel%20Legend%20WiFi.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B650 Steel Legend WiFi",
+      "match_models": ["B650 Steel Legend WiFi"],
+      "clear_cmos": "CLRCMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual p.41).",
+      "flashback": "BIOS Flashback button: rename the BIOS file creative.rom in the root of a USB drive in the Flashback port. ASRock says to suspend BitLocker first (manual p.53-54).",
+      "manual_url": "https://download.asrock.com/Manual/B650%20Steel%20Legend%20WiFi.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B550M Pro4",
+      "match_models": ["B550M Pro4"],
+      "_note": "No Flashback in the manual.",
+      "clear_cmos": "CLRCMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual p.32).",
+      "manual_url": "https://download.asrock.com/Manual/B550M%20Pro4.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B550 Steel Legend",
+      "match_models": ["B550 Steel Legend"],
+      "_note": "No Flashback in the manual (v1.0, May 2020).",
+      "clear_cmos": "CLRCMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual p.33).",
+      "manual_url": "https://download.asrock.com/Manual/B550%20Steel%20Legend.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "Z790 Pro RS",
+      "match_models": ["Z790 Pro RS"],
+      "_note": "No BIOS Flashback in the manual.",
+      "clear_cmos": "CLRMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual printed p.26, PDF p.30).",
+      "manual_url": "https://download.asrock.com/Manual/Z790%20Pro%20RS.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B760M Pro RS",
+      "match_models": ["B760M Pro RS"],
+      "_note": "No Flashback in the manual.",
+      "clear_cmos": "CLRMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual printed p.25, PDF p.29).",
+      "manual_url": "https://download.asrock.com/Manual/B760M%20Pro%20RS.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B760M PG Lightning",
+      "match_models": ["B760M PG Lightning"],
+      "_note": "No Flashback in the manual.",
+      "clear_cmos": "CLRMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual printed p.34, PDF p.38).",
+      "manual_url": "https://download.asrock.com/Manual/B760M%20PG%20Lightning.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "Z890 Pro RS",
+      "match_models": ["Z890 Pro RS"],
+      "_note": "The WiFi variant wasn't checked, so it isn't matched.",
+      "clear_cmos": "CLRMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual printed p.26, PDF p.30).",
+      "flashback": "BIOS Flashback button: rename the BIOS file creative.rom in the root of a USB drive in the Flashback port and hold the button about 3 seconds. ASRock says to suspend BitLocker first (manual printed p.43-44, PDF p.47-48).",
+      "manual_url": "https://download.asrock.com/Manual/Z890%20Pro%20RS.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B860M Pro RS",
+      "match_models": ["B860M Pro RS"],
+      "clear_cmos": "CLRMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual printed p.30, PDF p.34).",
+      "flashback": "BIOS Flashback button: rename the BIOS file creative.rom in the root of a USB drive in the Flashback port. ASRock says to suspend BitLocker first (manual printed p.47-48, PDF p.51-52).",
+      "manual_url": "https://download.asrock.com/Manual/B860M%20Pro%20RS.pdf"
+    }
+  ]
+}

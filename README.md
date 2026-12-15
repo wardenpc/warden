@@ -1,0 +1,203 @@
+# Warden
+
+*A better way to optimize.*
+
+Warden is a free, open-source Windows gaming optimizer that works from
+evidence. It checks how your PC is set up, explains what it finds with
+sources, and offers only changes that have a documented reason behind them.
+Nothing is applied without your say, and every change it makes is backed up
+and can be reverted. Warden is a single `.exe` written in Rust, with no
+background service. It needs 64-bit Windows 10 1607 or later and is tested on
+Windows 11.
+
+**Status: Beta, 0.8.1.** Builds are unsigned; see [Install](#install).
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
+## What it does
+
+The sidebar groups the pages into six categories, with History and Settings
+at the bottom.
+
+- **Overview**: a summary of the PC, critical alerts, a Competitive
+  Readiness score for your configuration (not an FPS prediction), and
+  **Revert everything**.
+- **Recommendations, Profiles and Tweaks**: a catalogue of Windows and network
+  adapter settings. Each one shows its current state, a recommendation for
+  this PC with reasons, and a **?** panel with what it changes, the evidence
+  and sources, the trade-offs and how it's undone. Sources are collected in
+  [docs/optimizations.md](docs/optimizations.md).
+- **Debloat**: a short, researched list of preinstalled apps (removed for
+  your account), services and policies, each offered only when it would
+  change something on this PC, with what stops working and how to get it
+  back. Meant for gaming-only PCs.
+- **Diagnostics**: one list of everything Warden checked (hardware, drivers,
+  Windows health, event logs, network), with severity, evidence and what you
+  can do. A few findings offer a correction that puts Windows' default back.
+- **Investigation and System monitoring**: system-wide counters recorded while
+  you play, and live CPU, memory, disk and network graphs.
+- **Benchmarks and reports**: import PresentMon (1.x and 2.x) and CapFrameX
+  CSV exports, compare runs, and do a guided before-and-after test of a
+  change. Warden doesn't capture frames itself.
+- **Network**: DNS benchmark and latency monitor, connection diagnostics
+  (traceroute, router versus internet check, opt-in bufferbloat test) and a
+  read-only view of adapter settings.
+- **Gaming configuration and Per-game settings**: a read-only audit of
+  fullscreen and windowed-game settings, VRR and GPU preference; per-game CPU
+  priority through Windows' own per-app setting.
+- **Display and Resolution and refresh rate**: monitor details and checks,
+  and mode changes with a 15-second confirm-or-revert countdown.
+- **Hardware, Driver health, Windows health, Startup apps**: hardware
+  identification (each value marked Exact, Inferred or Unknown), driver
+  health, Windows' own repair tools after a check finds damage, and startup
+  apps switched the way Task Manager does it.
+- **BIOS guide**: advice only. It explains settings worth checking in your
+  firmware, with menu paths where vendor documentation gives them. Warden
+  never reads or writes BIOS or firmware settings.
+- **History**: every change with its original and new value; restore one or
+  all.
+- **Settings**: eight themes, accent colours, glass effects, Performance Mode
+  (no animation or effects), minimize to tray, and Hardware knowledge updates.
+
+## What it doesn't do
+
+- No background service and no drivers.
+- No access to games: it never lists, opens, reads, writes, injects into or
+  hooks a game process.
+- No automatic changes. You choose every change and can undo it.
+- No telemetry, no account, no ads.
+- Never touches BIOS or firmware.
+- No FPS or ping promises. Tweaks mostly help consistency, if at all. Use the
+  before-and-after test in Benchmarks to see what a change does on your PC.
+
+## Privacy and network
+
+Warden sends nothing about you or your PC anywhere. It only connects to the
+internet when you run a network tool, plus one optional check:
+
+- **Latency monitor, connection check and traceroute**: ICMP pings to a
+  public address (Cloudflare `1.1.1.1` by default; Google, Quad9 or your own
+  target), and to your router for the connection check.
+- **DNS benchmark**: DNS lookups of common domains against public resolvers
+  (Cloudflare, Google, Quad9, OpenDNS, AdGuard and others) and your current
+  one.
+- **Bufferbloat test** (opt-in): downloads and uploads test data to
+  Cloudflare's speed test (`speed.cloudflare.com`) with Windows' own
+  `curl.exe`, capped at 500 MB down and 150 MB up per phase.
+- **Hardware knowledge updates**: at most once a day, Warden can fetch a newer
+  signed catalogue of BIOS and hardware facts over HTTPS. Requests name fixed
+  files only and include nothing about the PC. This only happens in builds
+  compiled with a catalogue address; otherwise it's off. It can be switched
+  off in Settings > Hardware knowledge.
+
+Links in the app (sources, documentation) open in your browser only when you
+click them.
+
+## Install
+
+1. Download `Warden-Setup-<version>.exe` from
+   [GitHub Releases](https://github.com/wardenpc/warden/releases).
+2. Check the file against the SHA-256 listed on the release:
+
+   ```powershell
+   Get-FileHash .\Warden-Setup-0.8.1.exe -Algorithm SHA256
+   ```
+
+3. The builds aren't code-signed yet, so Windows SmartScreen warns about
+   them. Only if the hash matches, choose **More info > Run anyway**.
+4. Consider making a System Restore point first. Warden can create one before
+   applying a profile.
+
+The installer asks for administrator approval once. Warden itself always
+runs as you: when a change needs administrator rights, Windows asks, and a
+small Warden helper makes just that change and closes afterwards.
+
+## Undo and uninstall
+
+Original values are saved before anything changes. Use **Revert** on a tweak,
+**Restore** in History, or **Revert everything** on Overview.
+
+Before uninstalling, use **Revert everything**. If changes are still in
+effect, the uninstaller offers to undo them all first. If you keep them, they
+stay as they are and you can change them back in Windows yourself. It then
+asks whether to delete Warden's saved data (`%LOCALAPPDATA%\Warden` and
+`%ProgramData%\Warden`). Keep it if you kept any changes: the backups there
+are what lets a reinstalled Warden undo them.
+
+## Anti-cheat
+
+Warden only changes documented Windows settings (registry values, power
+plans, DNS, startup approval, display modes, per-app options Windows applies
+itself). It doesn't touch game files, game memory or anti-cheat software, and
+frame-time data comes only from files you record with other tools. That keeps
+the risk low, but no tool can guarantee that every anti-cheat will be happy
+with every setting. If a game or its anti-cheat objects to something, revert
+it.
+
+## Building from source
+
+You need:
+
+- Rust stable with the GNU toolchain (`stable-x86_64-pc-windows-gnu`, Rust
+  1.88 or later) via [rustup](https://rustup.rs). `rust-toolchain.toml`
+  selects it inside this folder whatever your default is, and rustup offers
+  to install it if it's missing. The build scripts run plain `cargo build`
+  and rely on that file.
+- MinGW-w64 for `dlltool` and `windres`, for example WinLibs:
+  `winget install BrechtSanders.WinLibs.POSIX.MSVCRT`, with its `mingw64\bin`
+  folder on `PATH`. If `dlltool` isn't on `PATH`, copy
+  `.cargo/config.toml.example` to `.cargo/config.toml` and set the path there.
+- For the installer: Inno Setup 6.7.3 or later
+  (`winget install JRSoftware.InnoSetup`) and Windows PowerShell 5.1.
+
+```powershell
+cargo test
+cargo build --release          # target\release\warden.exe
+powershell -ExecutionPolicy Bypass -File installer\build-setup.ps1
+                               # dist\Warden-Setup-<version>.exe
+```
+
+`installer\build-installer.ps1` builds only the plain Inno installer, under
+the same file name, so run one script or the other.
+
+Optional:
+
+- `WARDEN_CATALOGUE_URL` (set at build time, an `https://` address ending in
+  `/`) turns on Hardware knowledge updates from that address. Without it,
+  online updates are off and the built-in catalogue is used.
+- `--features test-instance` builds a test version that, with
+  `WARDEN_TEST_INSTANCE` set and a scratch `LOCALAPPDATA`, runs beside an
+  installed Warden with its own data. Never use it for release builds.
+
+## Contributing
+
+Bug reports and pull requests are welcome; see
+[CONTRIBUTING.md](CONTRIBUTING.md). Every new tweak needs a cited source and
+must be reversible.
+
+## Security
+
+Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+The security model is described in
+[docs/security-model.md](docs/security-model.md) and
+[docs/admin-helper.md](docs/admin-helper.md).
+
+## Support the project
+
+Warden is free and will stay free. Donation links coming soon.
+
+## Community
+
+Discord link: see the GitHub profile.
+
+## How it's made
+
+Warden is built by a solo developer who uses AI coding tools to help write
+the code. Every change is researched, tested and reviewed by the maintainer.
+The app itself has no AI features and sends nothing to AI services.
+
+## License
+
+Warden is licensed under the GNU General Public License v3.0 or later; see
+[LICENSE](LICENSE). The Warden name, logo and icon are not covered by that
+licence; see [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md), which also lists
+third-party licences.

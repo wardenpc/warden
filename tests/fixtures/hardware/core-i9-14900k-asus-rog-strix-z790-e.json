@@ -1,0 +1,31 @@
+{
+  "description": "Core i9-14900K on ASUS ROG STRIX Z790-E GAMING WIFI (LGA1700), GeForce RTX 4090 plus UHD Graphics 770, 2 x 16 GB G.Skill DDR5-6000 with XMP on. ASUS boards report \"System Product Name\" for the computer model. Realistic example strings for the simulated BIOS guide matrix, not read from such a PC.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "Intel(R) Core(TM) i9-14900K", "Manufacturer": "GenuineIntel", "NumberOfCores": 24, "NumberOfLogicalProcessors": 32 }],
+    "gpu": [
+      { "Name": "NVIDIA GeForce RTX 4090", "DriverVersion": "32.0.15.7680", "DriverDate": "2025-06-27", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2684&SUBSYS_889D1043&REV_A1\\4&2C3D4E5F&0&0008" },
+      { "Name": "Intel(R) UHD Graphics 770", "DriverVersion": "32.0.101.6559", "DriverDate": "2025-01-30", "PNPDeviceID": "PCI\\VEN_8086&DEV_A780&SUBSYS_86941043&REV_04\\3&11583659&0&10" }
+    ],
+    "cs": { "TotalPhysicalMemory": 34114695168, "Manufacturer": "ASUS", "Model": "System Product Name", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "G Skill Intl", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMM_A2", "PartNumber": "F5-6000J3036G32G", "FormFactor": 8 },
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 6000, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "G Skill Intl", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMM_B2", "PartNumber": "F5-6000J3036G32G", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "ASUSTeK COMPUTER INC.", "Product": "ROG STRIX Z790-E GAMING WIFI" },
+    "bios": { "Manufacturer": "American Megatrends Inc.", "SMBIOSBIOSVersion": "2801", "ReleaseDate": "2025-02-18" },
+    "os": { "Caption": "Microsoft Windows 11 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["NVIDIA GeForce RTX 4090", 25769803776], ["Intel(R) UHD Graphics 770", 134217728]],
+  "expect": {
+    "cpu_vendor": "Intel", "cpu_model": "Intel(R) Core(TM) i9-14900K",
+    "gpus": ["NVIDIA GeForce RTX 4090", "Intel(R) UHD Graphics 770"], "integrated": [false, true],
+    "board_brand": "ASUS", "board_model": "ROG STRIX Z790-E GAMING WIFI", "chipset": "Z790", "socket": "LGA1700",
+    "bios_version": "2801", "memory_gb": 32, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR5",
+    "rated_mts": 6000, "running_mts": 6000, "form_factor": "Desktop", "system_model": null
+  }
+}

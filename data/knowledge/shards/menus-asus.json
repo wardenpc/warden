@@ -1,0 +1,329 @@
+{
+  "_about": "ASUS menu paths from ASUS's BIOS manuals: AM5 600 series (PRIME/ProArt/TUF, E21968), AM5 800 series (E25269, also used by ROG STRIX B850 and X870 per ASUS's support list), ROG STRIX X870E (E25598); AM4 (E16863 PRIME/TUF B550/A520, E17678 ROG STRIX B550-XE, E18263 ROG STRIX B450-F II, E15829 X570); Intel 600 and 700 series (PRIME/ProArt/TUF) and 800 series (E26236). No ROG or Strix 600 series BIOS manual is on asus.com. The Intel 600/700 Performance Preferences path is from a system builder's guide, so it is left out.",
+  "menu_paths": [
+    {
+      "setting": "memory_profile",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Ai Tweaker > Ai Overclock Tuner = EXPO I",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "17",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive, then CPU Boost Clock Override = Enabled (Positive) and Max CPU Boost Clock Override(+)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "21-22",
+      "verified": "documentation"
+    },
+    {
+      "setting": "curve_optimizer",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive > Curve Optimizer",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "23",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "50",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Advanced > AMD CBS > UMC Common Options > DDR Options > Memory Context Restore",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "45 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870"] },
+      "path": "Ai Tweaker > Ai Overclock Tuner = EXPO I",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "17-18",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive, then CPU Boost Clock Override = Enabled (Positive) and Max CPU Boost Clock Override(+)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "29-31",
+      "verified": "documentation"
+    },
+    {
+      "setting": "curve_optimizer",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive > Curve Optimizer",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "31",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870"] },
+      "path": "Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "50",
+      "verified": "documentation"
+    },
+    {
+      "setting": "cppc_preferred",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870"] },
+      "path": "Advanced > AMD CBS > SMU Common Options > CPPC Dynamic Preferred Cores",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "73 (PDF page)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870"] },
+      "path": "Ai Tweaker > DRAM Timing Control > Memory Context Restore, or Advanced > AMD CBS > UMC Common Options > DDR Options",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "28, 72 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "x3d_preset",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870"] },
+      "path": "Ai Tweaker > Core Flex > Load X3D Core Flex Gaming Preset",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "43",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["X870E"] },
+      "path": "Ai Tweaker > Ai Overclock Tuner = EXPO I",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+      "page": "18",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["X870E"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive > Precision Boost Overdrive, then CPU Boost Clock Override and Max CPU Boost Clock Override(+) (also under Advanced > AMD Overclocking)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+      "page": "25-26, 83-84",
+      "verified": "documentation"
+    },
+    {
+      "setting": "curve_optimizer",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["X870E"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive > Curve Optimizer (also under Advanced > AMD Overclocking)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+      "page": "27, 85",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["X870E"] },
+      "path": "Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled; the ReSize BAR button on the top bar does both)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+      "page": "46, 10, 100",
+      "verified": "documentation"
+    },
+    {
+      "setting": "cppc_preferred",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["X870E"] },
+      "path": "Advanced > AMD CBS > SMU Common Options > CPPC Dynamic Preferred Cores",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+      "page": "69",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["X870E"] },
+      "path": "Ai Tweaker > DRAM Timing Control > Memory Context Restore, or Advanced > AMD CBS > UMC Common Options > DDR Options",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+      "page": "20, 68 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "x3d_preset",
+      "vendor": "asus",
+      "applies": { "platform": ["am5"], "chipset": ["X870E"] },
+      "path": "Ai Tweaker > Core Flex > Load X3D Core Flex Gaming Preset",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf",
+      "page": "39",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["B550", "A520"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive > Precision Boost Overdrive, then Max CPU Boost Clock Override",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/misc/Manual/PRIME_TUF_GAMING_B550_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "17-18",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "Advanced > PCI Subsystem Settings > Above 4G Decoding (this ROG STRIX B550-XE manual has no Re-Size BAR item; a later BIOS may add it). CSM: Boot > CSM > Launch CSM (p.56)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B550-XE_GAMING_WIFI/E17678_ROG_STRIX_B550-XE_GAMING_WIFI_BIOS_EM_WEB.pdf",
+      "page": "33",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "Ai Tweaker > Ai Overclock Tuner = D.O.C.P., then the D.O.C.P. profile",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B450-F_GAMING_II/E18263_ROG_STRIX_B450-F_GAMING_II_BIOS_Manual_EM_WEB.pdf",
+      "page": "19-20",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "ReSize BAR button on the top bar, and Advanced > PCI Subsystem Settings > Above 4G Decoding. CSM: Boot > CSM > Launch CSM (p.72)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B450-F_GAMING_II/E18263_ROG_STRIX_B450-F_GAMING_II_BIOS_Manual_EM_WEB.pdf",
+      "page": "8, 38",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive, then Max CPU Boost Clock Override (also Advanced > AMD Overclocking, p.43-44)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B450-F_GAMING_II/E18263_ROG_STRIX_B450-F_GAMING_II_BIOS_Manual_EM_WEB.pdf",
+      "page": "22-23",
+      "verified": "documentation"
+    },
+    {
+      "setting": "cppc_preferred",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "Advanced > AMD CBS > NBIO Common Options > SMU Common Options > CPPC, then CPPC Preferred Cores (CPPC must be enabled for it to take effect)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B450-F_GAMING_II/E18263_ROG_STRIX_B450-F_GAMING_II_BIOS_Manual_EM_WEB.pdf",
+      "page": "64-65",
+      "verified": "documentation"
+    },
+    {
+      "setting": "cppc_preferred",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "Advanced > AMD CBS > NBIO Common Options > SMU Common Options > CPPC, then CPPC Preferred Cores",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B550-XE_GAMING_WIFI/E17678_ROG_STRIX_B550-XE_GAMING_WIFI_BIOS_EM_WEB.pdf",
+      "page": "47 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "asus",
+      "applies": { "platform": ["am4"], "chipset": ["X570"] },
+      "path": "Ai Tweaker > Precision Boost Overdrive, then Max CPU Boost Clock Override",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/PRIME_X570-P/E15829_PRIME_PRO_TUF_GAMING_X570_Series_BIOS_EM_WEB.pdf",
+      "page": "17",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1700"], "chipset": ["H610", "B660", "H670", "Z690"] },
+      "path": "Ai Tweaker > Ai Overclock Tuner = XMP I or XMP II",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_Intel_600_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "17",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1700"], "chipset": ["H610", "B660", "H670", "Z690"] },
+      "path": "Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (EZ Mode also has a ReSize BAR button)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_Intel_600_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "60",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1700"], "chipset": ["H610", "B660", "H670", "Z690"] },
+      "path": "Ai Tweaker > Internal CPU Power Management > Long Duration Package Power Limit and Short Duration Package Power Limit",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_Intel_600_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "35-36",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "Ai Tweaker > Ai Overclock Tuner = XMP I or XMP II",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_INTEL_700_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "19-20",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (shown when Above 4G is Enabled; EZ Mode also has a ReSize BAR button)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_INTEL_700_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "65, 10",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "Ai Tweaker > Internal CPU Power Management > Long Duration Package Power Limit and Short Duration Package Power Limit",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_INTEL_700_Series_BIOS_EM_WEB_EN.pdf",
+      "page": "38",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Ai Tweaker > Ai Overclock Tuner = XMP I or XMP II",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E26236_Intel_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "18-19",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Advanced > PCI Subsystem Settings > Re-Size BAR Support (EZ Mode also has a ReSize BAR button)",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E26236_Intel_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "63, 10",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "asus",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Ai Tweaker > Performance Preferences = Intel Default Settings (Performance or Extreme) for Intel's limits, or Ai Tweaker > Internal CPU Power Management > Long Duration Package Power Limit and Short Duration Package Power Limit",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E26236_Intel_800_Series_BIOS_manual_EM_WEB.pdf",
+      "page": "18, 38",
+      "verified": "documentation"
+    }
+  ]
+}

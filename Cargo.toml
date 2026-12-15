@@ -1,0 +1,79 @@
+[package]
+name = "warden"
+version = "0.8.1"
+edition = "2021"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Lightweight, anti-cheat-safe Windows gaming optimizer"
+
+[dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+raw-window-handle = "0.6"
+winreg = "0.52"
+# v0.4 benchmarks: RFC 4180 CSV reading (quoting, streaming) and frame-time graphs.
+csv = "1.4"
+egui_plot = "=0.31.0"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_SystemInformation",
+    "Win32_Devices_Display",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_Graphics_Dwm",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_System_Com",
+    "Win32_UI_Shell_Common",
+    # v0.4: SHA-256 + random bytes (BCrypt) for benchmark identity; process memory for import measurements.
+    "Win32_Security_Cryptography",
+    "Win32_System_ProcessStatus",
+    # v0.5: battery / AC detection for hardware-aware recommendations (read-only).
+    "Win32_System_Power",
+    # v0.6: hardware readings (power settings, PCIe link, free space). Read-only.
+    "Win32_System_Registry",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_EventLog",
+    "Win32_NetworkManagement_WiFi",
+    # v0.6: file-name capture times to UTC (TzSpecificLocalTimeToSystemTime). Read-only.
+    "Win32_System_Time",
+    # 0.7 (A2): pipe to the on-demand administrator helper.
+    "Win32_System_Pipes",
+    # 0.8: HTTPS download of the signed hardware knowledge catalogue (WinHTTP).
+    "Win32_Networking_WinHttp",
+    # 0.8: HAGS state the graphics driver reports (D3DKMTQueryAdapterInfo). Read-only.
+    "Wdk_Graphics_Direct3D",
+] }
+
+[features]
+# On-screen test builds beside a running Warden (WARDEN_TEST_INSTANCE: own
+# instance name, scratch backup store). Never in release or installer builds
+# (audit M3): `cargo build --release --features test-instance`.
+test-instance = []
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# Unwind (not abort) so a panic in a background read is caught by its
+# catch_unwind guard and reported, instead of closing the whole app.
+panic = "unwind"

@@ -1,0 +1,30 @@
+{
+  "description": "Ryzen 9 9950X3D on ASUS ROG STRIX X870E-E GAMING WIFI, GeForce RTX 5080, 2 x 32 GB DDR5-6000 kit running at 4800 MT/s (EXPO off). ASUS boards report \"System Product Name\" for the computer model.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen 9 9950X3D 16-Core Processor          ", "Manufacturer": "AuthenticAMD", "NumberOfCores": 16, "NumberOfLogicalProcessors": 32 }],
+    "gpu": [
+      { "Name": "NVIDIA GeForce RTX 5080", "DriverVersion": "32.0.15.7680", "DriverDate": "2025-06-27", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2C02&SUBSYS_89F01043&REV_A1\\4&3A1F0C2D&0&0019" }
+    ],
+    "cs": { "TotalPhysicalMemory": 68398649344, "Manufacturer": "ASUS", "Model": "System Product Name", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 34359738368, "ConfiguredClockSpeed": 4800, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "G Skill Intl", "BankLabel": "P0 CHANNEL A", "DeviceLocator": "DIMM_A2", "PartNumber": "F5-6000J3036G32G", "FormFactor": 8 },
+      { "Capacity": 34359738368, "ConfiguredClockSpeed": 4800, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "G Skill Intl", "BankLabel": "P0 CHANNEL B", "DeviceLocator": "DIMM_B2", "PartNumber": "F5-6000J3036G32G", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "ASUSTeK COMPUTER INC.", "Product": "ROG STRIX X870E-E GAMING WIFI" },
+    "bios": { "Manufacturer": "American Megatrends Inc.", "SMBIOSBIOSVersion": "1003", "ReleaseDate": "2025-02-14" },
+    "os": { "Caption": "Microsoft Windows 11 Pro", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["NVIDIA GeForce RTX 5080", 17179869184]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen 9 9950X3D 16-Core Processor",
+    "gpus": ["NVIDIA GeForce RTX 5080"], "integrated": [false],
+    "board_brand": "ASUS", "board_model": "ROG STRIX X870E-E GAMING WIFI", "chipset": "X870E", "socket": "AM5",
+    "bios_version": "1003", "memory_gb": 64, "modules": 2, "slots": 4, "channels": 2, "kind": "DDR5",
+    "rated_mts": 6000, "running_mts": 4800, "form_factor": "Desktop", "system_model": null
+  }
+}

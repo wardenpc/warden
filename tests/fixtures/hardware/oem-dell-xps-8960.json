@@ -1,0 +1,31 @@
+{
+  "description": "OEM prebuilt: Dell XPS 8960 with a Core i7-13700 and GeForce RTX 4070. Dell reports its own board part number, not a retail board name, so the chipset and the BIOS guide's vendor paths are unknown; the slot labels don't name channels.",
+  "battery": false,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "13th Gen Intel(R) Core(TM) i7-13700", "Manufacturer": "GenuineIntel", "NumberOfCores": 16, "NumberOfLogicalProcessors": 24 }],
+    "gpu": [
+      { "Name": "NVIDIA GeForce RTX 4070", "DriverVersion": "32.0.15.6094", "DriverDate": "2024-08-14", "PNPDeviceID": "PCI\\VEN_10DE&DEV_2786&SUBSYS_17E61028&REV_A1\\4&5B6C7D8E&0&0008" },
+      { "Name": "Intel(R) UHD Graphics 770", "DriverVersion": "31.0.101.4502", "DriverDate": "2023-06-15", "PNPDeviceID": "PCI\\VEN_8086&DEV_A780&SUBSYS_0C291028&REV_04\\3&11583659&0&10" }
+    ],
+    "cs": { "TotalPhysicalMemory": 34098167808, "Manufacturer": "Dell Inc.", "Model": "XPS 8960", "PCSystemType": 1 },
+    "mem": [
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 4400, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "SK Hynix", "BankLabel": "BANK 0", "DeviceLocator": "DIMM1", "PartNumber": "HMCG78AGBUA081N", "FormFactor": 8 },
+      { "Capacity": 17179869184, "ConfiguredClockSpeed": 4400, "Speed": 4800, "SMBIOSMemoryType": 34, "Manufacturer": "SK Hynix", "BankLabel": "BANK 1", "DeviceLocator": "DIMM2", "PartNumber": "HMCG78AGBUA081N", "FormFactor": 8 }
+    ],
+    "memarr": [{ "MemoryDevices": 4, "Use": 3 }],
+    "board": { "Manufacturer": "Dell Inc.", "Product": "0H2N4R" },
+    "bios": { "Manufacturer": "Dell Inc.", "SMBIOSBIOSVersion": "2.12.0", "ReleaseDate": "2024-10-08" },
+    "os": { "Caption": "Microsoft Windows 11 Home", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["NVIDIA GeForce RTX 4070", 12884901888], ["Intel(R) UHD Graphics 770", 134217728]],
+  "expect": {
+    "cpu_vendor": "Intel", "cpu_model": "13th Gen Intel(R) Core(TM) i7-13700",
+    "gpus": ["NVIDIA GeForce RTX 4070", "Intel(R) UHD Graphics 770"], "integrated": [false, true],
+    "board_brand": null, "board_model": "0H2N4R", "chipset": null, "socket": null,
+    "bios_version": "2.12.0", "memory_gb": 32, "modules": 2, "slots": 4, "channels": null, "kind": "DDR5",
+    "rated_mts": 4800, "running_mts": 4400, "form_factor": "Desktop", "system_model": "XPS 8960"
+  }
+}

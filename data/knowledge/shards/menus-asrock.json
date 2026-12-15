@@ -1,0 +1,158 @@
+{
+  "_about": "ASRock menu paths: AM5 from the BIOS setup guide for X670, B840, B650 and A620 boards (v1.7) and the AMD 800 series guide (v1.1, February 2026, for B850, X870 and X870E here; B840 keeps the first guide). ASRock prints page numbers 4 lower than the PDF page; both are given where they differ. AM4 from the B550 Rock WiFi guide and the X570 Taichi and B450 Steel Legend manuals; Intel from the Z790/H770/B760 and 800 series guides. ASRock documents no manual Precision Boost Overdrive, Curve Optimizer or CPPC path.",
+  "menu_paths": [
+    {
+      "setting": "memory_profile",
+      "vendor": "asrock",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E", "B840"] },
+      "path": "OC Tweaker > DRAM Profile",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B650/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "30",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asrock",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E", "B840"] },
+      "path": "Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B650/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "42",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "asrock",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E", "B840"] },
+      "path": "Advanced > AMD CBS > UMC Common Options > DDR Options > Memory Context Restore",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B650/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 61, printed 57 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asrock",
+      "applies": { "platform": ["am5"], "chipset": ["B850", "X870", "X870E"] },
+      "path": "OC Tweaker > DRAM Profile Configuration > DRAM Profile Setting (loads the EXPO or XMP profile)",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 34-35, printed 30-31",
+      "verified": "documentation"
+    },
+    {
+      "setting": "perf_preset",
+      "vendor": "asrock",
+      "applies": { "platform": ["am5"], "chipset": ["B850", "X870", "X870E"] },
+      "path": "OC Tweaker > Performance Preset",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 34, printed 30",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asrock",
+      "applies": { "platform": ["am5"], "chipset": ["B850", "X870", "X870E"] },
+      "path": "Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 44, printed 40",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "asrock",
+      "applies": { "platform": ["am5"], "chipset": ["B850", "X870", "X870E"] },
+      "path": "Advanced > AMD CBS > UMC Common Options > DDR Options > Memory Context Restore",
+      "manual_url": "https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 63, printed 59 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asrock",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support (CSM: Boot > CSM)",
+      "manual_url": "https://download.asrock.com/Manual/Software/B550%20Rock%20WiFi/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 29, printed 25",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asrock",
+      "applies": { "platform": ["am4"], "chipset": ["X570"] },
+      "path": "OC Tweaker > Load XMP Setting",
+      "manual_url": "https://download.asrock.com/Manual/X570%20Taichi.pdf",
+      "page": "PDF 86, printed 78",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asrock",
+      "applies": { "platform": ["am4"], "chipset": ["X570"] },
+      "path": "Boot > CSM > Above 4G Decoding (this manual has no Re-Size BAR item; a later BIOS may add it)",
+      "manual_url": "https://download.asrock.com/Manual/X570%20Taichi.pdf",
+      "page": "PDF 106, printed 98",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asrock",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "Boot > CSM > Above 4G Decoding (this manual has no Re-Size BAR item; a later BIOS may add it)",
+      "manual_url": "https://download.asrock.com/Manual/B450%20Steel%20Legend.pdf",
+      "page": "PDF 91, printed 85",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asrock",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "OC Tweaker > DRAM Configuration > Load XMP Setting = XMP 3.0 Profile 1",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20Z790/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 39, printed 35",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asrock",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "Advanced > Chipset Configuration: Above 4G Decoding, then C.A.M. (Clever Access Memory, ASRock's name for Resizable BAR)",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20Z790/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 65, printed 61",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "asrock",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "OC Tweaker > CPU Configuration > Long Duration Power Limit (PL1), Long Duration Maintained and Short Duration Power Limit (PL2)",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20Z790/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 38-39, printed 34-35 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "asrock",
+      "applies": { "platform": ["lga1851"] },
+      "path": "OC Tweaker > DRAM Configuration > Load XMP Setting = Profile 1",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20B860/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 40, printed 36",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "asrock",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Advanced > Chipset Configuration > Re-Size BAR Support",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20B860/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 75, printed 71",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "asrock",
+      "applies": { "platform": ["lga1851"] },
+      "path": "OC Tweaker > CPU Configuration > Long Duration Power Limit and Short Duration Power Limit",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20B860/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 39, printed 35 (submenu from page order)",
+      "verified": "documentation"
+    }
+  ]
+}

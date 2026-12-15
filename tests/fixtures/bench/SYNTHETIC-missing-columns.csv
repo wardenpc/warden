@@ -1,0 +1,4 @@
+# SYNTHETIC test fixture: PresentMon-like file without MsBetweenPresents
+Application,ProcessID,TimeInSeconds,MsBetweenDisplayChange
+SyntheticGame.exe,1,0.0,16.6
+SyntheticGame.exe,1,0.0166,16.7

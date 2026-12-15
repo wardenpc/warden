@@ -1,0 +1,167 @@
+{
+  "_about": "Gigabyte menu paths: AM5 from the AMD 600 series BIOS manual (the 800 series BIOS manual wasn't available: its link returns 404), AM4 from board manuals (B550M AORUS PRO AX, B550 AORUS ELITE AX, B450 AORUS ELITE V2, X570 UD), Intel from the 700 and 800 series BIOS setup guides. No Intel 600 series guide was found.",
+  "menu_paths": [
+    {
+      "setting": "memory_profile",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Tweaker > XMP/EXPO Profile",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd600series-bios_e_261019.pdf",
+      "page": "11",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Tweaker > Precision Boost Overdrive",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd600series-bios_e_261019.pdf",
+      "page": "10-11",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd600series-bios_e_261019.pdf",
+      "page": "14-15",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
+      "path": "Tweaker > Memory Context Restore (with the advanced memory settings)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd600series-bios_e_261019.pdf",
+      "page": "12 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "Tweaker > Extreme Memory Profile (X.M.P.) = Profile1",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b550-aorus-elite-ax_e.pdf",
+      "page": "26",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support (CSM: Boot > CSM Support, p.35)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b550m-aorus-pro-ax_e_1201.pdf",
+      "page": "29",
+      "verified": "documentation"
+    },
+    {
+      "setting": "cppc_preferred",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["B550"] },
+      "path": "Tweaker > Advanced CPU Settings > CPPC, then CPPC Preferred Cores",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b550-aorus-elite-ax_e.pdf",
+      "page": "26 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "M.I.T. > Advanced Memory Settings > Extreme Memory Profile (X.M.P.)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b450-aorus-elite-v2_e_230221.pdf",
+      "page": "25-26",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "Peripherals > Above 4G Decoding (this manual has no Re-Size BAR item; a later BIOS may add it). CSM: BIOS > CSM Support (p.30)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b450-aorus-elite-v2_e_230221.pdf",
+      "page": "32",
+      "verified": "documentation"
+    },
+    {
+      "setting": "cppc_preferred",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["B450"] },
+      "path": "M.I.T. > Advanced Frequency Settings > Advanced CPU Settings > CPPC, then CPPC Preferred Cores",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b450-aorus-elite-v2_e_230221.pdf",
+      "page": "25",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["X570"] },
+      "path": "M.I.T. > Advanced Memory Settings > Extreme Memory Profile (X.M.P.)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_x570-ud_e_v1.pdf",
+      "page": "22-23",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am4"], "chipset": ["X570"] },
+      "path": "Peripherals > Above 4G Decoding (this manual has no Re-Size BAR item; a later BIOS may add it). CSM: BIOS > CSM Support (p.27)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_x570-ud_e_v1.pdf",
+      "page": "29",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "Tweaker > Extreme Memory Profile (X.M.P.)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel700series-bios_e.pdf",
+      "page": "13",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel700series-bios_e.pdf",
+      "page": "18-19",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["lga1700"], "chipset": ["B760", "H770", "Z790"] },
+      "path": "Tweaker > Advanced CPU Settings > Turbo Power Limits, then Power Limit TDP (Watts) and Power Limit Time",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel700series-bios_e.pdf",
+      "page": "9, 12-13 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Tweaker > Extreme Memory Profile (X.M.P.) = Profile1",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel800-bios_e_v2.pdf",
+      "page": "14",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Settings > IO Ports > Re-Size BAR Support",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel800-bios_e_v2.pdf",
+      "page": "19-20",
+      "verified": "documentation"
+    },
+    {
+      "setting": "power_limits",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Tweaker > Advanced CPU Settings > Turbo Power Limits, then Power Limit TDP (Watts) and Power Limit Time",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_intel800-bios_e_v2.pdf",
+      "page": "9, 13 (submenu from page order)",
+      "verified": "documentation"
+    }
+  ]
+}
