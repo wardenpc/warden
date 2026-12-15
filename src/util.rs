@@ -266,13 +266,111 @@ pub fn data_dir() -> PathBuf {
         let _ = std::fs::create_dir_all(&dir);
         return dir;
     }
+    // The helper reading 0.6's files never creates the folder (audit A2-03),
+    // and takes the folder only from Windows, never from %LOCALAPPDATA%.
+    if crate::helper::pre_seal() {
+        return pre_seal_data_dir().unwrap_or_else(|| PathBuf::from(crate::helper::SEALED_DATA_DIR));
+    }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let dir = base.join("Warden");
-    // The helper reading 0.6's files never creates the folder (audit A2-03).
-    if !crate::helper::pre_seal() {
-        let _ = std::fs::create_dir_all(&dir);
-    }
+    let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// The per-user Warden folder the administrator helper may read (and move
+/// older records out of) before it seals. The environment variable
+/// %LOCALAPPDATA% is not used: any program the user runs can point it (or
+/// the user's own Known Folder setting) at a folder only administrators can
+/// change, whose fixed file names the helper would then read, write and
+/// delete. So the folder comes from Windows' known-folder list, and it must
+/// be a real folder (not a link) whose actual location on disk is inside the
+/// profile folder of the account the helper runs as: a place that account
+/// can already change without the helper. (Its owner is not what counts:
+/// Warden versions before 0.7 ran as administrator, so their folder is often
+/// owned by Administrators.) A folder that isn't there is fine: there is
+/// nothing to move, and the helper never creates it. None: it fails a check,
+/// and the helper uses the sealed location, where the migration finds nothing.
+fn pre_seal_data_dir() -> Option<PathBuf> {
+    let dir = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData)?.join("Warden");
+    let profile = current_profile_dir()?;
+    folder_in_profile(&dir, &profile).then_some(dir)
+}
+
+/// True if `dir` is missing, or is a real folder (not a link of any kind)
+/// whose final path on disk, with every link above it resolved, is inside
+/// `profile`.
+pub(crate) fn folder_in_profile(dir: &std::path::Path, profile: &std::path::Path) -> bool {
+    use crate::safe_fs::{DIRECTORY, REPARSE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let h = match crate::safe_fs::open_no_follow(dir, FILE_READ_ATTRIBUTES, share) {
+        Ok(None) => return true,
+        Ok(Some(h)) => h,
+        Err(_) => return false,
+    };
+    let Ok(i) = crate::safe_fs::info(h.0) else { return false };
+    if i.attrs & DIRECTORY == 0 || i.attrs & REPARSE != 0 {
+        return false;
+    }
+    let Some(real) = final_path(h.0) else { return false };
+    path_is_inside(&real, profile)
+}
+
+/// `child` is `parent` itself or below it (no text tricks: compared part by
+/// part, case-insensitively, after dropping the `\\?\` prefix).
+fn path_is_inside(child: &std::path::Path, parent: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| -> Vec<String> {
+        let s = p.to_string_lossy().replace('/', "\\");
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_string();
+        s.split('\\').filter(|c| !c.is_empty()).map(|c| c.to_lowercase()).collect()
+    };
+    let (c, p) = (norm(child), norm(parent));
+    !p.is_empty() && !c.iter().any(|x| x == "..") && !p.iter().any(|x| x == "..") && c.starts_with(&p)
+}
+
+/// The final path of an open file or folder (every link resolved).
+fn final_path(h: windows_sys::Win32::Foundation::HANDLE) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, VOLUME_NAME_DOS};
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: valid handle; `buf.len()` is the buffer's size in characters.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(h, buf.as_mut_ptr(), buf.len() as u32, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS)
+    };
+    if n == 0 || n as usize >= buf.len() {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(std::ffi::OsString::from_wide(&buf).into())
+}
+
+/// The profile folder of the account this process runs as, from Windows
+/// (its profile list, which other programs of the user can't change).
+fn current_profile_dir() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Security::TOKEN_QUERY;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+    // SAFETY: the token is closed below; `len` is the buffer's size in characters.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = GetUserProfileDirectoryW(token, buf.as_mut_ptr(), &mut len);
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        buf.truncate(n);
+        (!buf.is_empty()).then(|| std::ffi::OsString::from_wide(&buf).into())
+    }
 }
 
 /// The SID of the account this process runs as ("S-1-5-21-..."), from the

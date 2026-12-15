@@ -237,7 +237,7 @@ impl Server {
     }
 
     /// Raw bytes, unframed (tests send malformed frames).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "e2e-window"))]
     pub fn send_raw_for_test(&self, bytes: &[u8]) -> Result<(), String> {
         let mut b = bytes.to_vec();
         self.io(true, &mut b, std::ptr::null_mut()).map(drop)

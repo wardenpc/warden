@@ -112,6 +112,9 @@ pub(crate) fn open_no_follow(path: &Path, access: u32, share: u32) -> io::Result
 pub(crate) struct Info {
     pub attrs: u32,
     pub links: u32,
+    /// The file's identity: volume serial number and file index. Two handles
+    /// with the same id are the same file, whatever paths led to them.
+    pub id: (u32, u64),
 }
 
 pub(crate) fn info(h: HANDLE) -> io::Result<Info> {
@@ -120,7 +123,11 @@ pub(crate) fn info(h: HANDLE) -> io::Result<Info> {
     if unsafe { GetFileInformationByHandle(h, &mut i) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(Info { attrs: i.dwFileAttributes, links: i.nNumberOfLinks })
+    Ok(Info {
+        attrs: i.dwFileAttributes,
+        links: i.nNumberOfLinks,
+        id: (i.dwVolumeSerialNumber, (u64::from(i.nFileIndexHigh) << 32) | u64::from(i.nFileIndexLow)),
+    })
 }
 
 /// Hold a real folder (not a link) open so that it can't be renamed, replaced

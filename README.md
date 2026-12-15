@@ -10,7 +10,7 @@ and can be reverted. Warden is a single `.exe` written in Rust, with no
 background service. It needs 64-bit Windows 10 1607 or later and is tested on
 Windows 11.
 
-**Status: Beta, 0.8.1.** Builds are unsigned; see [Install](#install).
+**Status: Beta, 0.8.2.** Builds are unsigned; see [Install](#install).
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does
@@ -99,7 +99,7 @@ click them.
 2. Check the file against the SHA-256 listed on the release:
 
    ```powershell
-   Get-FileHash .\Warden-Setup-0.8.1.exe -Algorithm SHA256
+   Get-FileHash .\Warden-Setup-0.8.2.exe -Algorithm SHA256
    ```
 
 3. The builds aren't code-signed yet, so Windows SmartScreen warns about
@@ -183,7 +183,9 @@ The security model is described in
 
 ## Support the project
 
-Warden is free and will stay free. Donation links coming soon.
+Warden is free and will stay free: no ads, no telemetry, no paid tier. If it's
+useful to you, you can support development on
+[Ko-fi](https://ko-fi.com/m1splace).
 
 ## Community
 

@@ -42,6 +42,8 @@
 //! administrator's password, the helper runs as that administrator).
 
 pub mod client;
+#[cfg(any(test, feature = "e2e-window"))]
+pub mod e2e;
 pub mod pipe;
 
 use serde::{Deserialize, Serialize};
@@ -384,10 +386,68 @@ fn idle_exit_due(g: &Gate) -> bool {
 }
 
 /// Open the window's pipe `name`, but only if the process that created it is
-/// `window_pid` (the window named on the command line); None otherwise.
+/// `window_pid` (the window named on the command line) and that process runs
+/// this same program file (the installed warden.exe). Any other program of
+/// the user could create a pipe under a name it chose and start the helper
+/// with its own pid; it can't make its process run warden.exe's file. None
+/// otherwise, including when anything can't be checked.
 fn open_window_pipe(name: &str, window_pid: u32) -> Option<pipe::Client> {
+    // The process is held open before the pid comparison, so its id can't be
+    // reused by another process while it is checked.
+    let window = open_process(window_pid)?;
     let conn = pipe::Client::connect(name).ok()?;
-    (conn.server_pid() == Ok(window_pid)).then_some(conn)
+    if conn.server_pid() != Ok(window_pid) || !still_running(&window) {
+        return None;
+    }
+    let theirs = process_image(&window)?;
+    let mine = std::env::current_exe().ok()?;
+    same_file(&mine, &theirs).then_some(conn)
+}
+
+fn open_process(pid: u32) -> Option<pipe::Owned> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain open; the handle is owned (and closed) by `Owned`.
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    (!h.is_null()).then(|| pipe::Owned(h))
+}
+
+fn still_running(p: &pipe::Owned) -> bool {
+    use windows_sys::Win32::Foundation::STILL_ACTIVE;
+    use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+    let mut code = 0u32;
+    // SAFETY: valid process handle with query rights.
+    unsafe { GetExitCodeProcess(p.0, &mut code) != 0 && code == STILL_ACTIVE as u32 }
+}
+
+/// The full path of the program file a process runs.
+fn process_image(p: &pipe::Owned) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
+    let mut buf = vec![0u16; 32_768];
+    let mut len = buf.len() as u32;
+    // SAFETY: valid handle; `len` is the buffer's size in characters.
+    if unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(std::ffi::OsString::from_wide(&buf).into())
+}
+
+/// True if both paths are the same file on disk (same volume and file
+/// index), not merely the same text: a copy, another file under the same name
+/// elsewhere, or a link to it are all different. Neither path's last part is
+/// followed if it's a link, and anything that can't be read counts as different.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let id = |p: &std::path::Path| -> Option<(u32, u64)> {
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        let h = crate::safe_fs::open_no_follow(p, FILE_READ_ATTRIBUTES, share).ok()??;
+        let i = crate::safe_fs::info(h.0).ok()?;
+        (i.attrs & (crate::safe_fs::REPARSE | crate::safe_fs::DIRECTORY) == 0).then_some(i.id)
+    };
+    matches!((id(a), id(b)), (Some(x), Some(y)) if x == y)
 }
 
 /// `warden.exe --helper <token> <window pid>`. Returns the exit code.

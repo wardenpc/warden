@@ -1,6 +1,6 @@
 [package]
 name = "warden"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2021"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -65,6 +65,12 @@ windows-sys = { version = "0.59", features = [
 # instance name, scratch backup store). Never in release or installer builds
 # (audit M3): `cargo build --release --features test-instance`.
 test-instance = []
+# Windows Sandbox only: `warden.exe --e2e-window <check>` runs the window side
+# of the administrator helper's end-to-end checks from warden.exe itself (the
+# helper serves only a window running its own program file). Adds nothing to
+# the helper. Never in release or installer builds:
+# `cargo build --release --features e2e-window --target-dir target/e2e`.
+e2e-window = []
 
 [build-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "webp"] }

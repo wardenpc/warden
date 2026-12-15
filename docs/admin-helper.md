@@ -102,7 +102,17 @@ Every string field: non-empty, at most 260 characters, no control characters.
 ### The helper never uses per-user files ("sealed")
 
 After setting up the protected store at start (empty; since 0.8.0 records of Warden versions before 0.7.0
-in its own account's files are set aside for the clean migration, never moved in), the helper seals itself:
+in its own account's files are set aside for the clean migration, never moved in), the helper seals itself.
+Before it seals, the folder it reads those older records from (and moves them out of) is not taken from
+`%LOCALAPPDATA%`, which any program the user runs can redirect: since 0.8.2 it comes from Windows'
+known-folder list (Local AppData), and it must be a real folder, not a link of any kind, whose actual location on
+disk (every link above it resolved) is inside the profile folder of the account the helper runs as, which
+Windows reads from its profile list. Its owner is not what counts: versions before 0.7 ran as
+administrator, so their folder is often owned by Administrators. Otherwise the helper uses the sealed location below, so the migration finds
+nothing and the store is set up empty (no error, nothing retried). Known limit: the check is made on the
+folder's path, so a program that swaps a link in a folder above it in the moment between the check and the
+migration could still point the helper elsewhere. That needs the user to approve the helper's UAC prompt
+for that moment, and the helper only ever touches Warden's own fixed file names there. Once sealed:
 
 - per-user backup records are not read; saving one is refused;
 - the per-user data folder resolves to `\\?\GLOBALROOT\Device\Null\Warden`, so any per-user read finds
@@ -125,7 +135,10 @@ helper runs as another account.
   elevated, with far more surface.
 - **The prompt names warden.exe.** Unsigned (D1 undecided), Windows shows "Unknown publisher".
 - **The window and helper are the same executable**, so they can't drift apart; the helper path is a
-  separate entry point with no window code running.
+  separate entry point with no window code running. Since 0.8.2 the helper requires it: it serves a pipe
+  only if the process that created it is the window named on its command line *and* that process runs the
+  same program file as the helper (compared by file identity, volume and file index, not by path text).
+  A copy of warden.exe elsewhere, or a development build, is a different file and is refused.
 
 ## Verification
 
@@ -143,12 +156,26 @@ helper runs as another account.
 | Sealed: per-user backup neither read nor written, per-user records refused, History returned, store never set up | **Test** | `sealed_the_helper_never_reads_or_writes_per_user_files`, `sealed_the_helper_never_sets_up_the_store` |
 | Unelevated, every machine-wide change becomes exactly one request and nothing runs in the window; per-user ones never do | **Test** | `unelevated_machine_changes_become_requests`, `routing_per_user_stays_machine_wide_goes_to_the_helper` |
 | The helper's History records are written in the window's account | **Test** | `history_from_the_helper_is_written_in_this_account` |
+| The helper serves only a window running its own program file: a pipe made by another program (PowerShell) with the right name and pid is refused; the comparison is by file identity (a copy, another program, a folder or a missing file never match) | **Test** | `the_helper_refuses_a_pipe_made_by_another_program`, `the_window_must_run_the_same_program_file`, `the_helper_refuses_a_pipe_not_made_by_its_window` |
+| Before sealing, the per-user folder must be a real folder whose actual location is inside the helper account's profile; otherwise the migration finds nothing and finishes without an error | **Test** | `the_pre_seal_folder_must_be_a_real_folder_in_the_profile`, `a_refused_folder_makes_the_migration_find_nothing` |
+| The `e2e-window` Sandbox feature is never enabled by the installer build scripts | **Test** | `release_builds_never_enable_the_e2e_window` |
 
 ### Windows Sandbox (VM)
 
 Two scripts in `tests/sandbox/`, run with the installer and test binary built from this code (Windows
 11 24H2 Sandbox, networking off). Copy `warden-a1.wsb`, point its folders at a staging folder, and set
 the logon command to the script.
+
+Since 0.8.2 the helper serves only a window that runs its own program file, so the window side of the
+working sessions can't be the test binary any more. The `in` folder also holds `warden-e2e.exe`, a
+Sandbox-only build (`cargo build --release --features e2e-window --target-dir target/e2e`) whose only
+addition is `warden.exe --e2e-window <check>`, the window-side checks (it sends requests, as the window
+does when you click; the helper code is unchanged, and the command refuses to run outside Sandbox). The
+scripts write it into the installed `warden.exe` (same file, same permissions) for those sessions and put
+the release build back afterwards. `a2.ps1` first checks with the *release* build that a window that isn't
+warden.exe (the test binary, with its own pipe and pid) is refused: the helper exits 22 without answering,
+and a launch from the test binary changes nothing. The installer build scripts never enable the feature
+(tested). The updated scripts have not been run in Sandbox yet; the results below are from 0.8.1.
 
 **`a2.ps1`, UAC off** (Sandbox's default). **51 of 51 checks passed** on the final build (2026-12-13):
 
@@ -182,7 +209,7 @@ Sandbox yet.
 | Gap | Why it stays | Impact |
 |---|---|---|
 | Other programs of the user can drive an open helper session | Inherent to any unelevated-to-elevated design (Microsoft's sudo warns of the same); UAC isn't a boundary | Bounded to the operations in "Threat model", all recorded in History and undoable |
-| Any program of the user can start `warden.exe --helper` itself and get the same prompt | Same as any program asking for elevation; the pipe and process checks stop it from talking to *Warden's* window, not from asking Windows | Another program running as the same user can create its own pipe and launch the helper with its own token. This still needs the user to approve a UAC prompt for warden.exe. The helper then accepts only the same fixed set of operations the app offers (catalogue tweaks, debloat items, DNS presets, startup toggles, DISM/SFC, power plan restore, IFEO priority). A check that the pipe server is the installed warden.exe is planned for 0.8.2 |
+| Any program of the user can start `warden.exe --helper` itself and get the same prompt | Same as any program asking for elevation; the pipe and process checks stop it from talking to *Warden's* window, not from asking Windows | Since 0.8.2 a helper started this way serves nobody: it checks that the process that created the pipe runs the same program file as itself (file identity, not path text), so another program's own pipe is refused and the helper exits. What remains is the gap in the row above: a program that can inject code into, or duplicate handles from, the real Warden window can still drive that window's live session, within the same fixed set of operations (catalogue tweaks, debloat items, DNS presets, startup toggles, DISM/SFC, power plan restore, IFEO priority) |
 | History is lost if the helper's reply never arrives (it crashed after changing something) | The change and its backup are in the protected store; only the History line is missing | "Undo everything" still restores it; the window says to check the current state. A pending-History file in the store would close this |
 | The helper doesn't check that a program is 64-bit before a priority entry | The helper is never given a path (it would have to open a file the user chose, as administrator); the window checks | A driven session could set High or Above-normal priority for a non-blocked program name; recorded and undoable |
 | A standard user typing an administrator's password: Warden 0.6 records in the *standard user's* files are not moved into the store | The helper sets the store up from its own (the administrator's) files, as every elevated start did before | Machine-wide changes made by 0.6 in that account can't be undone from Warden 0.7; rare (0.6 needed "Restart as admin" too) |

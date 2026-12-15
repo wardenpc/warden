@@ -21,6 +21,16 @@ if (-not ($env:USERNAME -eq 'WDAGUtilityAccount' -and $sbxUser -and (Test-Path -
 }
 
 $ErrorActionPreference = 'Continue'
+# Overwrite an installed warden.exe in place (keeps its place and permissions).
+# Any Warden still running from that file (a helper or window left from an
+# earlier step) is stopped first, and a briefly locked file is retried.
+function Write-ExeBytes([string]$Path, [byte[]]$Bytes) {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Path } | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20; $i++) {
+        try { [IO.File]::WriteAllBytes($Path, $Bytes); return } catch { Start-Sleep -Milliseconds 500 }
+    }
+    [IO.File]::WriteAllBytes($Path, $Bytes)
+}
 $Out = 'C:\sbx\out'; $Pub = 'C:\Users\Public\wt'
 $Results = "$Out\results-uac.md"
 $CarryFile = 'C:\uac-phase1-failures.txt'
@@ -34,6 +44,8 @@ function Check($name, [bool]$ok, $detail = '') {
 function Section($t) { Log "`n## $t`n" }
 # At least one test ran and none failed: "0 passed" is not a pass.
 function Passed($t) { ($t -match "test result: ok\. [1-9][0-9]* passed") -and ($t -cnotmatch "test result: FAILED") -and ($t -cnotmatch "\.\.\. FAILED") }
+# A window-side check run by warden.exe --e2e-window: finished and no step failed.
+function E2EOk($t) { ($t -match '(?m)^E2E RESULT ok') -and ($t -cnotmatch '(?m)^E2E FAIL ') }
 function E2ELines($text) {
     foreach ($l in ($text -split "`r?`n" | Where-Object { $_ -match '^E2E (PASS|FAIL) ' })) {
         $ok = $l -match '^E2E PASS '
@@ -59,6 +71,11 @@ if (-not $Phase2) {
     Check 'phase 1 runs elevated' $elev "account $($id.Name)"
     $p = Start-Process 'C:\sbx\in\Warden-Setup.exe' -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
     Check 'silent install' ($p.ExitCode -eq 0 -and (Test-Path $Exe)) "exit $($p.ExitCode)"
+    # The helper serves only a window running its own program file, so the
+    # administrator's window must be warden.exe itself: the Sandbox-only build
+    # (`--features e2e-window`) goes in place of the installed one.
+    Write-ExeBytes $Exe ([IO.File]::ReadAllBytes('C:\sbx\in\warden-e2e.exe'))
+    Check 'Sandbox build of warden.exe in place' ((Get-FileHash $Exe).Hash -eq (Get-FileHash 'C:\sbx\in\warden-e2e.exe').Hash)
     New-Item -ItemType Directory -Force $Pub | Out-Null
     Copy-Item 'C:\sbx\in\warden-tests.exe' "$Pub\warden-tests.exe"
     Check 'test binary copied' (Test-Path "$Pub\warden-tests.exe")
@@ -101,7 +118,7 @@ Check 'HwSchMode starts at 1' ((Get-ItemProperty $Gd).HwSchMode -eq 1)
 # 1. Administrator, unelevated window (task with RunLevel Limited), prompt auto-approved.
 Section '1. Administrator, unelevated window, prompt approved'
 Remove-Item "$Pub\admin-limited.txt" -Force -ErrorAction SilentlyContinue
-$cmd = "/c set WARDEN_E2E_EXE=$Exe&& set WARDEN_E2E_UNELEVATED=1&& `"$Pub\warden-tests.exe`" helper::tests::e2e_client_launch --exact --ignored --nocapture > `"$Pub\admin-limited.txt`" 2>&1"
+$cmd = "/c set WARDEN_E2E_UNELEVATED=1&& `"$Exe`" --e2e-window client-launch > `"$Pub\admin-limited.txt`" 2>&1"
 $a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $cmd
 $p = New-ScheduledTaskPrincipal -UserId $id.Name -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName WardenUacTest -Action $a -Principal $p -Force | Out-Null
@@ -114,7 +131,7 @@ if ($null -eq $txt) { $txt = '' }
 Check 'administrator test finished within 4 minutes' ($st -ne 'Running') "task state $st"
 E2ELines $txt
 foreach ($l in @('window runs unelevated (UAC on)', 'launched helper applied hags', 'the helper stays for the next request', 'same helper reverted it', 'ending the session ends the helper')) { Required $txt $l }
-Check 'administrator test passed' (Passed $txt) (($txt -split "`n" | Select-String 'test result').Line)
+Check 'administrator test passed' (E2EOk $txt) (($txt -split "`n" | Select-String 'E2E RESULT').Line)
 Check 'HwSchMode back to 1 after the administrator test' ((Get-ItemProperty $Gd).HwSchMode -eq 1)
 
 # 2. Standard user. Output goes to a file (not a pipe), so a stuck child can't block this script.

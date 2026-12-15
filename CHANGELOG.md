@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.2 - 2026-12-15
+
+### Security
+- **The admin helper only works for Warden itself**: it now checks that the window asking for its
+  help is running the same installed Warden program, not just a process with the right number.
+  Another program that starts the helper on its own (you'd still see the Windows prompt for
+  warden.exe) gets nothing from it; the helper simply closes.
+- **The one-time move of records from Warden versions before 0.7** no longer trusts a folder path
+  that another program could redirect: the helper asks Windows where your local app data folder is
+  and only reads it if it is a real folder that is actually inside your user profile. If not,
+  nothing is moved and nothing else changes.
+- **The all-users Startup folder** is now looked up from Windows itself, not from a setting another
+  program could change.
+
 ## 0.8.1 - 2026-12-14
 
 ### Fixed

@@ -12,6 +12,16 @@ if (-not ($env:USERNAME -eq 'WDAGUtilityAccount' -and $sbxUser -and (Test-Path -
 }
 
 $ErrorActionPreference = 'Continue'
+# Overwrite an installed warden.exe in place (keeps its place and permissions).
+# Any Warden still running from that file (a helper or window left from an
+# earlier step) is stopped first, and a briefly locked file is retried.
+function Write-ExeBytes([string]$Path, [byte[]]$Bytes) {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Path } | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20; $i++) {
+        try { [IO.File]::WriteAllBytes($Path, $Bytes); return } catch { Start-Sleep -Milliseconds 500 }
+    }
+    [IO.File]::WriteAllBytes($Path, $Bytes)
+}
 $Out = 'C:\sbx\out'
 $In = 'C:\sbx\in'
 $Results = "$Out\results-a2.md"
@@ -29,6 +39,8 @@ function Check($name, [bool]$ok, $detail = '') {
 }
 function Section($t) { Log "`n## $t`n"; Step "== $t" }
 function Passed($t) { ($t -match "test result: ok\. [1-9][0-9]* passed") -and ($t -cnotmatch "test result: FAILED") -and ($t -cnotmatch "\.\.\. FAILED") }
+# A window-side check run by warden.exe --e2e-window: finished and no step failed.
+function E2EOk($t) { ($t -match '(?m)^E2E RESULT ok') -and ($t -cnotmatch '(?m)^E2E FAIL ') }
 function E2ELines($text) {
     foreach ($l in ($text -split "`r?`n" | Where-Object { $_ -match '^E2E (PASS|FAIL) ' })) {
         $ok = $l -match '^E2E PASS '
@@ -43,6 +55,10 @@ function TreeHash($dir) {
 $App = "$env:ProgramFiles\Warden"
 $Exe = "$App\warden.exe"
 $Tests = "$Pub\warden-tests.exe"
+# Sandbox-only build of warden.exe (`cargo build --release --features e2e-window
+# --target-dir target/e2e`), put in place of the installed one for the working
+# sessions; see section 3a.
+$Release = "$Pub\warden-release.exe"
 $Gd = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
 
 # ---------------------------------------------------------------------------
@@ -105,11 +121,42 @@ Set-ItemProperty $Gd -Name HwSchMode -Value 1 -Type DWord
 $adminData = "$env:LOCALAPPDATA\Warden"
 $adminBefore = TreeHash $adminData
 Log "- administrator's per-user Warden folder before: $(if ($adminBefore -eq 'absent') { 'absent' } else { 'present' })"
+# ---------------------------------------------------------------------------
+Section '3a. A window that isn''t warden.exe is refused by the installed helper'
+# The helper serves only a window running its own program file (0.8.2). The
+# unit-test executable plays a program that made its own pipe and named
+# itself on the helper's command line; the release helper must exit 22
+# without reading a request.
+Remove-Item "$E2E\*" -Force -ErrorAction SilentlyContinue
+$win = StartAs $Tests 'helper::tests::e2e_foreign_window_refused --exact --ignored --nocapture --test-threads=1' @{ WARDEN_E2E_DIR = $E2E }
+$deadline = (Get-Date).AddSeconds(60)
+while (-not (Test-Path "$E2E\window.txt") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+$tok, $wpid = (Get-Content "$E2E\window.txt" -ErrorAction SilentlyContinue) -split ' '
+Check 'foreign window created its pipe and named it' ($tok -match '^[0-9a-f]{32}$') "$tok $wpid"
+$helper = Start-Process $Exe -ArgumentList "--helper $tok $wpid" -PassThru
+$helperDone = $helper.WaitForExit(30000)
+Check 'release helper refuses a window that isn''t warden.exe (exit 22)' ($helperDone -and $helper.ExitCode -eq 22) "exit $(if ($helperDone) { $helper.ExitCode })"
+$r = Finish $win 120000 'a2-e2e-foreign'
+E2ELines $r.Text
+Check 'foreign window test passed' (Passed $r.Text) (($r.Text -split "`n" | Select-String 'test result').Line)
+$r = RunAdmin $Tests 'helper::tests::e2e_client_launch --exact --ignored --nocapture' @{ WARDEN_E2E_EXE = $Exe } 300000 'a2-e2e-launch-foreign'
+Check 'release helper launched by the test executable serves nothing' (-not (Passed $r.Text) -and ($r.Text -notmatch '(?m)^E2E PASS launched helper applied hags')) "``$(($r.Text -split "`n" | Select-String 'launched helper|test result').Line -join ' / ')``"
+Check 'HwSchMode unchanged by the refused windows' ((Get-ItemProperty $Gd -Name HwSchMode).HwSchMode -eq 1)
+
+# The working sessions need a window that is warden.exe itself: the
+# Sandbox-only build (`--features e2e-window`, window-side checks only) is
+# put in place of the installed warden.exe, so window and helper are the same
+# file, as in normal use. The release warden.exe is put back for section 4.
+Copy-Item $Exe $Release -Force
+# Written into the existing file, so it keeps its place and permissions.
+Write-ExeBytes $Exe ([IO.File]::ReadAllBytes("$In\warden-e2e.exe"))
+Check '(set-up) Sandbox build of warden.exe in place' ((Get-FileHash $Exe).Hash -eq (Get-FileHash "$In\warden-e2e.exe").Hash)
+
 
 # ---------------------------------------------------------------------------
-Section '3. Window as a standard user, real helper elevated as the administrator'
+Section '3. Window (warden.exe) as a standard user, real helper elevated as the administrator'
 Remove-Item "$E2E\*" -Force -ErrorAction SilentlyContinue
-$win = StartAs $Tests 'helper::tests::e2e_window_as_standard_user --exact --ignored --nocapture --test-threads=1' @{ WARDEN_E2E_DIR = $E2E }
+$win = StartAs $Exe '--e2e-window window-as-standard-user' @{ WARDEN_E2E_DIR = $E2E }
 $deadline = (Get-Date).AddSeconds(60)
 while (-not (Test-Path "$E2E\window.txt") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
 $tok, $wpid = (Get-Content "$E2E\window.txt" -ErrorAction SilentlyContinue) -split ' '
@@ -118,7 +165,7 @@ $helper = Start-Process $Exe -ArgumentList "--helper $tok $wpid" -PassThru
 "$($helper.Id)" | Set-Content "$E2E\helper.pid" -Encoding ascii
 $r = Finish $win 300000 'a2-e2e-window'
 E2ELines $r.Text
-Check 'window test passed' (Passed $r.Text) (($r.Text -split "`n" | Select-String 'test result').Line)
+Check 'window check passed' (E2EOk $r.Text) (($r.Text -split "`n" | Select-String 'E2E RESULT').Line)
 $helperDone = $helper.WaitForExit(30000)
 Check 'helper exited when the session ended' $helperDone "exit $(if ($helperDone) { $helper.ExitCode })"
 Check "administrator's per-user Warden files unchanged by the helper" ((TreeHash $adminData) -eq $adminBefore)
@@ -152,7 +199,7 @@ try {
     $t06Before = T06State
     Log "- machine state before: ``$t06Before``"
     Remove-Item "$E2E\*" -Force -ErrorAction SilentlyContinue
-    $win = StartAs $Tests 'helper::tests::e2e_window_more_operations --exact --ignored --nocapture --test-threads=1' @{ WARDEN_E2E_DIR = $E2E }
+    $win = StartAs $Exe '--e2e-window window-more-operations' @{ WARDEN_E2E_DIR = $E2E }
     $deadline = (Get-Date).AddSeconds(60)
     while (-not (Test-Path "$E2E\window.txt") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
     $tok, $wpid = (Get-Content "$E2E\window.txt" -ErrorAction SilentlyContinue) -split ' '
@@ -181,7 +228,7 @@ try {
         Check "T-06 step reported PASS: $want" ($r.Text -match ('(?m)^E2E PASS ' + [regex]::Escape($want) + ':'))
     }
     Check 'T-06 DNS step reported PASS (changed and restored, or refused cleanly without a network)' ($r.Text -match '(?m)^E2E PASS DNS, (restored exactly|no network adapter, refused cleanly, nothing changed):')
-    Check 'T-06 window test passed' (Passed $r.Text) (($r.Text -split "`n" | Select-String 'test result').Line)
+    Check 'T-06 window check passed' (E2EOk $r.Text) (($r.Text -split "`n" | Select-String 'E2E RESULT').Line)
     $helperDone = $helper.WaitForExit(30000)
     Check 'T-06 helper exited when the session ended' $helperDone "exit $(if ($helperDone) { $helper.ExitCode })"
     $t06After = T06State
@@ -191,6 +238,22 @@ try {
     if (-not $apprHad) { Remove-ItemProperty $ApprM -Name WardenE2E -ErrorAction SilentlyContinue }
     Check '(clean-up) WardenE2E startup entry removed' ($null -eq (Get-ItemProperty $RunM -Name WardenE2E -ErrorAction SilentlyContinue))
 }
+
+# ---------------------------------------------------------------------------
+Section '3c. Real launch path (ShellExecuteEx runas), from warden.exe'
+$r = RunAdmin $Exe '--e2e-window client-launch' @{} 300000 'a2-e2e-launch'
+E2ELines $r.Text
+Check 'launch check passed' (E2EOk $r.Text)
+$h = StartAs $Exe '--e2e-window client-launch-unelevated-fails-cleanly'
+$r = Finish $h 180000 'a2-e2e-launch-standard'
+E2ELines $r.Text
+Check 'standard user: launch returns (no hang)' ($r.Text -notmatch '^TIMEOUT') "exit $($r.Code)"
+Start-Sleep 2
+$left = @(Get-Process warden -ErrorAction SilentlyContinue)
+Check 'no helper left running' ($left.Count -eq 0) (($left | ForEach-Object { $_.Id }) -join ',')
+Check 'HwSchMode back to its original value' ((Get-ItemProperty $Gd -Name HwSchMode).HwSchMode -eq 1)
+Write-ExeBytes $Exe ([IO.File]::ReadAllBytes($Release))
+Check '(clean-up) release warden.exe back in place' ((Get-FileHash $Exe).Hash -eq (Get-FileHash $Release).Hash)
 
 # ---------------------------------------------------------------------------
 Section '4. Helper started wrongly'
@@ -209,20 +272,6 @@ foreach ($c in @(
 }
 $r = RunAdmin $Exe "--helper 0123456789abcdef0123456789abcdef 4" @{ WARDEN_TEST_INSTANCE = '1' } 30000 'a2-helper-testenv'
 Check 'elevated with the test-store override set: refuses (exit 21)' ($r.Code -eq 21) "exit $($r.Code)"
-
-# ---------------------------------------------------------------------------
-Section '5. Real launch path (ShellExecuteEx runas)'
-$r = RunAdmin $Tests 'helper::tests::e2e_client_launch --exact --ignored --nocapture' @{ WARDEN_E2E_EXE = $Exe } 300000 'a2-e2e-launch'
-E2ELines $r.Text
-Check 'launch test passed' (Passed $r.Text)
-$h = StartAs $Tests 'helper::tests::e2e_client_launch_unelevated_fails_cleanly --exact --ignored --nocapture' @{ WARDEN_E2E_EXE = $Exe }
-$r = Finish $h 180000 'a2-e2e-launch-standard'
-E2ELines $r.Text
-Check 'standard user: launch returns (no hang)' ($r.Text -notmatch '^TIMEOUT') "exit $($r.Code)"
-Start-Sleep 2
-$left = @(Get-Process warden -ErrorAction SilentlyContinue)
-Check 'no helper left running' ($left.Count -eq 0) (($left | ForEach-Object { $_.Id }) -join ',')
-Check 'HwSchMode back to its original value' ((Get-ItemProperty $Gd -Name HwSchMode).HwSchMode -eq 1)
 
 # ---------------------------------------------------------------------------
 Section '6. Uninstall'

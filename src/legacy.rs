@@ -870,6 +870,12 @@ fn report_damaged(files: Vec<DamagedFile>, fx: &mut impl Effects) -> Vec<String>
 /// before they are removed from where they were. Damaged, locked or newer
 /// files are left alone. Idempotent.
 pub(crate) fn quarantine(user_path: &Path) -> Result<(), String> {
+    // The administrator helper refused the per-user folder before sealing
+    // (it isn't a real folder inside its account's profile): there is
+    // nothing it may read, so nothing to set aside.
+    if user_path.starts_with(crate::helper::SEALED_DATA_DIR) {
+        return Ok(());
+    }
     let b = Backup::load_from(user_path);
     let mut take = Backup::default();
     let mut keep: Option<Backup> = None;

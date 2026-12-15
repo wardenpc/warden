@@ -228,6 +228,11 @@ fn main() -> eframe::Result<()> {
     if args.get(1).map(String::as_str) == Some(helper::FLAG) {
         std::process::exit(helper::run(&args));
     }
+    // Sandbox-only builds: the window side of the helper's end-to-end checks.
+    #[cfg(feature = "e2e-window")]
+    if args.get(1).map(String::as_str) == Some("--e2e-window") {
+        std::process::exit(helper::e2e::run_cli(&args));
+    }
     // Setup's install-folder check and lock-down (A3): no window, no
     // single-instance claim, no store.
     if let Some(code) = protected::install_dir::run_cli(&args) {

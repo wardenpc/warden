@@ -124,12 +124,18 @@ impl StartupLocation {
     }
 
     fn folder(&self) -> Option<PathBuf> {
-        let (var, rel) = match self {
-            StartupLocation::FolderUser => ("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Startup"),
-            StartupLocation::FolderCommon => ("ProgramData", r"Microsoft\Windows\Start Menu\Programs\StartUp"),
-            _ => return None,
-        };
-        std::env::var_os(var).map(|b| PathBuf::from(b).join(rel))
+        match self {
+            StartupLocation::FolderUser => std::env::var_os("APPDATA")
+                .map(|b| PathBuf::from(b).join(r"Microsoft\Windows\Start Menu\Programs\Startup")),
+            // The all-users folder is read (and its entries switched) with
+            // administrator rights, so it comes from Windows' known-folder
+            // list (machine-wide), never from %ProgramData%, which any
+            // program the user runs can redirect.
+            StartupLocation::FolderCommon => {
+                crate::util::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_CommonStartup)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -845,6 +851,16 @@ pub(crate) fn older_record_restore_user(id: &str, recorded: &str) -> crate::lega
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// The all-users Startup folder comes from Windows (the machine-wide
+    /// ProgramData), not from the %ProgramData% variable.
+    #[test]
+    fn the_all_users_startup_folder_comes_from_windows() {
+        let pd = crate::util::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramData).unwrap();
+        let f = StartupLocation::FolderCommon.folder().unwrap();
+        let want = pd.join(r"Microsoft\Windows\Start Menu\Programs\StartUp");
+        assert!(f.to_string_lossy().eq_ignore_ascii_case(&want.to_string_lossy()), "{f:?} vs {want:?}");
+    }
 
     #[test]
     fn older_startup_records_restore_only_warden_switches_with_warden_bytes() {

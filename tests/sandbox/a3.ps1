@@ -12,6 +12,16 @@ if (-not ($env:USERNAME -eq 'WDAGUtilityAccount' -and $sbxUser -and (Test-Path -
 }
 
 $ErrorActionPreference = 'Continue'
+# Overwrite an installed warden.exe in place (keeps its place and permissions).
+# Any Warden still running from that file (a helper or window left from an
+# earlier step) is stopped first, and a briefly locked file is retried.
+function Write-ExeBytes([string]$Path, [byte[]]$Bytes) {
+    Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Path } | Stop-Process -Force -ErrorAction SilentlyContinue
+    for ($i = 0; $i -lt 20; $i++) {
+        try { [IO.File]::WriteAllBytes($Path, $Bytes); return } catch { Start-Sleep -Milliseconds 500 }
+    }
+    [IO.File]::WriteAllBytes($Path, $Bytes)
+}
 $Out = 'C:\sbx\out'; $In = 'C:\sbx\in'; $Pub = 'C:\Users\Public\wt'
 $Results = "$Out\results-a3.md"
 New-Item -ItemType Directory -Force $Pub | Out-Null
@@ -25,8 +35,6 @@ function Check($name, [bool]$ok, $detail = '') {
 }
 function Section($t) { Log "`n## $t`n"; Step "== $t" }
 $Setup = "$In\Warden-Setup.exe"
-$Tests = "$Pub\warden-tests.exe"
-Copy-Item "$In\warden-tests.exe" $Tests
 $pw = 'Wt!' + [guid]::NewGuid().ToString('N') + 'a9Z'
 net user wtest $pw /add /y | Out-Null
 $sec = ConvertTo-SecureString $pw -AsPlainText -Force
@@ -70,16 +78,26 @@ function WtestCanWrite($dir, [switch]$CreateOnly) {
     Remove-Item "$dir\planted.dll" -Force -ErrorAction SilentlyContinue
     $o.Trim()
 }
-function Launch($exe, $test) {
-    $si = New-Object Diagnostics.ProcessStartInfo
-    $si.FileName = $Tests; $si.Arguments = "helper::tests::$test --exact --ignored --nocapture"
-    $si.UseShellExecute = $false; $si.RedirectStandardOutput = $true; $si.RedirectStandardError = $true
-    $si.EnvironmentVariables['WARDEN_E2E_EXE'] = $exe
-    $p = [Diagnostics.Process]::Start($si); $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
-    [void]$p.WaitForExit(180000)
-    $t = $o.Result + $e.Result
+# The helper serves only a window running its own program file, so the window
+# is warden.exe itself: the Sandbox-only build (`--features e2e-window`) is
+# written into the installed warden.exe for the check (same file, same
+# permissions) and the release build put back afterwards.
+function Launch($exe, $check) {
+    $release = [IO.File]::ReadAllBytes($exe)
+    Write-ExeBytes $exe ([IO.File]::ReadAllBytes("$In\warden-e2e.exe"))
+    try {
+        $si = New-Object Diagnostics.ProcessStartInfo
+        $si.FileName = $exe; $si.Arguments = "--e2e-window $check"
+        $si.UseShellExecute = $false; $si.RedirectStandardOutput = $true; $si.RedirectStandardError = $true
+        $p = [Diagnostics.Process]::Start($si); $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+        [void]$p.WaitForExit(180000)
+        $t = $o.Result + $e.Result
+    } finally {
+        Start-Sleep 2
+        Write-ExeBytes $exe ($release)
+    }
     $t | Add-Content "$Out\a3-launch.txt" -Encoding utf8
-    ($t -match 'test result: ok\. [1-9][0-9]* passed') -and ($t -notmatch 'E2E FAIL')
+    ($t -match '(?m)^E2E RESULT ok') -and ($t -notmatch 'E2E FAIL')
 }
 
 # ---------------------------------------------------------------------------
@@ -98,7 +116,7 @@ function RunCli($flag, $dir) {
 function CheckDir($dir) { RunCli '--check-install-dir' $dir }
 $w = WtestCanWrite $pf
 Check 'standard user can''t add, replace or rename in Program Files\Warden' ($w -eq '') "``$w``"
-Check 'helper starts from Program Files' (Launch "$pf\warden.exe" 'e2e_client_launch')
+Check 'helper starts from Program Files' (Launch "$pf\warden.exe" 'client-launch')
 
 # ---------------------------------------------------------------------------
 Section '2. Folder checks before installing'
@@ -136,7 +154,7 @@ Log "``````text`n$acl`n``````"
 Check 'C:\Warden no longer inherits the drive''s permissions' ($acl -notmatch '\(I\)')
 $w = WtestCanWrite 'C:\Warden'
 Check 'standard user can''t add a DLL, replace warden.exe or rename the folder' ($w -eq '') "``$w``"
-Check 'helper starts from C:\Warden' (Launch 'C:\Warden\warden.exe' 'e2e_client_launch')
+Check 'helper starts from C:\Warden' (Launch 'C:\Warden\warden.exe' 'client-launch')
 
 # ---------------------------------------------------------------------------
 $f = (icacls 'C:\Warden\warden.exe' | Out-String).Trim()
@@ -165,7 +183,7 @@ Section '6. Folder loosened after install'
 icacls 'C:\Warden' /grant 'wtest:(OI)(CI)M' | Out-Null
 $w = WtestCanWrite 'C:\Warden' -CreateOnly
 Check '(set-up) standard user can now add files there' ($w -match 'CREATED') "``$w``"
-Check 'Warden refuses to start the helper from it' (Launch 'C:\Warden\warden.exe' 'e2e_refuses_helper_from_unsafe_folder')
+Check 'Warden refuses to start the helper from it' (Launch 'C:\Warden\warden.exe' 'refuses-helper-from-unsafe-folder')
 $code = Install 'C:\Warden'
 Check 'reinstall over it is refused (never re-locks a folder others may hold open)' ($code -eq 7) "exit $code"
 Check 'uninstall' ((Uninstall 'C:\Warden') -eq $true)
@@ -173,7 +191,7 @@ Remove-Item 'C:\Warden' -Recurse -Force -ErrorAction SilentlyContinue
 $code = Install 'C:\Warden'
 $w = WtestCanWrite 'C:\Warden'
 Check 'fresh install is locked again' ($code -eq 0 -and $w -eq '') "exit $code ``$w``"
-Check 'helper starts again' (Launch 'C:\Warden\warden.exe' 'e2e_client_launch')
+Check 'helper starts again' (Launch 'C:\Warden\warden.exe' 'client-launch')
 Check 'uninstall from C:\Warden' ((Uninstall 'C:\Warden') -eq $true)
 Remove-Item 'C:\Warden' -Recurse -Force -ErrorAction SilentlyContinue
 
