@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.3 - 2026-12-15
+
+### Fixed
+- **The one-time move of records from Warden versions before 0.7** no longer skips a PC whose user
+  profile is reached through a link (a profile moved to another drive) or a short 8.3 folder name.
+  The profile is now resolved to its real location before the check, so a data folder that really
+  is inside the profile counts as inside. A folder outside the profile is still refused, and
+  nothing is moved.
+
+### Other
+- **Version information**: `warden.exe` and the setup now carry Warden's name and version in their
+  file properties.
+- **Builds on GitHub Actions**: each installer is built and tested on GitHub from the published
+  source, with its SHA-256, so a release can be traced to the exact commit it came from.
+- **README**: screenshots; says plainly that the Overview live ping runs while Overview is open, and
+  that apps removed in Debloat are reinstalled from the Microsoft Store, not undone by Warden.
+
 ## 0.8.2 - 2026-12-15
 
 ### Security

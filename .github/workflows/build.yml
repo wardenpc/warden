@@ -1,7 +1,8 @@
 # Builds and tests Warden on GitHub's Windows machines, then builds the
 # installer and keeps it (with its SHA-256) as a downloadable artifact of the
-# run. It publishes nothing: releases are still made by hand from a run's
-# artifact. A build made here can be traced to the exact commit it came from,
+# run. It publishes nothing itself: on a version tag (v*) it only creates a
+# DRAFT pre-release with the installer, its SHA-256 and the changelog section,
+# and the owner reviews it and clicks Publish. A build made here can be traced to the exact commit it came from,
 # which open-source code signing (SignPath Foundation) requires.
 name: Build
 
@@ -133,3 +134,54 @@ jobs:
             dist/Warden-Setup-${{ steps.out.outputs.version }}.exe
             dist/Warden-Setup-${{ steps.out.outputs.version }}.exe.sha256
           if-no-files-found: error
+
+    outputs:
+      version: ${{ steps.out.outputs.version }}
+
+  # On a version tag only: a draft pre-release from the artifact the build job
+  # just tested. Draft means nobody sees it until the owner publishes it.
+  draft-release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Warden-Setup-${{ needs.build.outputs.version }}
+          path: dist
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          # The section under "## <version>", up to the next "## " heading.
+          awk -v v="$VERSION" '
+            index($0, "## " v " ") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "::error title=Release notes::no CHANGELOG.md section for $VERSION"; exit 1; fi
+          hash=$(cut -d' ' -f1 "dist/Warden-Setup-$VERSION.exe.sha256")
+          {
+            echo
+            echo "### Download"
+            echo "\`Warden-Setup-$VERSION.exe\`, SHA-256: \`$hash\`"
+            echo
+            echo "Builds are unsigned, so Windows SmartScreen will warn. Check the hash with"
+            echo "\`Get-FileHash .\\Warden-Setup-$VERSION.exe -Algorithm SHA256\`."
+          } >> notes.md
+
+      - name: Create draft release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag \
+            --title "Warden $VERSION" --notes-file notes.md \
+            "dist/Warden-Setup-$VERSION.exe" "dist/Warden-Setup-$VERSION.exe.sha256"
