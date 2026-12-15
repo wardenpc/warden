@@ -156,11 +156,14 @@ fn build_ico(frames: &[RgbaImage]) -> Vec<u8> {
 
 /// Compile a one-line .rc with windres and link the object into the exe.
 /// windres is found next to the dlltool configured in .cargo/config.toml, or on PATH.
-/// Failure only costs the Explorer icon, never the build.
+/// Failure only costs the Explorer icon and version info, never the build
+/// (the release workflow checks the version info is there).
 fn embed_icon(out: &Path, ico: &Path) {
     let rc = out.join("warden.rc");
     let ico_str = ico.to_string_lossy().replace('\\', "/");
-    fs::write(&rc, format!("1 ICON \"{ico_str}\"\n")).unwrap();
+    let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
+    let info = version_rc(&version, "Warden", "warden", "warden.exe");
+    fs::write(&rc, format!("1 ICON \"{ico_str}\"\n{info}")).unwrap();
 
     let mut candidates = vec![PathBuf::from("windres")];
     if let Ok(flags) = env::var("CARGO_ENCODED_RUSTFLAGS") {
@@ -187,4 +190,39 @@ fn embed_icon(out: &Path, ico: &Path) {
         }
     }
     println!("cargo:warning=windres not found; the .exe will have no embedded icon");
+}
+
+/// A VERSIONINFO resource (Explorer's Details tab; code signing services also
+/// require a product name and version on every signed file).
+fn version_rc(version: &str, description: &str, internal: &str, original: &str) -> String {
+    let mut n: Vec<u16> = version.split(['.', '-', '+']).take(3).map(|p| p.parse().unwrap_or(0)).collect();
+    n.resize(3, 0);
+    let (a, b, c) = (n[0], n[1], n[2]);
+    format!(
+        "1 VERSIONINFO\n\
+         FILEVERSION {a},{b},{c},0\n\
+         PRODUCTVERSION {a},{b},{c},0\n\
+         FILEOS 0x40004\n\
+         FILETYPE 0x1\n\
+         BEGIN\n\
+         BLOCK \"StringFileInfo\"\n\
+         BEGIN\n\
+         BLOCK \"040904B0\"\n\
+         BEGIN\n\
+         VALUE \"CompanyName\", \"Warden\"\n\
+         VALUE \"FileDescription\", \"{description}\"\n\
+         VALUE \"FileVersion\", \"{version}\"\n\
+         VALUE \"InternalName\", \"{internal}\"\n\
+         VALUE \"LegalCopyright\", \"Licensed under GPL-3.0-or-later\"\n\
+         VALUE \"OriginalFilename\", \"{original}\"\n\
+         VALUE \"ProductName\", \"Warden\"\n\
+         VALUE \"ProductVersion\", \"{version}\"\n\
+         END\n\
+         END\n\
+         BLOCK \"VarFileInfo\"\n\
+         BEGIN\n\
+         VALUE \"Translation\", 0x409, 1200\n\
+         END\n\
+         END\n"
+    )
 }

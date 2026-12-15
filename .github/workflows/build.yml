@@ -1,0 +1,135 @@
+# Builds and tests Warden on GitHub's Windows machines, then builds the
+# installer and keeps it (with its SHA-256) as a downloadable artifact of the
+# run. It publishes nothing: releases are still made by hand from a run's
+# artifact. A build made here can be traced to the exact commit it came from,
+# which open-source code signing (SignPath Foundation) requires.
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+# Read-only: this workflow never writes to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      # MSYS2's MinGW-w64 binutils: dlltool for raw-dylib imports, windres for
+      # the icon and version info (build.rs finds windres next to dlltool).
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS: -C dlltool=C:\msys64\mingw64\bin\dlltool.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same kind of toolchain as a local build (README: MinGW-w64 on PATH).
+      # Its gcc links Warden, and adds MinGW's default asInvoker manifest that
+      # keeps Windows from treating the setup window as an installer needing
+      # administrator rights (build-setup.ps1 checks for it). Without gcc on
+      # PATH, Rust links with its own bundled linker, which adds no manifest.
+      - name: Install MinGW-w64
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils"
+          foreach ($t in 'gcc.exe', 'dlltool.exe', 'windres.exe') {
+            if (-not (Test-Path "C:\msys64\mingw64\bin\$t")) { throw "$t not installed" }
+          }
+          "C:\msys64\mingw64\bin" >> $env:GITHUB_PATH
+
+      - name: Rust toolchain (from rust-toolchain.toml)
+        shell: pwsh
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed" }
+          rustc --version; cargo --version
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        shell: pwsh
+        run: |
+          # On failure, the failing tests and their messages also go into an
+          # error annotation, which shows on the run page without the full log.
+          cargo test --no-fail-fast 2>&1 | Tee-Object -FilePath test-output.txt
+          if ($LASTEXITCODE -ne 0) {
+            $lines = Select-String -Path test-output.txt -Pattern "panicked at|^test .* FAILED|^---- |error(\[|:)" -Context 0,2 | Select-Object -First 25 | ForEach-Object { $_.Line; $_.Context.PostContext }
+            $msg = ($lines -join "%0A") -replace "::", ": :"
+            Write-Output "::error title=Failing tests::$msg"
+            exit 1
+          }
+
+      - name: Setup tests
+        working-directory: setup
+        run: cargo test
+
+      # installer\warden.iss needs Inno Setup 6.7.3 or later; the runner's own
+      # copy is older. The official release, pinned by its published SHA-256,
+      # installed for the current user (build-setup.ps1 looks there first).
+      - name: Install Inno Setup 6.7.4
+        shell: pwsh
+        run: |
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
+          $sha = "A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C"
+          $exe = Join-Path $env:RUNNER_TEMP "innosetup-6.7.4.exe"
+          Invoke-WebRequest -Uri $url -OutFile $exe
+          $got = (Get-FileHash $exe -Algorithm SHA256).Hash
+          if ($got -ne $sha) { throw "Inno Setup download hash mismatch: $got" }
+          $p = Start-Process $exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/CURRENTUSER" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Inno Setup install failed ($($p.ExitCode))" }
+          $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found at $iscc" }
+          & $iscc /? | Select-Object -First 1
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File installer\build-setup.ps1 *>&1 | Tee-Object -FilePath setup-output.txt
+          if ($LASTEXITCODE -ne 0) {
+            $tail = Get-Content setup-output.txt -Tail 25 | Where-Object { $_.Trim() }
+            Write-Output ("::error title=Installer build::" + (($tail -join "%0A") -replace "::", ": :"))
+            exit 1
+          }
+
+      - name: Check version info and hash
+        id: out
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $setup = "dist\Warden-Setup-$version.exe"
+          foreach ($f in 'target\release\warden.exe', $setup) {
+            $v = (Get-Item $f).VersionInfo
+            if ($v.ProductName -ne 'Warden' -or $v.ProductVersion -ne $version) {
+              throw "$f has no Warden $version version info (got '$($v.ProductName)' '$($v.ProductVersion)')"
+            }
+          }
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version"
+          }
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          "$hash  Warden-Setup-$version.exe" | Out-File -Encoding ascii "dist\Warden-Setup-$version.exe.sha256"
+          "SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Warden-Setup-${{ steps.out.outputs.version }}
+          path: |
+            dist/Warden-Setup-${{ steps.out.outputs.version }}.exe
+            dist/Warden-Setup-${{ steps.out.outputs.version }}.exe.sha256
+          if-no-files-found: error

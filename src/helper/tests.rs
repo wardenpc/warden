@@ -553,6 +553,18 @@ fn the_pre_seal_folder_must_be_a_real_folder_in_the_profile() {
     // it really is.
     std::fs::create_dir_all(outside.join("Warden")).unwrap();
     assert!(!crate::util::folder_in_profile(&link.join("Warden"), &profile), "resolved outside the profile");
+    // A profile path that is itself a link (a profile moved to another drive,
+    // or a short 8.3 name) is resolved too: the real folder still counts.
+    let moved = dir.join("MovedProfile");
+    let out = std::process::Command::new(system32("cmd.exe"))
+        .args(["/c", "mklink", "/J"])
+        .arg(&moved)
+        .arg(&profile)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(crate::util::folder_in_profile(&w, &moved), "a profile reached through a link");
+    let _ = std::fs::remove_dir(&moved);
     let _ = std::fs::remove_dir(&link);
     let _ = std::fs::remove_dir_all(&dir);
 }

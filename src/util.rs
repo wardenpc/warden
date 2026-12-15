@@ -315,7 +315,10 @@ pub(crate) fn folder_in_profile(dir: &std::path::Path, profile: &std::path::Path
         return false;
     }
     let Some(real) = final_path(h.0) else { return false };
-    path_is_inside(&real, profile)
+    // The profile resolved the same way (short 8.3 names, a profile moved
+    // through a link), so both sides are compared as real locations.
+    let profile = std::fs::canonicalize(profile).unwrap_or_else(|_| profile.to_path_buf());
+    path_is_inside(&real, &profile)
 }
 
 /// `child` is `parent` itself or below it (no text tricks: compared part by

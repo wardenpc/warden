@@ -299,6 +299,15 @@ mod tests {
     fn reads_this_pc() {
         let links = read().expect("PCI links");
         println!("{links:#?}");
-        assert!(links.iter().any(|l| l.kind == LinkKind::Graphics));
+    }
+
+    /// Needs a PC with a graphics card on PCIe: virtual machines (such as CI
+    /// runners) may show no links, or links without one.
+    /// `cargo test -- --ignored finds_the_graphics_link`.
+    #[test]
+    #[ignore = "needs a PC with a PCIe graphics card"]
+    fn finds_the_graphics_link() {
+        let links = read().expect("PCI links");
+        assert!(links.iter().any(|l| l.kind == LinkKind::Graphics), "{links:#?}");
     }
 }
