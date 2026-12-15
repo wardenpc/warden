@@ -95,12 +95,17 @@ at the bottom.
 
 ## Privacy and network
 
-Warden sends nothing about you or your PC anywhere. It only connects to the
-internet when you run a network tool, plus one optional check:
+Warden sends nothing about you or your PC anywhere. It connects to the
+internet for its live ping, when you run a network tool, and for one optional
+check:
 
-- **Latency monitor, connection check and traceroute**: ICMP pings to a
-  public address (Cloudflare `1.1.1.1` by default; Google, Quad9 or your own
-  target), and to your router for the connection check.
+- **Live ping**: while the Overview or DNS and latency page is open (Warden
+  opens on Overview), an ICMP ping every half second to a public address,
+  Cloudflare `1.1.1.1` by default (Google, Quad9 or your own target). Each
+  ping is an empty 32-byte packet. It pauses when you leave those pages or
+  minimise Warden, and the Stop button keeps it off.
+- **Connection check and traceroute**: ICMP pings to the same public address,
+  and to your router for the connection check.
 - **DNS benchmark**: DNS lookups of common domains against public resolvers
   (Cloudflare, Google, Quad9, OpenDNS, AdGuard and others) and your current
   one.
