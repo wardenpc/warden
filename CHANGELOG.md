@@ -2,6 +2,30 @@
 
 ## 0.8.4 - 2026-12-17
 
+### New hardware support
+- **Motherboards in the BIOS guide: 85, up from 49.** 36 new boards, with recovery steps (clear
+  CMOS, safe boot, BIOS Flashback) taken from the makers' manuals:
+  - **AMD AM5:** B850 and X870E boards from MSI, ASUS, Gigabyte and ASRock, including the MSI MAG
+    B850 and X870E TOMAHAWK WIFI, ASUS ROG STRIX B850-F GAMING WIFI, Gigabyte B850 EAGLE and
+    GAMING, and ASRock B850 Steel Legend, B850M-X and B850 LiveMixer. Also the MSI PRO B650-P WIFI.
+  - **AMD AM4:** B450 and X570 boards, including the MSI B450 TOMAHAWK MAX, MAG X570 TOMAHAWK WIFI,
+    ASUS TUF GAMING X570-PLUS and ROG STRIX B450-F GAMING II, Gigabyte B450M DS3H and X570 AORUS
+    ELITE, and ASRock B450M Pro4 and X570 Steel Legend.
+  - **Intel 9th to 11th gen (LGA1151 and LGA1200):** Z390, B460, Z490 and B560 boards from all four
+    makers, such as the ASUS PRIME Z390-A and Z490-A, MSI MAG Z490 TOMAHAWK, Gigabyte Z390 AORUS
+    PRO and ASRock B560M Pro4.
+- **BIOS menu paths:** Gigabyte AM5 800-series boards, and Intel APO for MSI and ASRock boards.
+- **Prebuilt PCs and laptops:** how to get into the BIOS on Dell, HP and Lenovo (from their
+  documentation), and on Acer, Samsung, Razer and XMG (marked unverified).
+- **Processors:** Ryzen 9 9950X3D2 (3D V-Cache on both CCDs) is recognized as X3D without the
+  dual-CCD power plan warning, the Ryzen 7 9850X3D as single-CCD, and Core Ultra 200S Plus
+  processors are covered by the 200S Boost guidance.
+- **Intel Arc graphics cards** (A- and B-series, including Arc Pro): PCIe power saving is judged by
+  Intel's own advice for Arc, and narrow PCIe links (some Arc B580 cards run at x1) are flagged.
+  Integrated Arc graphics in laptops is not mistaken for a card.
+- **Board names:** MSI names with the project code attached ("...DDR4(MS-7D91)") are recognized,
+  and ASUS "(WI-FI)" boards are kept apart from their non-Wi-Fi versions.
+
 ### Added
 - **Put back Windows' defaults that other tools changed**: two new corrections, offered only when
   the value was changed. Processor scheduling (`Win32PrioritySeparation`) set to long, server-style
@@ -20,24 +44,15 @@
   still separate by chance (1 in 20 with 3 runs each, 1 in 252 with 5), and before-then-after runs
   get a note about drift.
 - **Board report** issue form on GitHub, for confirming that the BIOS guide matches your board.
-- **BIOS guide catalogue (version 4)**: recovery steps from the makers' manuals for 85 boards (up
-  from 49), now including AM4 B450 and X570, AM5 B850 and X870E, and Intel LGA1151 and LGA1200
-  boards; Gigabyte AM5 800-series menu paths; Intel APO menu paths for MSI and ASRock; Core Ultra
-  200S Plus processors in the 200S Boost guidance; and how to enter the BIOS on Dell, HP and Lenovo
-  (from their documentation) and Acer, Samsung, Razer and XMG PCs (unverified).
 
 ### Changed
-- **Ryzen 9 9950X3D2** (3D V-Cache on both CCDs) is recognized as X3D without the dual-CCD power
-  plan warning, and the **Ryzen 7 9850X3D** as single-CCD.
 - **Power plan on Modern Standby PCs**: Warden's high-performance plan is shown as not supported,
   because Windows only allows Balanced-based plans there. Undo still works if it was applied before.
 - **Graphics card PCIe lanes**: a card running on 1 or 2 lanes is flagged even if it only supports
-  8 (some Arc B580 cards link at x1), and cards with 8 GB of video memory or less are flagged
-  sooner, because they lose much more on a narrow link.
+  8, and cards with 8 GB of video memory or less are flagged sooner, because they lose much more on
+  a narrow link.
 - **Arc and PCIe power saving**: on PCs with an Intel Arc card, Maximum power savings is shown as
   healthy, as Intel recommends for Arc.
-- **Board matching**: MSI board names with the project code attached without a space
-  ("...DDR4(MS-7D91)") are recognized, and ASUS "(WI-FI)" names are kept apart from non-Wi-Fi boards.
 - Wording: single-channel memory, the Core Ultra 200S power plan note, Memory Integrity and timer
   resolution figures now match the evidence more closely.
 
