@@ -641,10 +641,9 @@ fn pc_lines(f: &HwFacts) -> Vec<(&'static str, String)> {
     let mut v = Vec::new();
     if let Some(c) = &f.cpu {
         let mut s = c.model.clone();
-        if c.dual_ccd_x3d() {
-            s.push_str("  ·  3D V-Cache on one of two CCDs");
-        } else if c.x3d {
-            s.push_str("  ·  3D V-Cache");
+        if let Some(l) = c.vcache_label() {
+            s.push_str("  ·  ");
+            s.push_str(l);
         } else if c.ccds == Some(2) {
             s.push_str("  ·  two CCDs");
         }

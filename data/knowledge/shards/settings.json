@@ -407,13 +407,18 @@
       "order": 90,
       "name": "Intel 200S Boost",
       "class": "optional",
-      "applies": { "cpu_vendor": ["intel"], "cpu_family": ["intel_arrow_lake_desktop"], "cpu_model": ["285K", "265K", "245K"], "platform": ["lga1851"], "chipset": ["Z890"], "form": "desktop" },
+      "applies": { "cpu_vendor": ["intel"], "cpu_family": ["intel_arrow_lake_desktop"], "cpu_model": ["285K", "265K", "245K", "270K Plus", "250K Plus", "250KF Plus"], "platform": ["lga1851"], "chipset": ["Z890"], "form": "desktop" },
       "status": {
         "variants": [
           {
             "applies": { "cpu_model": ["285K", "265K", "245K"] },
             "kind": "suggested",
             "text": "Intel's 200S Boost profile supports your processor on a Z890 board with an XMP memory kit. Reviews and Intel measured about 3-7% more in games, depending on the memory kit. Intel's warranty covers it, but Intel says stability isn't guaranteed."
+          },
+          {
+            "applies": { "cpu_model": ["270K Plus", "250K Plus", "250KF Plus"] },
+            "kind": "unknown",
+            "text": "Intel says the Core Ultra 200S Plus processors support the 200S Boost profile, and its warranty covers memory overclocking up to DDR5-8000. Your processor's official memory speed is already DDR5-7200 (DDR5-6400 on the other 200S processors), so the step up is smaller. Warden has no gaming measurements of 200S Boost on Plus processors."
           }
         ]
       },
@@ -434,6 +439,12 @@
           "url": "https://game.intel.com/stories/200s-boost-overclocking-profile/",
           "title": "Intel Gaming: the Intel 200S Boost overclocking profile",
           "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.intel.com/content/www/us/en/newsroom/news/client-computing/intel-announces-new-intel-core-ultra-200s-plus-series-desktop-processors.html",
+          "title": "Intel newsroom: Core Ultra 200S Plus desktop processors (DDR5-7200, 200S Boost support)",
+          "published": "2026-03-11",
           "category": "official"
         },
         {

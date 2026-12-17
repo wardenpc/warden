@@ -610,7 +610,9 @@ fn tweak_check(
 }
 
 const POWER_EXPLANATION: &str = "AMD and Intel tune current processors for the Balanced plan, and Intel says \
-     Core Ultra 200S processors get full performance on Balanced with an up-to-date Windows. High-performance \
+     Core Ultra 200S processors get full performance on Balanced with an up-to-date Windows. (Before Intel's \
+     update, Windows earlier than 26100.2314 or old microcode, Balanced measurably cost them application \
+     performance; the fix is Windows Update and a BIOS update, not a high-performance plan.) High-performance \
      plans keep the processor at a higher minimum speed and stop core parking, so clocks respond faster to sudden \
      load, but no controlled test of game frame times on current Windows shows a gain. They cost idle power, heat \
      and fan noise, and battery life on laptops. So Warden shows which plan is active but leaves it out of the \

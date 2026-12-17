@@ -370,7 +370,7 @@ platform: Some(Am5)
 limited: None
 keys: Asus | Delete or F2 at the start screen. | F5, or Exit > Load Optimized Defaults. | Tool > ASUS User Profile: save to a profile slot or a USB drive. | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf
 oem: none
-board: none
+board: Asus ROG STRIX B850-F GAMING WIFI | Clear CMOS button on the back panel (manual p.31, p.51). Don't press it or short the CLRTC header while a BIOS update is running (p.50). | None | Some("BIOS FlashBack button: rename the BIOS file A5585.cap, or use BIOSRenamer; with the 24-pin cable connected and the power supply switched on, press the button for 3 seconds until the light blinks three times. The PC doesn't need to be switched on (manual p.12, p.50).") | https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ROG_STRIX_B850-F_GAMING_WIFI/E24372_ROG_STRIX_B850-F_GAMING_WIFI_EM_WEB.pdf
 - bios_update (BIOS version) [Optional]
   status: Unknown: BIOS 1.R0 from 2026-04-22. Warden can't check online whether a newer one exists; your board maker's support page for this exact model lists versions and what each fixes.
   what: The board's firmware. Updates add support for newer processors and fix memory and stability problems (AMD's AGESA and Intel's microcode arrive this way).
@@ -476,6 +476,7 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
   source: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-physicalmemory
+  nav: Gigabyte Tweaker > XMP/EXPO Profile (shown only when an XMP or EXPO kit is installed) | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 11
 - rebar (Resizable BAR (Smart Access Memory)) [Optional]
   status: Suggested: Your graphics card supports it. The effect depends on the game: from a small loss to about 6% more in tests of earlier cards. Warden can't read whether it's on: AMD Software (Performance > Tuning or System) or the NVIDIA Control Panel (System Information) shows it.
   what: Lets the processor reach all of the graphics card's memory at once instead of in 256 MB windows. AMD calls it Smart Access Memory.
@@ -486,6 +487,7 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   check: AMD Software or the NVIDIA Control Panel shows whether it is active. Warden can't read it.
   source: https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  nav: Gigabyte Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 14-15
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability.
   what: Lets the processor boost higher and use more power than AMD's stock limits, within what the board and cooler allow.
@@ -498,6 +500,7 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
   source: https://www.pcgameshardware.de/Ryzen-9-7950X3D-CPU-279466/Tests/Tuning-Benchmark-Review-Release-7800X3D-1414209/
   source: https://www.computerbase.de/2022-04/amd-ryzen-7-5800x3d-test/3/
+  nav: Gigabyte Tweaker > Advanced CPU Settings > Precision Boost Overdrive. Tweaker > Precision Boost Overdrive(PBO) Enhancement offers five boost levels instead | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 10-11 (submenu from page order)
 - curve_optimizer (Curve Optimizer) [Advanced]
   status: Unknown: Every processor tolerates a different offset, so only your own stability testing can tell. Leave it at 0 unless you will test.
   what: Lowers the voltage the processor uses at each clock, which lets it boost higher or run cooler.
@@ -526,6 +529,7 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   leave: Leave it on Auto if starts are acceptable or the PC is ever unstable.
   check: Start-up time; nothing to read from Windows.
   source: https://www.tomshardware.com/news/msi-updates-its-amd-x670-and-b650-mobos-to-cut-boot-times-in-half
+  nav: Gigabyte Tweaker > Advanced Memory Settings > Memory Context Restore | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 12 (submenu from page order)
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -1081,6 +1085,7 @@ board: none
   check: Not readable from Windows.
   source: https://cdrdv2-public.intel.com/857341/Intel%20Core%20Ultra%20200S%20Advocacy%20Deck_20250917.pdf
   source: https://game.intel.com/stories/200s-boost-overclocking-profile/
+  source: https://www.intel.com/content/www/us/en/newsroom/news/client-computing/intel-announces-new-intel-core-ultra-200s-plus-series-desktop-processors.html
   source: https://www.tomshardware.com/pc-components/cpus/we-tested-intels-unreleased-200s-boost-feature-7-percent-higher-gaming-performance-thanks-to-memory-overclocking-now-covered-by-the-warranty
   source: https://www.computerbase.de/artikel/arbeitsspeicher/ddr5-cudimm-test.92866/seite-2
 - intel_apo (Intel Application Optimization (APO)) [Optional]
@@ -1094,6 +1099,7 @@ board: none
   source: https://www.intel.com/content/www/us/en/support/articles/000095419/processors.html
   source: https://www.intel.com/content/www/us/en/support/articles/000098266/processors.html
   source: https://www.engadget.com/an-overlooked-feature-for-intels-14th-gen-chips-boosts-gaming-performance-with-one-click-183335312.html
+  nav: Msi Overclocking > CPU Features > Intel Dynamic Tuning Technology = Enabled (APO also needs Intel's Dynamic Tuning Technology driver and the APO app) | https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf p. 75 (submenu from page order)
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -1193,6 +1199,7 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
   source: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-physicalmemory
+  nav: Gigabyte Tweaker > XMP/EXPO Profile (shown only when an XMP or EXPO kit is installed) | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 11
 - rebar (Resizable BAR (Smart Access Memory)) [Optional]
   status: Suggested: Your graphics card supports it. The effect depends on the game: from a small loss to about 6% more in tests of earlier cards. Warden can't read whether it's on: AMD Software (Performance > Tuning or System) or the NVIDIA Control Panel (System Information) shows it.
   what: Lets the processor reach all of the graphics card's memory at once instead of in 256 MB windows. AMD calls it Smart Access Memory.
@@ -1203,6 +1210,7 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   check: AMD Software or the NVIDIA Control Panel shows whether it is active. Warden can't read it.
   source: https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  nav: Gigabyte Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 14-15
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability.
   what: Lets the processor boost higher and use more power than AMD's stock limits, within what the board and cooler allow.
@@ -1215,6 +1223,7 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
   source: https://www.pcgameshardware.de/Ryzen-9-7950X3D-CPU-279466/Tests/Tuning-Benchmark-Review-Release-7800X3D-1414209/
   source: https://www.computerbase.de/2022-04/amd-ryzen-7-5800x3d-test/3/
+  nav: Gigabyte Tweaker > Advanced CPU Settings > Precision Boost Overdrive. Tweaker > Precision Boost Overdrive(PBO) Enhancement offers five boost levels instead | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 10-11 (submenu from page order)
 - curve_optimizer (Curve Optimizer) [Advanced]
   status: Unknown: Every processor tolerates a different offset, so only your own stability testing can tell. Leave it at 0 unless you will test.
   what: Lowers the voltage the processor uses at each clock, which lets it boost higher or run cooler.
@@ -1234,6 +1243,7 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   leave: Leave it on Auto if starts are acceptable or the PC is ever unstable.
   check: Start-up time; nothing to read from Windows.
   source: https://www.tomshardware.com/news/msi-updates-its-amd-x670-and-b650-mobos-to-cut-boot-times-in-half
+  nav: Gigabyte Tweaker > Advanced Memory Settings > Memory Context Restore | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 12 (submenu from page order)
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -1800,6 +1810,7 @@ board: Msi MAG Z890 TOMAHAWK WIFI | Clear CMOS button on the back panel: with th
   check: Not readable from Windows.
   source: https://cdrdv2-public.intel.com/857341/Intel%20Core%20Ultra%20200S%20Advocacy%20Deck_20250917.pdf
   source: https://game.intel.com/stories/200s-boost-overclocking-profile/
+  source: https://www.intel.com/content/www/us/en/newsroom/news/client-computing/intel-announces-new-intel-core-ultra-200s-plus-series-desktop-processors.html
   source: https://www.tomshardware.com/pc-components/cpus/we-tested-intels-unreleased-200s-boost-feature-7-percent-higher-gaming-performance-thanks-to-memory-overclocking-now-covered-by-the-warranty
   source: https://www.computerbase.de/artikel/arbeitsspeicher/ddr5-cudimm-test.92866/seite-2
 - intel_apo (Intel Application Optimization (APO)) [Optional]
@@ -1813,6 +1824,7 @@ board: Msi MAG Z890 TOMAHAWK WIFI | Clear CMOS button on the back panel: with th
   source: https://www.intel.com/content/www/us/en/support/articles/000095419/processors.html
   source: https://www.intel.com/content/www/us/en/support/articles/000098266/processors.html
   source: https://www.engadget.com/an-overlooked-feature-for-intels-14th-gen-chips-boosts-gaming-performance-with-one-click-183335312.html
+  nav: Msi Overclocking > CPU Features > Intel Dynamic Tuning Technology = Enabled (APO also needs Intel's Dynamic Tuning Technology driver and the APO app) | https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf p. 75 (submenu from page order)
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -2222,7 +2234,7 @@ vendor: None
 platform: None
 limited: Some("This looks like a Dell PC with the maker's own BIOS, whose menus differ by model. Warden shows only general advice and how to get into the BIOS; check Dell's support page for your model, and don't guess at settings you can't find.")
 keys: none
-oem: Dell | Tap F2 at the Dell logo (Fn+F2 on some laptops), or F12 for the one-time boot menu, then BIOS Setup. | Unverified | https://www.dell.com/support/kbdoc/en-us/000126121
+oem: Dell | Tap F2 about once a second as soon as the Dell logo appears (Fn+F2 if F2 changes the brightness on a laptop), or F12 for the one-time boot menu, then BIOS Setup. Alienware uses the same keys. Tablets without a keyboard: hold Volume Up, press and release Power, and keep holding until the boot menu appears. | Documentation | https://www.dell.com/support/kbdoc/en-us/000126121/access-uefi-bios-system-setup-from-windows-on-your-dell-system
 board: none
 - bios_update (BIOS version) [Optional]
   status: Unknown: BIOS 1.R0 from 2026-04-22. Warden can't check online whether a newer one exists; your board maker's support page for this exact model lists versions and what each fixes.
@@ -2414,7 +2426,7 @@ vendor: None
 platform: None
 limited: Some("This is a laptop. Laptop BIOS menus usually hide memory and processor tuning, and the maker sets power and cooling for that model; desktop board manuals don't apply. Warden shows only general advice; check the maker's support page for what your model allows.")
 keys: none
-oem: Lenovo | ThinkPad, ThinkCentre and ThinkStation: tap F1 at the logo (on some models Enter first, then F1). IdeaPad and other consumer models: F2 or Fn+F2 right after switching on, or the Novo button, then BIOS Setup. | Unverified | https://support.lenovo.com/solutions/ht500222 https://support.lenovo.com/solutions/ht500216
+oem: Lenovo | ThinkPad and ThinkStation: tap F1 at the logo (some models need Enter first, then F1 at the Startup Interrupt Menu). Desktops and All-in-Ones, including ideacentre and ThinkCentre: press F1 right after switching on. IdeaPad: F2 or Fn+F2 right after switching on, or the Novo button with the PC off, then BIOS Setup. F12 or Fn+F12 at the logo opens the boot menu; some models need it turned on in the BIOS first. | Documentation | https://support.lenovo.com/us/en/solutions/ht500222 https://support.lenovo.com/us/en/solutions/ht500217 https://support.lenovo.com/us/en/solutions/ht500216 https://support.lenovo.com/us/en/solutions/ht104668
 board: none
 - bios_update (BIOS version) [Optional]
   status: Unknown: BIOS 1.R0 from 2026-04-22. Warden can't check online whether a newer one exists; your board maker's support page for this exact model lists versions and what each fixes.
@@ -2462,7 +2474,7 @@ vendor: None
 platform: None
 limited: Some("This is a laptop. Laptop BIOS menus usually hide memory and processor tuning, and the maker sets power and cooling for that model; desktop board manuals don't apply. Warden shows only general advice; check the maker's support page for what your model allows.")
 keys: none
-oem: HP | Press Esc repeatedly right after switching on for the Startup Menu, then F10 for BIOS Setup. Some older models open it with F10 directly. | Unverified | https://www.support.hp.com/us-en/document/ish_3900499-3190557-16
+oem: HP | Switch off, then switch on and press Esc repeatedly until the Startup Menu opens. Press F10 there for BIOS Setup, or F9 for the boot device options. Some models open BIOS Setup with F10 directly at the HP or Compaq logo. | Documentation | https://support.hp.com/us-en/document/ish_3900499-3190557-16 https://support.hp.com/us-en/document/ish_3912651-2318005-16 https://support.hp.com/us-en/document/ish_6930187-6931079-16
 board: none
 - bios_update (BIOS version) [Optional]
   status: Unknown: BIOS 1.R0 from 2026-04-22. Warden can't check online whether a newer one exists; your board maker's support page for this exact model lists versions and what each fixes.

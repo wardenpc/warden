@@ -216,7 +216,8 @@ const MATRIX: &[Expect] = &[
         file: "ryzen7-2700x-asrock-b450-radeon-vii.json",
         vendor: Some(BoardVendor::Asrock),
         platform: Some(Platform::Am4),
-        board: None,
+        // 0.8.4 catalogue: the B450 Steel Legend manual's recovery facts.
+        board: Some("B450 Steel Legend"),
         limited: false,
         keys: true,
         oem: None,
@@ -388,7 +389,10 @@ fn every_simulated_pc_gets_the_guide_its_hardware_calls_for() {
             assert!(g.keys.is_none() && g.board.is_none(), "{}", ctx("no board keys or recovery facts"));
         }
         if let Some(o) = g.oem {
-            assert_eq!(o.verified, OemVerified::Unverified, "{}", ctx("PC maker keys are unverified"));
+            // Catalogue v4: Dell, HP and Lenovo come from their own support pages.
+            let documented = ["Dell", "HP", "Lenovo"].contains(&o.maker.as_str());
+            let want = if documented { OemVerified::Documentation } else { OemVerified::Unverified };
+            assert_eq!(o.verified, want, "{}", ctx("PC maker keys: documented makers only"));
         }
     }
 }

@@ -31,6 +31,7 @@ const SYSTEM_RESTORE_POLICY: &str = r"SOFTWARE\Policies\Microsoft\Windows NT\Sys
 const PRIORITY_CONTROL: &str = r"SYSTEM\CurrentControlSet\Control\PriorityControl";
 const SYSTEM_PROFILE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
 const KERNEL: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
+const AFD_PARAMETERS: &str = r"SYSTEM\CurrentControlSet\Services\AFD\Parameters";
 
 /// Most events kept per query.
 pub const EVENT_CAP: usize = 500;
@@ -126,6 +127,9 @@ impl SystemProtection {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct BootOptions {
     pub use_platform_clock: Option<bool>,
+    /// `useplatformtick`: Microsoft documents it for debugging only; Alchemy
+    /// measured -5.33% FPS on two boots (one PC, 2026).
+    pub use_platform_tick: Option<bool>,
     pub disable_dynamic_tick: Option<bool>,
 }
 
@@ -143,6 +147,8 @@ pub struct WinHealth {
     pub priority_separation: RegDword,
     pub system_responsiveness: RegDword,
     pub global_timer_resolution: RegDword,
+    /// AFD `FastSendDatagramThreshold` (0.8.4): absent means Windows' default, 1024.
+    pub fast_send_datagram: RegDword,
     /// Core services set to Disabled (names from CORE_SERVICES).
     pub disabled_services: Result<Vec<&'static str>, String>,
     /// System Restore events (newest first, last RESTORE_DAYS days).
@@ -169,6 +175,7 @@ impl WinHealth {
             priority_separation: read_dword(PRIORITY_CONTROL, "Win32PrioritySeparation"),
             system_responsiveness: read_dword(SYSTEM_PROFILE, "SystemResponsiveness"),
             global_timer_resolution: read_dword(KERNEL, "GlobalTimerResolutionRequests"),
+            fast_send_datagram: read_dword(AFD_PARAMETERS, "FastSendDatagramThreshold"),
             disabled_services: read_disabled_services(),
             restore_events: read_events("Application", &restore_query())
                 .map(|v| v.iter().filter_map(restore_event).collect()),

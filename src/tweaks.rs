@@ -157,6 +157,18 @@ pub fn display_name(id: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 
 const SYSTEM_PROFILE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
+const PRIORITY_CONTROL: &str = r"SYSTEM\CurrentControlSet\Control\PriorityControl";
+const AFD_PARAMETERS: &str = r"SYSTEM\CurrentControlSet\Services\AFD\Parameters";
+/// Microsoft: the default 1024 "was found by testing to be the best overall
+/// value"; changing it "is not generally recommended" (Appendix C: Windows
+/// Sockets and DNS Registry Parameters, Windows Server 2003 documentation).
+const DATAGRAM_DEFAULT_BYTES: u32 = 1024;
+
+/// Pure: Win32PrioritySeparation bits 4-5 = 01 select long time slices
+/// (same decoding as the finding in `crate::findings`).
+fn long_time_slices(v: u32) -> bool {
+    (v >> 4) & 3 == 1
+}
 const GAMES_TASK: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games";
 const TCPIP_INTERFACES: &str = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces";
 const HAGS_KEY: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
@@ -580,6 +592,51 @@ pub fn all() -> Vec<TweakInfo> {
             downsides: "Slightly higher power use while plugged in. Some drivers may ignore the setting. Revert \
                         writes back the level you had.",
         },
+        TweakInfo {
+            id: crate::corrections::PRIORITY_DEFAULT,
+            name: "Restore Windows' processor scheduling",
+            description: "Sets Win32PrioritySeparation under \
+                          HKLM\\SYSTEM\\CurrentControlSet\\Control\\PriorityControl back to 2, Windows' default: \
+                          short, variable time slices with the foreground program boosted. Offered only when the \
+                          value selects long time slices.",
+            impact: "How Windows shares processor time between programs",
+            category: Category::Performance,
+            needs_admin: true,
+            needs_reboot: false,
+            class: TweakClass::Situational,
+            tier: Tier::Advanced,
+            applies_to: "PCs where another tool (or the \"Background services\" choice in Performance Options) set \
+                         long processor time slices.",
+            rationale: "A correction to Windows' default. Long slices are meant for servers: each program runs \
+                        longer before Windows switches, and the program you're using isn't favoured. Optimizer \
+                        tools often set them for games, but no test has shown that helping, and results differ by \
+                        PC.",
+            advantages: "The program in front, such as your game, gets the processor share Windows intends for it.",
+            downsides: "If you chose \"Background services\" on purpose (for example a PC that mostly runs a \
+                        server), keep it. Revert puts your earlier value back.",
+        },
+        TweakInfo {
+            id: crate::corrections::DATAGRAM_DEFAULT,
+            name: "Restore Windows' datagram send threshold",
+            description: "Sets FastSendDatagramThreshold under \
+                          HKLM\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters to 1024, Windows' default \
+                          (the same as the value not being set). Offered only when another value is set.",
+            impact: "How Windows sends UDP packets larger than the threshold. Not ping.",
+            category: Category::Network,
+            needs_admin: true,
+            needs_reboot: true,
+            class: TweakClass::Situational,
+            tier: Tier::Advanced,
+            applies_to: "PCs where another tool changed FastSendDatagramThreshold, often to 64000 for \"hit \
+                         registration\".",
+            rationale: "A correction to Windows' default. Microsoft says the default was found by testing to be \
+                        the best overall value and that changing it is not generally recommended. Game packets \
+                        are usually well under 1024 bytes, so they already take the fast path; no measurement \
+                        shows a higher value helping games.",
+            advantages: "Puts back the value Microsoft tested as best overall.",
+            downsides: "VMware advises 1500 for large UDP transfers in Windows virtual machines; if you set it \
+                        for that, keep it. Needs a restart. Revert puts your earlier value back.",
+        },
     ]
 }
 
@@ -644,6 +701,10 @@ fn reg_targets(id: &str) -> Option<Result<Vec<RegTarget>, String>> {
         }
         crate::corrections::TRIM => {
             vec![t("HKLM", r"SYSTEM\CurrentControlSet\Control\FileSystem", "DisableDeleteNotification", Dword(0))]
+        }
+        crate::corrections::PRIORITY_DEFAULT => vec![t("HKLM", PRIORITY_CONTROL, "Win32PrioritySeparation", Dword(2))],
+        crate::corrections::DATAGRAM_DEFAULT => {
+            vec![t("HKLM", AFD_PARAMETERS, "FastSendDatagramThreshold", Dword(DATAGRAM_DEFAULT_BYTES))]
         }
         "windowed_opt" => return Some(windowed_target()),
         id if nic_keyword(id).is_some() => {
@@ -1289,6 +1350,21 @@ fn status_from(id: &str, targets: &[RegTarget], current: &[Option<RegValue>]) ->
     if id == crate::corrections::TRIM && current.iter().all(Option::is_none) {
         return Status::Applied;
     }
+    // Processor scheduling: only long time slices need correcting. Absent,
+    // Windows' default and the other short settings ("Programs", 0x26) are fine.
+    if id == crate::corrections::PRIORITY_DEFAULT {
+        return match current.first() {
+            Some(Some(RegValue::Dword(v))) if long_time_slices(*v) => Status::NotApplied,
+            _ => Status::Applied,
+        };
+    }
+    // FastSendDatagramThreshold: absent is Windows' default (1024).
+    if id == crate::corrections::DATAGRAM_DEFAULT {
+        return match current.first() {
+            Some(Some(RegValue::Dword(v))) if *v != DATAGRAM_DEFAULT_BYTES => Status::NotApplied,
+            _ => Status::Applied,
+        };
+    }
     let matched = targets.iter().zip(current).filter(|(t, c)| c.as_ref() == Some(&t.value)).count();
     if matched == targets.len() {
         Status::Applied
@@ -1815,11 +1891,38 @@ fn min_state_is_full(out: &str) -> Option<bool> {
     (hex.len() >= 2).then(|| hex[hex.len() - 2] >= 100)
 }
 
+/// The PC uses Modern Standby (S0 low power idle, "AoAc" in the power
+/// capabilities). Microsoft: such PCs only allow Balanced and plans derived
+/// from it (Power Policy Settings, learn.microsoft.com), so Warden's
+/// high-performance plan can't take effect there. Read without elevation.
+fn modern_standby() -> bool {
+    use windows_sys::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
+    // SAFETY: plain struct filled by the call; all-zero is a valid value.
+    let mut caps: SYSTEM_POWER_CAPABILITIES = unsafe { std::mem::zeroed() };
+    // SAFETY: valid pointer to a writable struct of the expected type.
+    let ok = unsafe { GetPwrCapabilities(&mut caps) };
+    ok != 0 && caps.AoAc != 0
+}
+
+/// Pure: Modern Standby PCs can't use the plan, unless Warden already
+/// changed it (then it must stay revertable).
+fn power_plan_gate(modern_standby: bool, owned: bool) -> Option<Status> {
+    (modern_standby && !owned).then_some(Status::Unsupported)
+}
+
+const MODERN_STANDBY_PLAN: &str = "This PC uses Modern Standby, where Windows only allows Balanced and plans based on \
+                                   it, so a high-performance plan can't take effect here.";
+
 fn power_plan_status() -> Status {
+    let b = Backup::load();
+    let owned = b.has("power_plan") || b.extras.contains_key(EXTRA_PREV_PLAN);
+    if let Some(s) = power_plan_gate(modern_standby(), owned) {
+        return s;
+    }
     let Ok(active) = active_scheme() else {
         return Status::Unknown;
     };
-    let created = Backup::load().extras.get(EXTRA_CREATED_PLAN).cloned();
+    let created = b.extras.get(EXTRA_CREATED_PLAN).cloned();
     if active == ULTIMATE_GUID || active == HIGH_PERF_GUID || created.is_some_and(|c| c.eq_ignore_ascii_case(&active)) {
         return Status::Applied;
     }
@@ -1836,6 +1939,10 @@ fn power_plan_status() -> Status {
 fn power_plan_apply() -> Result<Option<(String, String)>, String> {
     let mut b = Backup::load();
     recover_pending_plan(&mut b);
+    let owned = b.has("power_plan") || b.extras.contains_key(EXTRA_PREV_PLAN);
+    if power_plan_gate(modern_standby(), owned).is_some() {
+        return Err(MODERN_STANDBY_PLAN.into());
+    }
 
     // Already on a high-performance plan we didn't create: nothing to do, and
     // no duplicate plans get piled up.
@@ -2368,7 +2475,9 @@ mod tests {
                 "fix_trim",
                 "fix_pagefile",
                 "fix_tcp_defaults",
-                "fix_wifi_power"
+                "fix_wifi_power",
+                "fix_priority_separation",
+                "fix_fast_send_datagram"
             ]
         );
         for t in all() {
@@ -2396,6 +2505,21 @@ mod tests {
         }
         assert!(matches!(reg_targets(crate::corrections::TRIM), Some(Ok(v)) if v.len() == 1));
         // No value at all means TRIM is on (Windows' default): nothing to correct.
+        // 0.8.4 put-back-the-default corrections: only the problem values count as "not applied".
+        use crate::corrections::{DATAGRAM_DEFAULT, PRIORITY_DEFAULT};
+        let pt = reg_targets(PRIORITY_DEFAULT).unwrap().unwrap();
+        assert_eq!(status_from(PRIORITY_DEFAULT, &pt, &[None]), Status::Applied);
+        assert_eq!(status_from(PRIORITY_DEFAULT, &pt, &[Some(RegValue::Dword(2))]), Status::Applied);
+        assert_eq!(status_from(PRIORITY_DEFAULT, &pt, &[Some(RegValue::Dword(0x26))]), Status::Applied);
+        assert_eq!(status_from(PRIORITY_DEFAULT, &pt, &[Some(RegValue::Dword(0x18))]), Status::NotApplied);
+        assert_eq!(status_from(PRIORITY_DEFAULT, &pt, &[Some(RegValue::Dword(0x16))]), Status::NotApplied);
+        let dt = reg_targets(DATAGRAM_DEFAULT).unwrap().unwrap();
+        assert_eq!(status_from(DATAGRAM_DEFAULT, &dt, &[None]), Status::Applied);
+        assert_eq!(status_from(DATAGRAM_DEFAULT, &dt, &[Some(RegValue::Dword(1024))]), Status::Applied);
+        assert_eq!(status_from(DATAGRAM_DEFAULT, &dt, &[Some(RegValue::Dword(64000))]), Status::NotApplied);
+        assert!(restore_target_allowed(DATAGRAM_DEFAULT, "HKLM", AFD_PARAMETERS, "FastSendDatagramThreshold"));
+        assert!(restore_target_allowed(PRIORITY_DEFAULT, "HKLM", PRIORITY_CONTROL, "Win32PrioritySeparation"));
+        assert!(!restore_target_allowed(PRIORITY_DEFAULT, "HKLM", AFD_PARAMETERS, "FastSendDatagramThreshold"));
         let tt = reg_targets(crate::corrections::TRIM).unwrap().unwrap();
         assert_eq!(status_from(crate::corrections::TRIM, &tt, &[None]), Status::Applied);
         assert_eq!(status_from(crate::corrections::TRIM, &tt, &[Some(RegValue::Dword(1))]), Status::NotApplied);
@@ -3528,6 +3652,10 @@ mod tests {
     #[test]
     fn wifi_correction_needs_a_wifi_adapter_unless_warden_changed_it() {
         assert_eq!(wifi_gate(Ok(false), false), Some(Status::Unsupported));
+        // Modern Standby: Balanced-based plans only, but Warden's own change stays revertable.
+        assert_eq!(power_plan_gate(true, false), Some(Status::Unsupported));
+        assert_eq!(power_plan_gate(true, true), None);
+        assert_eq!(power_plan_gate(false, false), None);
         assert_eq!(wifi_gate(Ok(true), false), None);
         assert_eq!(wifi_gate(Err("x".into()), false), Some(Status::Unknown));
         assert_eq!(wifi_gate(Ok(false), true), None, "Warden's change stays revertable");
@@ -3608,5 +3736,66 @@ mod restore_allowlist_tests {
         assert!(!ok("gpu_pref:", "HKCU", key, ""));
         assert!(ok("windowed_opt", "HKCU", key, "DirectXUserGlobalSettings"));
         assert!(!ok("windowed_opt", "HKCU", key, r"D:\Games\game.exe"));
+    }
+}
+
+/// Windows Sandbox only (0.8.4): the two "put back Windows' default" corrections, end to
+/// end through Warden's normal apply and undo code on the real registry.
+///
+/// ```text
+/// warden-tests.exe sandbox_put_back_defaults --ignored --exact --nocapture --test-threads=1
+/// ```
+#[cfg(test)]
+mod sandbox_put_back_tests {
+    use super::*;
+    use crate::backup::{self, RegValue};
+    use crate::corrections::{DATAGRAM_DEFAULT, PRIORITY_DEFAULT};
+
+    #[test]
+    #[ignore = "changes HKLM; runs only inside Windows Sandbox"]
+    fn sandbox_put_back_defaults() {
+        assert!(
+            std::path::Path::new(r"C:\Users\WDAGUtilityAccount").is_dir(),
+            "runs only inside Windows Sandbox; nothing was changed"
+        );
+        let cases = [
+            (PRIORITY_DEFAULT, PRIORITY_CONTROL, "Win32PrioritySeparation", 0x18u32, 2u32, 0x26u32),
+            (DATAGRAM_DEFAULT, AFD_PARAMETERS, "FastSendDatagramThreshold", 64000, DATAGRAM_DEFAULT_BYTES, 1024),
+        ];
+        let mut failures = Vec::new();
+        let mut check = |ok: bool, what: String| {
+            println!("{} {what}", if ok { "PASS" } else { "FAIL" });
+            if !ok {
+                failures.push(what);
+            }
+        };
+        for (id, path, name, changed, default, harmless) in cases {
+            let original = backup::read_value("HKLM", path, name).unwrap();
+            let read = || backup::read_value("HKLM", path, name).unwrap();
+
+            // Changed by another tool: offered, put back to the default, undo restores the changed value.
+            backup::write_value("HKLM", path, name, &RegValue::Dword(changed)).unwrap();
+            check(status(id) == Status::NotApplied, format!("{id}: {name}={changed:#x} is offered"));
+            check(apply(id).is_ok(), format!("{id}: apply"));
+            check(read() == Some(RegValue::Dword(default)), format!("{id}: now {default} (read {:?})", read()));
+            check(status(id) == Status::Applied, format!("{id}: status Applied after apply"));
+            check(revert(id).is_ok(), format!("{id}: undo"));
+            check(
+                read() == Some(RegValue::Dword(changed)),
+                format!("{id}: undo restored {changed:#x} (read {:?})", read()),
+            );
+
+            // A value that is already fine (or the default written out) is not offered.
+            backup::write_value("HKLM", path, name, &RegValue::Dword(harmless)).unwrap();
+            check(status(id) != Status::NotApplied, format!("{id}: {name}={harmless:#x} is not offered"));
+
+            // Put the Sandbox back as it started.
+            match &original {
+                Some(v) => backup::write_value("HKLM", path, name, v).unwrap(),
+                None => backup::delete_value("HKLM", path, name).unwrap(),
+            }
+            check(read() == original, format!("{id}: original {original:?} restored"));
+        }
+        assert!(failures.is_empty(), "failed: {failures:#?}");
     }
 }

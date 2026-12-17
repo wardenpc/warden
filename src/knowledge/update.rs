@@ -558,9 +558,9 @@ mod tests {
         let _dir = crate::util::scratch_data_dir("catalogue-tamper");
         let root = cache_root();
         let key = TestKey::generate();
-        let (m, _) = publish(&key, 4, &[("settings.json", changed_settings())]);
+        let (m, _) = publish(&key, 5, &[("settings.json", changed_settings())]);
         check(&m, BASE, &key.public_b64(), &built_in().unwrap(), &root, "d").unwrap();
-        let shard = root.join("v4").join("shards").join("settings.json");
+        let shard = root.join("v5").join("shards").join("settings.json");
         let mut bytes = std::fs::read(&shard).unwrap();
         bytes[100] ^= 1;
         std::fs::write(&shard, bytes).unwrap();

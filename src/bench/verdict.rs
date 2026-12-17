@@ -17,8 +17,12 @@
 //!    Inconclusive with `runs_needed`. When either group's average FPS or 1%
 //!    low varies by more than [`compare::HIGH_CV_PCT`] (5%) from run to run,
 //!    each group needs [`MIN_RUNS_NOISY`] (5) runs.
-//! 4. **Order**: groups recorded interleaved in time, or the compared
-//!    ("After") group recorded before the baseline, give Inconclusive.
+//! 4. **Order**: the compared ("After") group recorded before the baseline
+//!    gives Inconclusive. Groups recorded alternately (A B A B) are judged
+//!    since 0.8.4, the stronger design against drift, when every run was
+//!    captured with the Warden change in its group's state (switches counted
+//!    from capture times); otherwise, or without capture times, Inconclusive.
+//!    Switching the one change on and off between runs counts as one change.
 //! 5. **Confounders**: anything Warden saw change between the groups other
 //!    than the change under test gives Inconclusive, whatever the numbers say:
 //!    - a change noticed outside Warden (graphics driver, Windows or Store
@@ -66,9 +70,20 @@ pub const NO_WARDEN_CHANGE: &str = "Warden recorded no change of its own between
 /// Caveat when some run's capture time isn't known.
 pub const IMPORT_TIMES: &str = "The capture time isn't recorded for every run, so import times were used to find what \
      changed between the groups.";
-/// Reason when the groups were recorded interleaved.
+/// Reason when the groups were recorded interleaved and Warden can't tell
+/// which side each run was on.
 pub const INTERLEAVED: &str = "The runs of the two groups were recorded interleaved in time, so they don't measure \
      a before and an after.";
+/// Caveat when alternating runs are judged (0.8.4).
+pub const INTERLEAVED_OK: &str = "The runs were recorded alternating between the two setups, which spreads slow \
+     drift (heat, background tasks) over both groups.";
+/// Reason when alternating runs lack a capture time.
+pub const INTERLEAVED_NO_TIMES: &str = "The runs were recorded alternating, but the capture time isn't recorded for \
+     every run, so Warden can't tell which runs had the change.";
+/// Reason when a run's group doesn't match the change's state at capture.
+pub const INTERLEAVED_MIXED_STATE: &str = "The runs were recorded alternating, but some runs in a group were recorded \
+     with the change on and others with it off. Put each run in the group that matches the setup it was recorded \
+     with.";
 /// Reason when the compared group was recorded before the baseline.
 pub const REVERSED: &str = "The compared runs were recorded before the baseline runs, so they don't measure a before \
      and an after.";
@@ -238,6 +253,62 @@ fn measurement_line(
     Some(s)
 }
 
+/// Pure: for runs recorded alternately, is every run on the right side of the
+/// Warden change switched between them? Every run of a group must have been
+/// captured with the change in the same state (an even or odd number of
+/// switches in the window before it), opposite to the other group's. With no
+/// Warden change (the user may have switched a game setting) there is
+/// nothing to check; with several, the confounder rule reports them. Err:
+/// why the runs can't be judged.
+fn sides_match(c: &Comparison, p: &PairChanges) -> Result<(), String> {
+    let warden: Vec<&ChangeEvent> = p.events.iter().filter(|e| !e.outside).collect();
+    let Some(first) = warden.first() else { return Ok(()) };
+    if warden.iter().any(|e| e.name != first.name) {
+        return Ok(());
+    }
+    let (Some(base), Some(cmp)) = (c.groups.get(c.baseline), c.groups.get(p.group)) else {
+        return Err(INTERLEAVED.into());
+    };
+    // Import times say nothing about the state at capture.
+    let times = |g: &compare::GroupInfo| -> Option<Vec<u64>> {
+        g.runs.iter().map(|&i| c.runs.get(i).and_then(|r| r.captured_at)).collect()
+    };
+    let (Some(bt), Some(ct)) = (times(base), times(cmp)) else {
+        return Err(INTERLEAVED_NO_TIMES.into());
+    };
+    let state = |t: u64| warden.iter().filter(|e| e.at < t).count() % 2;
+    let side = |ts: &[u64]| -> Option<usize> {
+        let s = state(*ts.first()?);
+        ts.iter().all(|&t| state(t) == s).then_some(s)
+    };
+    match (side(&bt), side(&ct)) {
+        (Some(b), Some(a)) if a != b => Ok(()),
+        _ => Err(INTERLEAVED_MIXED_STATE.into()),
+    }
+}
+
+/// Pure: how often runs of a change that does nothing would still have
+/// completely separate ranges in one given direction: 1 in C(n+m, n) for
+/// independent runs (each ordering of the n+m results is equally likely).
+/// 3 and 3 runs: 1 in 20; 5 and 5: 1 in 252.
+pub fn chance_one_in(n: usize, m: usize) -> f64 {
+    let k = n.min(m);
+    (1..=k).fold(1.0, |c, i| c * (n + m - k + i) as f64 / i as f64)
+}
+
+fn chance_caveat(n: usize, m: usize) -> String {
+    let x = chance_one_in(n, m);
+    let odds = if x >= 1_000_000.0 { "less than 1 in a million".to_string() } else { format!("about 1 in {x:.0}") };
+    let mut s = format!(
+        "If the change did nothing and the runs were independent, {n} and {m} runs would still separate this way by \
+         chance {odds} times, for each measure."
+    );
+    if n.min(m) < MIN_RUNS_NOISY {
+        s.push_str(" 5 runs on each side makes that about 1 in 252.");
+    }
+    s
+}
+
 fn inconclusive(headline: &str, reasons: Vec<String>) -> Verdict {
     Verdict {
         outcome: Outcome::Inconclusive,
@@ -339,10 +410,17 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
         reasons.push(reason);
     }
 
-    // 4. Order.
+    // 4. Order. Since 0.8.4, runs recorded alternately (A B A B) are allowed:
+    // they spread drift (heat, background tasks) over both groups, the
+    // stronger test. Each run must still belong to the right side.
     if p.interleaved {
-        set_head(HEAD_ORDER.into(), &mut headline);
-        reasons.push(INTERLEAVED.into());
+        match sides_match(c, p) {
+            Ok(()) => caveats.push(INTERLEAVED_OK.into()),
+            Err(why) => {
+                set_head(HEAD_ORDER.into(), &mut headline);
+                reasons.push(why);
+            }
+        }
     } else if p.reversed {
         set_head(HEAD_ORDER.into(), &mut headline);
         reasons.push(REVERSED.into());
@@ -352,7 +430,19 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
     for e in p.events.iter().filter(|e| e.outside) {
         confounders.push(format!("Changed outside Warden between the groups: {}.", e.name));
     }
-    let (net, cancelled) = warden_changes(&p.events);
+    let (net, cancelled) = if p.interleaved {
+        // Switching the change under test on and off between alternating runs
+        // is one change; each distinct Warden change counts once.
+        let mut names: Vec<String> = Vec::new();
+        for e in p.events.iter().filter(|e| !e.outside) {
+            if !names.contains(&e.name) {
+                names.push(e.name.clone());
+            }
+        }
+        (names, Vec::new())
+    } else {
+        warden_changes(&p.events)
+    };
     let change = match net.as_slice() {
         [one] => Some(one.clone()),
         [] => {
@@ -469,6 +559,15 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
                 (MetricId::Slowest1PctFps, "1% low")
             };
             let pct = diff_of(id).map(report::fmt_pct).unwrap_or_default();
+            caveats.push(chance_caveat(sizes.0, sizes.1));
+            if !p.interleaved {
+                caveats.push(format!(
+                    "All {} runs were recorded before all {} runs, so slow drift (heat, background tasks, a \
+                     restart in between) can look like a difference. Alternating the runs (before, after, before, \
+                     after) guards against it.",
+                    base_g.label, cmp_g.label
+                ));
+            }
             if outcome == Outcome::Benefit {
                 format!("Measured benefit on this PC ({name} {pct}).")
             } else {
@@ -560,6 +659,81 @@ mod tests {
 
     fn game_mode() -> HistoryItem {
         change("Windows Game Mode", T_CHANGE)
+    }
+
+    /// 0.8.4: Before at T_BEFORE + 0/200/400, After at +100/300/500, with
+    /// Game Mode switched on before each After run and off before each Before.
+    fn alternating(before: [f64; 3], after: [f64; 3]) -> (Vec<RunInput>, Vec<HistoryItem>) {
+        let mut rs: Vec<RunInput> = (0..3).map(|i| r(before[i], T_BEFORE + i as u64 * 200)).collect();
+        rs.extend((0..3).map(|i| r(after[i], T_BEFORE + 100 + i as u64 * 200)));
+        let on = |at: u64, off: Option<u64>| HistoryItem { restored_at: off, ..change("Windows Game Mode", at) };
+        let history = vec![
+            on(T_BEFORE + 50, Some(T_BEFORE + 150)),
+            on(T_BEFORE + 250, Some(T_BEFORE + 350)),
+            on(T_BEFORE + 450, None),
+        ];
+        (rs, history)
+    }
+
+    #[test]
+    fn chance_of_separate_ranges_follows_the_run_count() {
+        assert_eq!(chance_one_in(3, 3).round(), 20.0);
+        assert_eq!(chance_one_in(5, 5).round(), 252.0);
+        assert_eq!(chance_one_in(3, 5).round(), 56.0);
+        assert_eq!(chance_one_in(5, 3), chance_one_in(3, 5));
+        assert!(chance_caveat(3, 3).contains("about 1 in 20") && chance_caveat(3, 3).contains("5 runs"));
+        assert!(!chance_caveat(5, 6).contains("5 runs on each side"));
+        assert!(chance_caveat(30, 30).contains("less than 1 in a million"));
+
+        // A measured verdict carries the chance and, for before-then-after runs, the drift note.
+        let rs = runs(&[100.0, 101.0, 102.0], &[120.0, 121.0, 122.0]);
+        let v = judge_runs(&rs, 3, &[game_mode()]);
+        assert_eq!(v.outcome, Outcome::Benefit);
+        assert!(v.caveats.iter().any(|c| c.contains("about 1 in 20")), "{:?}", v.caveats);
+        assert!(v.caveats.iter().any(|c| c.contains("runs were recorded before all")));
+        let (rs, history) = alternating([100.0, 101.0, 102.0], [120.0, 121.0, 122.0]);
+        let v = judge(&compare(&rs, &groups(3, 3), 0, &history).unwrap(), 0);
+        assert!(!v.caveats.iter().any(|c| c.contains("runs were recorded before all")), "alternating runs");
+        // No claim, no chance line.
+        let rs = runs(&[100.0, 110.0, 120.0], &[105.0, 115.0, 118.0]);
+        let v = judge_runs(&rs, 3, &[game_mode()]);
+        assert!(!v.caveats.iter().any(|c| c.contains("by chance")), "{:?}", v.outcome);
+    }
+
+    #[test]
+    fn alternating_runs_are_judged_when_every_run_is_on_its_side() {
+        let (rs, history) = alternating([100.0, 101.0, 102.0], [120.0, 121.0, 122.0]);
+        let c = compare(&rs, &groups(3, 3), 0, &history).unwrap();
+        assert!(c.changes[0].interleaved);
+        let v = judge(&c, 0);
+        assert_eq!(v.outcome, Outcome::Benefit, "{v:#?}");
+        assert_eq!(v.change.as_deref(), Some("Windows Game Mode"), "switching on and off is one change");
+        assert!(v.caveats.contains(&INTERLEAVED_OK.to_string()));
+        assert!(!v.caveats.contains(&NO_WARDEN_CHANGE.to_string()));
+        assert_wording(&v);
+
+        // A run in the wrong group.
+        let swapped = vec![
+            GroupSpec { label: "Before".into(), runs: vec![0, 1, 4] },
+            GroupSpec { label: "After".into(), runs: vec![2, 3, 5] },
+        ];
+        let v = judge(&compare(&rs, &swapped, 0, &history).unwrap(), 0);
+        assert_eq!(v.outcome, Outcome::Inconclusive);
+        assert!(v.reasons.contains(&INTERLEAVED_MIXED_STATE.to_string()), "{v:#?}");
+
+        // No capture time: the side can't be told.
+        let mut no_time = rs.clone();
+        no_time[0].captured_at = None;
+        let v = judge(&compare(&no_time, &groups(3, 3), 0, &history).unwrap(), 0);
+        assert_eq!(v.outcome, Outcome::Inconclusive);
+        assert!(v.reasons.contains(&INTERLEAVED_NO_TIMES.to_string()), "{v:#?}");
+
+        // A second, different Warden change in the window.
+        let mut two = history.clone();
+        two.push(change("Hardware-accelerated GPU scheduling", T_BEFORE + 460));
+        let v = judge(&compare(&rs, &groups(3, 3), 0, &two).unwrap(), 0);
+        assert_eq!(v.outcome, Outcome::Inconclusive);
+        assert!(v.reasons.contains(&SEVERAL_CHANGES.to_string()), "{v:#?}");
     }
 
     #[test]
@@ -795,12 +969,13 @@ mod tests {
 
     #[test]
     fn interleaved_and_reversed_groups() {
+        // A "Before" run recorded after the change: on the wrong side.
         let mut rs = runs(&[100.0, 101.0, 102.0], &[120.0, 121.0, 122.0]);
         rs[1].captured_at = Some(T_AFTER + 50);
         let v = judge_runs(&rs, 3, &[game_mode()]);
         assert_eq!(v.outcome, Outcome::Inconclusive, "{v:#?}");
         assert_eq!(v.headline, HEAD_ORDER);
-        assert!(v.reasons.contains(&INTERLEAVED.to_string()));
+        assert!(v.reasons.contains(&INTERLEAVED_MIXED_STATE.to_string()));
         // "After" recorded before "Before".
         let rs = runs(&[100.0, 101.0, 102.0], &[120.0, 121.0, 122.0]);
         let flipped = vec![

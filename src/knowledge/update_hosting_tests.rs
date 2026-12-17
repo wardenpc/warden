@@ -225,11 +225,11 @@ fn an_older_or_the_same_version_is_ignored() {
     let root = cache_root();
     let key = TestKey::generate();
     let host = Hosting::start();
-    let v4 = shards_with(&[CO]);
-    let (index4, sig4) = host.publish(&key, 4, &v4);
-    let c4 = host.check(&key, &built_in().unwrap(), &root).0.unwrap();
+    let v5 = shards_with(&[CO]);
+    let (index5, sig5) = host.publish(&key, 5, &v5);
+    let c5 = host.check(&key, &built_in().unwrap(), &root).0.unwrap();
     host.publish(&key, 6, &shards_with(&[CO]));
-    let c6 = host.check(&key, &c4, &root).0.unwrap();
+    let c6 = host.check(&key, &c5, &root).0.unwrap();
     host.take_log();
 
     // The same version: up to date, no shard requested.
@@ -238,11 +238,11 @@ fn an_older_or_the_same_version_is_ignored() {
     assert_eq!(text, "no newer catalogue (the published one is version 6).");
     assert_eq!(host.take_log(), ["index.json", "index.sig"]);
     // An older, validly signed release (a rollback): ignored.
-    host.put("index.json", index4);
-    host.put("index.sig", sig4);
+    host.put("index.json", index5);
+    host.put("index.sig", sig5);
     let (none, text) = host.check(&key, &c6, &root);
     assert!(none.is_none());
-    assert_eq!(text, "no newer catalogue (the published one is version 4).");
+    assert_eq!(text, "no newer catalogue (the published one is version 5).");
     assert_eq!(installed_version(&root, &key), Some(6));
 }
 

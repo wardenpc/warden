@@ -131,7 +131,7 @@ fn paths_follow_the_chipset_series_and_unknown_boards_get_none() {
     assert_eq!(get(&g, "cppc_preferred").nav.len(), 1, "ASUS 800 manual");
     i.board_maker = Some("Gigabyte Technology Co., Ltd.");
     i.board_model = Some("X870 AORUS ELITE WIFI7");
-    assert!(get(&build(&i), "pbo").nav.is_empty(), "only the 600 series manual was available");
+    assert!(!get(&build(&i), "pbo").nav.is_empty(), "catalogue v4 has the Gigabyte 800 series manual");
     i.board_maker = Some("Microsoft Corporation");
     i.board_model = Some("Virtual Machine");
     let g = build(&i);
@@ -255,7 +255,7 @@ fn prebuilts_and_laptops_get_the_makers_entry_key_marked_unverified() {
     i.system_maker = Some("Dell Inc.");
     let g = build(&i);
     let o = g.oem.expect("Dell");
-    assert_eq!((o.maker.as_str(), o.verified), ("Dell", OemVerified::Unverified));
+    assert_eq!((o.maker.as_str(), o.verified), ("Dell", OemVerified::Documentation), "from Dell's support pages");
     assert!(g.limited.as_deref().is_some_and(|s| s.contains("Dell")));
     assert!(g.keys.is_none() && g.board.is_none());
     // A retail board never gets a PC maker's keys.

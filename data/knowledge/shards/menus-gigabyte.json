@@ -1,5 +1,5 @@
 {
-  "_about": "Gigabyte menu paths: AM5 from the AMD 600 series BIOS manual (the 800 series BIOS manual wasn't available: its link returns 404), AM4 from board manuals (B550M AORUS PRO AX, B550 AORUS ELITE AX, B450 AORUS ELITE V2, X570 UD), Intel from the 700 and 800 series BIOS setup guides. No Intel 600 series guide was found.",
+  "_about": "Gigabyte menu paths: AM5 from the AMD 600 series BIOS manual and the AMD 800 series BIOS manual (mb_manual_amd800-bios_e_20260512.pdf, read 2026-12-16; an earlier link to it returned 404). The 800 series manual names neither Curve Optimizer nor CPPC (only the generic AMD CBS and AMD Overclocking submenus), so those are left out. AM4 from board manuals (B550M AORUS PRO AX, B550 AORUS ELITE AX, B450 AORUS ELITE V2, X570 UD), Intel from the 700 and 800 series BIOS setup guides. No Intel 600 series guide was found.",
   "menu_paths": [
     {
       "setting": "memory_profile",
@@ -34,6 +34,42 @@
       "applies": { "platform": ["am5"], "chipset": ["A620", "B650", "B650E", "X670", "X670E"] },
       "path": "Tweaker > Memory Context Restore (with the advanced memory settings)",
       "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd600series-bios_e_261019.pdf",
+      "page": "12 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_profile",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Tweaker > XMP/EXPO Profile (shown only when an XMP or EXPO kit is installed)",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf",
+      "page": "11",
+      "verified": "documentation"
+    },
+    {
+      "setting": "pbo",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Tweaker > Advanced CPU Settings > Precision Boost Overdrive. Tweaker > Precision Boost Overdrive(PBO) Enhancement offers five boost levels instead",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf",
+      "page": "10-11 (submenu from page order)",
+      "verified": "documentation"
+    },
+    {
+      "setting": "rebar",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf",
+      "page": "14-15",
+      "verified": "documentation"
+    },
+    {
+      "setting": "memory_context_restore",
+      "vendor": "gigabyte",
+      "applies": { "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"] },
+      "path": "Tweaker > Advanced Memory Settings > Memory Context Restore",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf",
       "page": "12 (submenu from page order)",
       "verified": "documentation"
     },

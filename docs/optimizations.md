@@ -61,8 +61,12 @@ on current CPUs (see below).
 **Applicable workloads/hardware:** desktops, CPU-bound games, older CPUs or setups whose Balanced
 plan ramps slowly. **Not** laptops on battery (Microsoft: Ultimate Performance is not offered on
 battery-powered systems). **Harmful candidate:** AMD dual-CCD CPUs that rely on core parking
-(Ryzen 9 7900X3D/7950X3D, 9900X/9950X per GamersNexus; very likely 9900X3D/9950X3D too, unverified)
-need the **Balanced** plan for core parking to work.
+(Ryzen 9 7900X3D/7950X3D, 9900X/9950X per GamersNexus; the 9950X3D per AMD's Balanced guidance as
+reported by Notebookcheck; very likely the 9900X3D too, unverified) need the **Balanced** plan for
+core parking to work. The Ryzen 7 9850X3D is single-CCD, like the 9800X3D. The Ryzen 9 9950X3D2 has
+3D V-Cache on both CCDs, so Warden doesn't give it the parking warning: TechPowerUp measured gaming
+"nearly identical" without Game Bar, but parking still lowers gaming power and AMD still recommends
+Game Bar.
 
 **Disadvantages:** higher idle power and temperatures; on laptops more heat/fan noise/shorter
 battery; on dual-CCD AMD CPUs it can disable the core-parking mechanism that keeps games on the
@@ -738,12 +742,12 @@ and nothing claims causation.
 | Processor EPP / boost mode via hidden power settings | No Windows measurement found. On Linux, a per-core EPP boost patch regressed tail frame times 13-21% on a Steam Deck (Phoronix). AMD PPM and Intel drivers manage these. | **Rejected.** Unmeasured on Windows, with evidence it can hurt lows. Also too close to "force maximum performance". |
 | Disable core parking / 100% minimum processor state | Measured to **hurt** dual-CCD X3D (above). Elsewhere mixed. | **Rejected** (also excluded by the brief). |
 | CPPC preferred-core settings | BIOS / firmware only. | **Out of scope.** Warden doesn't change firmware. |
-| Disable VBS / Memory Integrity | Independently measured: typically about 5%, up to 10% in some games (Tom's Hardware, RTX 4090). | **Rejected.** It disables a security protection. The brief and Warden's rules forbid that. |
+| Disable VBS / Memory Integrity | Independently measured: typically about 5%, up to 10% in some games (Tom's Hardware, RTX 4090). ComputerBase (2024, Ryzen 7 9700X, three Windows builds): +3.9% to +5.0% average and +3.2% to +6.9% 1% lows with it off, two games over 10%. Microsoft began turning it on by default on eligible PCs from October 2026; PCs where it was already off are left alone. | **Rejected.** It disables a security protection. The brief and Warden's rules forbid that. Warden shows whether it's running, as information only. |
 | AMD Anti-Lag / NVIDIA Low Latency (driver settings) | Manufacturer-documented latency reduction. AMD's Anti-Lag+ hooked game DLLs and caused VAC bans in Counter-Strike 2 (October 2023). | **Rejected.** Driver latency features are configured in the vendor's own app; Warden won't touch anything with that anti-cheat history. |
 | Disable fullscreen optimizations | Mixed; modern flip-model presentation makes it moot. | **Rejected.** windowed_opt covers the documented part. |
 | Disable multiplane overlay (MPO) | Vendor guidance is about flicker fixes, not performance. | **Rejected.** |
 | GPU MSI mode / interrupt affinity | Community-reported; modern GPUs already use MSI. | **Rejected.** |
-| Standby-list clearing, timer resolution tools | Community-reported. Standby clearing needs an undocumented kernel interface. Windows 11 made timer resolution per-process. | **Rejected** (undocumented interfaces are excluded). |
+| Standby-list clearing, timer resolution tools | Community-reported. Standby clearing needs an undocumented kernel interface. Since Windows 10 2004, a timer tool only changes programs that ask for a timer resolution themselves (most games do); Windows 11 also stops honouring it for minimized or hidden windows (Microsoft, timeBeginPeriod). | **Rejected** (undocumented interfaces are excluded). |
 | Memory compression, SysMain, paging tweaks | No credible gaming measurement. | **Rejected.** |
 | NIC buffers, offloads, RSC, flow control, RSS queues | Throughput-oriented. RSC coalesces TCP only, and most game traffic is UDP. No game measurement. | **Rejected** (still shown read-only on Adapter configuration). |
 | Adapter power management ("allow the computer to turn off this device") | Affects sleep, not latency while active. | **Rejected.** |
@@ -897,3 +901,43 @@ decision D6. Debloat's Snipping Tool text belongs to the debloat feature (see op
 4. **Wi-Fi correction** on a laptop with Wi-Fi: apply, check `powercfg /query` AC index 0, revert to the
    earlier index.
 5. Whether the NDIS limit is still active on Windows 11 24H2/25H2 (network research section 7 item 1).
+
+## 0.8.4: put back Windows' defaults (adversarial review, 2026-12-16)
+
+Both are registry corrections like fix_trim: listed only while the value is changed or Warden changed
+it, and Revert restores the user's own earlier value from the backup (not the Windows default).
+Situational / Advanced; in the Competitive and Balanced profiles, so switching profile doesn't undo
+them.
+
+- **fix_priority_separation, "Restore Windows' processor scheduling"**. Writes
+  `HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl\Win32PrioritySeparation` = 2. Offered only
+  for long time slices (bits 4-5 = 01, for example 0x16 or 0x18, the "Background services" choice);
+  other non-default short values stay report-only. Long slices are the server setting. The review
+  found one data set (Alchemy 2024: Fortnite, i5-10400F, Windows 10, 5 trials per value; a seller of
+  tuning services) where the six long-quantum values averaged about 3% below the short ones and no
+  value beat the default; Windows 11 24H2 changed the quantum table. The finding stays Informational,
+  with that evidence; only the option to put back the default is new. The text
+  says to keep "Background services" if chosen on purpose. No restart (Performance Options applies it
+  at once). **Unverified:** that the change takes effect without a restart on 24H2/25H2.
+- **fix_fast_send_datagram, "Restore Windows' datagram send threshold"**. Writes
+  `HKLM\SYSTEM\CurrentControlSet\Services\AFD\Parameters\FastSendDatagramThreshold` = 1024, the
+  documented default (the same as the value absent). Offered only when another value is set (often
+  64000 from FrameSync-style guides, no measurement). Microsoft: the default "was found by testing to
+  be the best overall value" and changing it "is not generally recommended" (Appendix C: Windows Sockets
+  and DNS Registry Parameters, Windows Server 2003 documentation). VMware's 1500 for large UDP sends in
+  virtual machines is named as a reason to keep a value. Needs a restart (AFD reads it at start).
+
+Not built: the boot-setting part of the review (`useplatformtick` / `useplatformclock` /
+`disabledynamictick` reads and resets need bcdedit as administrator). The `useplatformtick` finding
+is written and tested but stays dormant until boot options are read through the admin helper (0.9).
+
+Status of the 0.8.4 checks (2026-12-17):
+
+6. **Processor scheduling correction** in Sandbox (**passed** in Windows Sandbox, 2026-12-17), elevated: set 0x18, apply (value 2, finding gone),
+   revert (0x18 back); set 0x26 and check it isn't offered.
+7. **Datagram correction** in Sandbox (**passed** in Windows Sandbox, 2026-12-17), elevated: set 64000, apply (1024), revert (64000 back); with
+   the value absent, check it isn't offered.
+8. **Memory Integrity state**: (**partly checked**: read unelevated on Windows 11 25H2 with it on; Windows 10 and the off state not yet checked) check Win32_DeviceGuard reads unelevated on Windows 10 22H2 and 11 25H2,
+   on a PC with Memory Integrity on and one with it off.
+9. **Modern Standby gate**: (**partly checked**: unchanged on a desktop; not yet checked on a Modern Standby laptop) on a Modern Standby laptop, the power plan shows as not supported; on a
+   desktop (S3), unchanged.

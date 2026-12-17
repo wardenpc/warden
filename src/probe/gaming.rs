@@ -67,6 +67,9 @@ pub struct PsReadings {
     pub game_bar: Result<Option<String>, String>,
     pub defender: Result<DefenderPrefs, String>,
     pub mem_compression: Result<MemCompression, String>,
+    /// 0.8.4: Memory Integrity (HVCI) is running now, from Win32_DeviceGuard
+    /// `SecurityServicesRunning` (2 = HVCI). Readable without admin.
+    pub memory_integrity: Result<bool, String>,
 }
 
 /// The active power plan and its processor parking minimum (plugged in).
@@ -346,6 +349,10 @@ try {
   $o.mcErr = $_.Exception.Message
   $o.mcProc = [bool](Get-Process -Name 'Memory Compression' -ErrorAction SilentlyContinue)
 }
+try {
+  $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName 'Win32_DeviceGuard'
+  $o.hvci = [bool](@($dg.SecurityServicesRunning) -contains 2)
+} catch { $o.hvciErr = $_.Exception.Message }
 [pscustomobject]$o | ConvertTo-Json -Compress
 "#;
 
@@ -356,7 +363,8 @@ fn read_ps() -> PsReadings {
             vcache_service: Err(e.clone()),
             game_bar: Err(e.clone()),
             defender: Err(e.clone()),
-            mem_compression: Err(e),
+            mem_compression: Err(e.clone()),
+            memory_integrity: Err(e),
         },
     }
 }
@@ -371,7 +379,8 @@ pub fn parse_ps(out: &str) -> PsReadings {
                 vcache_service: Err(e.clone()),
                 game_bar: Err(e.clone()),
                 defender: Err(e.clone()),
-                mem_compression: Err(e),
+                mem_compression: Err(e.clone()),
+                memory_integrity: Err(e),
             };
         }
     };
@@ -405,7 +414,11 @@ pub fn parse_ps(out: &str) -> PsReadings {
         (None, Some(p)) => Ok(MemCompression::ProcessPresent(p)),
         (None, None) => Err(err("mcErr", "The memory compression state")),
     };
-    PsReadings { vcache_service, game_bar, defender, mem_compression }
+    let memory_integrity = match b("hvci") {
+        Some(on) => Ok(on),
+        None => Err(err("hvciErr", "The Memory Integrity state")),
+    };
+    PsReadings { vcache_service, game_bar, defender, mem_compression, memory_integrity }
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +505,13 @@ pub fn all_failed(why: &str) -> GamingReadings {
         plan: Err(e()),
         power_mode: Err(e()),
         indexer_backoff_policy: Err(e()),
-        ps: PsReadings { vcache_service: Err(e()), game_bar: Err(e()), defender: Err(e()), mem_compression: Err(e()) },
+        ps: PsReadings {
+            vcache_service: Err(e()),
+            game_bar: Err(e()),
+            defender: Err(e()),
+            mem_compression: Err(e()),
+            memory_integrity: Err(e()),
+        },
         shader_caches: Err(e()),
     }
 }
@@ -504,8 +523,9 @@ mod tests {
     #[test]
     fn parses_a_full_answer() {
         let r = parse_ps(
-            r#"{"svc":"Running","gamebar":"7.326.11042.0","amMode":"Normal","avOn":true,"idleOnly":true,"cpuLoad":50,"mcErr":"Access is denied.","mcProc":true}"#,
+            r#"{"svc":"Running","gamebar":"7.326.11042.0","amMode":"Normal","avOn":true,"idleOnly":true,"cpuLoad":50,"mcErr":"Access is denied.","mcProc":true,"hvci":true}"#,
         );
+        assert_eq!(r.memory_integrity, Ok(true));
         assert_eq!(r.vcache_service, Ok(ServiceState::Running));
         assert_eq!(r.game_bar, Ok(Some("7.326.11042.0".into())));
         let d = r.defender.unwrap();
@@ -523,6 +543,10 @@ mod tests {
         let r = parse_ps(r#"{"svc":"Stopped","svcErr":"x"}"#);
         assert_eq!(r.vcache_service, Ok(ServiceState::NotRunning("Stopped".into())));
         assert!(r.game_bar.is_err() && r.defender.is_err() && r.mem_compression.is_err());
+        assert_eq!(r.memory_integrity, Err("The Memory Integrity state wasn't reported".into()));
+        let r = parse_ps(r#"{"hvciErr":"Invalid namespace"}"#);
+        assert_eq!(r.memory_integrity, Err("Invalid namespace".into()));
+        assert_eq!(parse_ps(r#"{"hvci":false}"#).memory_integrity, Ok(false));
         let r = parse_ps("not json");
         assert!(r.vcache_service.is_err() && r.game_bar.is_err());
     }

@@ -127,6 +127,14 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
         Status::Unsupported if t.id == crate::corrections::WIFI_POWER => {
             return rec(RecStatus::Unsupported, vec!["No Wi-Fi adapter with a network address was found.".into()]);
         }
+        Status::Unsupported if t.id == "power_plan" => {
+            return rec(
+                RecStatus::Unsupported,
+                vec!["This PC uses Modern Standby, where Windows only allows Balanced and power plans based on it, \
+                      so a high-performance plan can't take effect."
+                    .into()],
+            );
+        }
         Status::Unsupported if t.id == crate::corrections::TCP_DEFAULTS => {
             return rec(
                 RecStatus::Unsupported,
@@ -323,7 +331,7 @@ mod tests {
                 driver_date: None,
             }],
             windows_build: Some(build),
-            power: PowerFacts { battery_present: Some(battery), on_ac: Some(!battery) },
+            power: PowerFacts { battery_present: Some(battery), on_ac: Some(!battery), battery_saver: Some(false) },
             ..Default::default()
         }
     }

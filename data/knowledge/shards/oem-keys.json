@@ -1,26 +1,73 @@
 {
-  "_about": "How to enter the firmware settings on PC makers' prebuilts and laptops. Their menus differ by model, so there are no menu paths for them. Each entry says how sure it is: these were seen only in search summaries of the makers' support pages (the pages refused automated reading on 2026-12-14), so they are marked unverified and shown that way. Defaults keys were not verified and are left out. Research: docs/research/0.8-bios-intel.md, section D.",
+  "_about": "How to enter the firmware settings on PC makers' prebuilts and laptops. Their menus differ by model, so there are no menu paths for them. Each entry says how sure it is: \"documentation\" means the maker's page was opened and read (Dell, HP and Lenovo on 2026-12-15); \"unverified\" means it was seen only in search summaries of the maker's page, or the page refused automated reading, and it is shown that way. Defaults keys were not verified and are left out. Research: docs/research/0.8-bios-intel.md section D, research_notes/Older hardware coverage/browser_manuals_and_oem_keys.md and gap_closures_intel_pl_nvidia_acer.md, research_notes/Compounding hardware and network pass/laptops_prebuilts_handhelds.md section 5.",
   "oem_keys": [
     {
       "maker": "Dell",
       "match_makers": ["dell", "alienware"],
-      "enter": "Tap F2 at the Dell logo (Fn+F2 on some laptops), or F12 for the one-time boot menu, then BIOS Setup.",
-      "verified": "unverified",
-      "urls": ["https://www.dell.com/support/kbdoc/en-us/000126121"]
+      "enter": "Tap F2 about once a second as soon as the Dell logo appears (Fn+F2 if F2 changes the brightness on a laptop), or F12 for the one-time boot menu, then BIOS Setup. Alienware uses the same keys. Tablets without a keyboard: hold Volume Up, press and release Power, and keep holding until the boot menu appears.",
+      "verified": "documentation",
+      "urls": ["https://www.dell.com/support/kbdoc/en-us/000126121/access-uefi-bios-system-setup-from-windows-on-your-dell-system"]
     },
     {
       "maker": "HP",
       "match_makers": ["hp", "hewlett-packard"],
-      "enter": "Press Esc repeatedly right after switching on for the Startup Menu, then F10 for BIOS Setup. Some older models open it with F10 directly.",
-      "verified": "unverified",
-      "urls": ["https://www.support.hp.com/us-en/document/ish_3900499-3190557-16"]
+      "enter": "Switch off, then switch on and press Esc repeatedly until the Startup Menu opens. Press F10 there for BIOS Setup, or F9 for the boot device options. Some models open BIOS Setup with F10 directly at the HP or Compaq logo.",
+      "verified": "documentation",
+      "urls": [
+        "https://support.hp.com/us-en/document/ish_3900499-3190557-16",
+        "https://support.hp.com/us-en/document/ish_3912651-2318005-16",
+        "https://support.hp.com/us-en/document/ish_6930187-6931079-16"
+      ]
     },
     {
       "maker": "Lenovo",
       "match_makers": ["lenovo"],
-      "enter": "ThinkPad, ThinkCentre and ThinkStation: tap F1 at the logo (on some models Enter first, then F1). IdeaPad and other consumer models: F2 or Fn+F2 right after switching on, or the Novo button, then BIOS Setup.",
+      "enter": "ThinkPad and ThinkStation: tap F1 at the logo (some models need Enter first, then F1 at the Startup Interrupt Menu). Desktops and All-in-Ones, including ideacentre and ThinkCentre: press F1 right after switching on. IdeaPad: F2 or Fn+F2 right after switching on, or the Novo button with the PC off, then BIOS Setup. F12 or Fn+F12 at the logo opens the boot menu; some models need it turned on in the BIOS first.",
+      "verified": "documentation",
+      "urls": [
+        "https://support.lenovo.com/us/en/solutions/ht500222",
+        "https://support.lenovo.com/us/en/solutions/ht500217",
+        "https://support.lenovo.com/us/en/solutions/ht500216",
+        "https://support.lenovo.com/us/en/solutions/ht104668"
+      ]
+    },
+    {
+      "maker": "Acer",
+      "match_makers": ["acer"],
+      "enter": "Press F2 while the Acer or Predator logo is shown (some Acer desktops use Delete instead). The F12 boot menu works only after F12 Boot Menu is turned on in BIOS Setup > Main and saved with F10.",
       "verified": "unverified",
-      "urls": ["https://support.lenovo.com/solutions/ht500222", "https://support.lenovo.com/solutions/ht500216"]
+      "urls": [
+        "https://community.acer.com/en/kb/articles/86-how-to-enter-the-bios-setup",
+        "https://community.acer.com/en/en/kb/articles/563-why-cant-i-get-the-f12-boot-menu-to-work-on-my-notebook-or-netbook"
+      ]
+    },
+    {
+      "maker": "Samsung",
+      "match_makers": ["samsung"],
+      "enter": "Press F2 repeatedly right after switching on, before the Samsung logo appears. If the password or Windows screen appears, restart and try again.",
+      "verified": "unverified",
+      "urls": [
+        "https://www.samsung.com/za/support/mobile-devices/how-to-enter-the-bios-settings",
+        "https://www.samsung.com/hk/support/computing/how-to-enter-into-the-bios-setup-program-for-laptop/"
+      ]
+    },
+    {
+      "maker": "Razer",
+      "match_makers": ["razer"],
+      "enter": "Razer's support page gives two ways: a BIOS key at start-up, or Windows Settings > Recovery > Advanced startup > Restart now. F12 opens the boot menu to start from a USB drive. Razer Tomahawk desktops: tap F2 once the Razer logo appears.",
+      "verified": "unverified",
+      "urls": [
+        "https://mysupport.razer.com/app/answers/detail/a_id/1541/",
+        "https://mysupport.razer.com/app/answers/detail/a_id/3221",
+        "https://mysupport.razer.com/app/answers/detail/a_id/3961"
+      ]
+    },
+    {
+      "maker": "XMG",
+      "match_makers": ["xmg", "schenker"],
+      "enter": "Press F2 at start-up for BIOS Setup.",
+      "verified": "unverified",
+      "urls": ["https://help.xmg.gg/hc/en-gb/articles/17847170016157"]
     }
   ]
 }

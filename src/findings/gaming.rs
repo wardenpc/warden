@@ -48,6 +48,8 @@ pub(crate) fn evaluate(g: &GamingReadings, facts: &HwFacts) -> Vec<Finding> {
     out.extend(background_recording(&g.historical_capture));
     let on_battery = facts.power.on_ac == Some(false);
     out.extend(power_mode(&g.power_mode, &g.plan, facts.windows_build, on_battery));
+    out.extend(battery_saver(&facts.power));
+    out.extend(memory_integrity(&g.ps.memory_integrity));
     if let Some(cpu) = &facts.cpu {
         out.extend(arrow_lake(cpu, facts.windows_build));
     }
@@ -389,6 +391,53 @@ fn power_mode(
         );
         f.tradeoffs = Some("More power use and heat when the PC is busy.".into());
     }
+    Some(f)
+}
+
+/// 0.8.4: whether Memory Integrity (HVCI) is running. Information only:
+/// it's a security protection, and Warden never offers to turn it off.
+fn memory_integrity(r: &Result<bool, String>) -> Option<Finding> {
+    // Not readable (older Windows, no Device Guard class): nothing to say.
+    let running = *r.as_ref().ok()?;
+    let mut f = base("memory_integrity", Area::Processor, "Memory Integrity", Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, "Reported by Windows (Device Guard status)."));
+    f.found = if running {
+        "Memory Integrity (core isolation) is running.".into()
+    } else {
+        "Memory Integrity (core isolation) isn't running.".into()
+    };
+    f.why = "Memory Integrity uses virtualization to stop malicious or vulnerable drivers from changing Windows' \
+             core. It costs some performance: one controlled test (ComputerBase, 2024, Ryzen 7 9700X) measured \
+             about 4-5% lower average frame rates with it on, more in some processor-bound games and less when \
+             the graphics card is the limit. Microsoft began turning it on by default on eligible PCs from \
+             October 2026; PCs where it was already turned off are left alone. Warden doesn't change it: it's a \
+             security choice for you to make in Windows Security > Device security > Core isolation."
+        .into();
+    Some(f)
+}
+
+/// 0.8.4: battery saver (Windows 11: Energy saver) on. Reported as a state:
+/// the measured losses found are from old hardware, so no percentage.
+fn battery_saver(power: &crate::hw::PowerFacts) -> Option<Finding> {
+    if power.battery_saver != Some(true) {
+        return None;
+    }
+    let mut f = base("battery_saver", Area::Processor, "Battery saver is on", Severity::PotentialImprovement);
+    f.confidence = Some((Confidence::Confirmed, "Reported by Windows (system power status)."));
+    f.found = if power.on_ac == Some(true) {
+        "Battery saver (Energy saver in Windows 11) is on, even though the PC is plugged in.".into()
+    } else {
+        "Battery saver (Energy saver in Windows 11) is on.".into()
+    };
+    f.why = "Battery saver limits background activity and sets Windows' power mode to save power, which can hold \
+             the processor back in games. That's its purpose on battery, but it costs performance while you play."
+        .into();
+    f.todo = Some(
+        "Turn it off in Settings > System > Power & battery (or the quick settings panel) while gaming, ideally \
+         plugged in."
+            .into(),
+    );
+    f.tradeoffs = Some("Shorter battery life while it's off.".into());
     Some(f)
 }
 

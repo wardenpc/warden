@@ -74,6 +74,9 @@ pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
     if let Ok(p) = &h.platform.power {
         let dual_x3d = h.facts.cpu.as_ref().is_some_and(crate::hw::CpuFacts::dual_ccd_x3d);
         out.extend(cpu_power(p, laptop, dual_x3d));
+        if h.facts.gpus.iter().any(crate::hw::GpuFacts::is_intel_arc) {
+            aspm_on_arc(&mut out);
+        }
     }
     out.extend(memory(&h.inventory.memory_modules));
     out.extend(drive_health(h.inventory));
@@ -105,7 +108,10 @@ pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
         out.extend(super::events::evaluate(ev, &h.inventory.memory_modules, &h.platform.write_caches, gpu));
     }
     if let Ok(links) = &h.platform.pcie {
-        out.extend(pcie_links(links, laptop));
+        let vram = |name: &str| {
+            h.inventory.gpus.iter().find(|g| g.name.trim().eq_ignore_ascii_case(name.trim())).and_then(|g| g.vram_bytes)
+        };
+        out.extend(pcie_links_with(links, laptop, &vram));
     }
     out.extend(h.platform.monitors.iter().filter_map(monitor_caps));
     let gpus: Vec<String> = h.inventory.gpus.iter().map(|g| g.name.clone()).collect();
@@ -286,14 +292,34 @@ fn cpu_power(p: &power::CpuPower, laptop: bool, dual_x3d: bool) -> Vec<Finding> 
     if !laptop && p.aspm == Some(2) {
         let mut f = base("aspm", Area::Processor, "PCI Express power saving", Severity::Informational);
         f.found = "Link State Power Management is set to Maximum power savings in the active plan.".into();
-        f.why = "PCI Express devices (graphics card, NVMe drives) save power in low-power link states. On some \
-                 boards, waking from them adds latency. Evidence of an effect in games is mixed, so Warden only \
+        f.why = "PCI Express devices (graphics card, NVMe drives) save power in low-power link states. Waking a \
+                 link takes microseconds, and no controlled test has shown an effect on games, so Warden only \
                  reports it."
             .into();
         f.evidence = vec![format!("Setting value: {}", power::aspm_label(2))];
         out.push(f);
     }
     out
+}
+
+/// Intel's guidance for Arc graphics cards (support article 000092564): Native
+/// ASPM in the BIOS plus Link State Power Management at Maximum power savings
+/// is how the card reaches its low idle power. On a PC with an Arc card the
+/// `aspm` finding says so instead of presenting the setting as a question.
+const ARC_ASPM_LINK: &str = "https://www.intel.com/content/www/us/en/support/articles/000092564/graphics.html";
+
+fn aspm_on_arc(out: &mut [Finding]) {
+    for f in out.iter_mut().filter(|f| f.key == "hw:aspm") {
+        f.severity = Severity::Healthy;
+        f.found = "Link State Power Management is set to Maximum power savings, which Intel recommends for Arc \
+                   graphics cards."
+            .into();
+        f.why = "Intel's guidance for Arc cards: turn on Native ASPM in the BIOS and set Link State Power \
+                 Management to Maximum power savings, so the card can drop to its low idle power. No controlled \
+                 test has shown this setting affecting games. Keep it."
+            .into();
+        f.link = Some(ARC_ASPM_LINK);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -573,8 +599,9 @@ fn channels(mods: &[MemoryModule]) -> Option<Finding> {
     let evidence: Vec<String> = mods.iter().map(module_line).collect();
     let fix_text = "Install a second, identical module, or move the modules to the slots the motherboard manual \
                     names for two modules (usually A2 and B2). Turn the PC off and unplug it first.";
-    let why_single = "One memory channel halves the bandwidth the processor has. Games are sensitive to it: \
-                      average frame rates and especially 1% lows drop, often by 20% or more in CPU-heavy games.";
+    let why_single = "One memory channel halves the bandwidth the processor has. Games are sensitive to it, 1% \
+                      lows most: tests measured about 3-4% on a Ryzen 7 9800X3D, whose large cache hides much of \
+                      it, and dual channel raised 1% lows by up to 28% on a Core Ultra 9 285K.";
     if mods.len() == 1 {
         let mut f = base("mem_channels", Area::Memory, "Single-channel memory", Severity::NeedsAttention);
         f.confidence = Some((Confidence::Confirmed, FIRMWARE_REPORTED));
@@ -726,9 +753,22 @@ const LINK_CAUSES: &str = "Common causes: a slot wired for fewer lanes (many sec
                            shared with an M.2 slot or another card (the motherboard manual lists which), a riser \
                            cable, or a card that isn't fully seated. Warden can't tell which from Windows.";
 
-/// Width is judged only for slot links (directly under a root port) and only
-/// on desktops; speed never, because it drops at idle by design.
+/// Cards with this much video memory or less fall back on system memory over
+/// PCIe in more games, so they lose far more on a narrow link: an RTX 5060 Ti
+/// 8 GB lost about 14% on average when its link bandwidth was halved, while
+/// 12 GB and larger cards lose about 0-4% (ComputerBase via 3DNews; GN;
+/// TechPowerUp; adversarial review 2026-12-16). 8 GiB plus driver rounding.
+const LOW_VRAM_BYTES: u64 = 8 * 1024 * 1024 * 1024 + 512 * 1024 * 1024;
+
+#[cfg(test)]
 fn pcie_links(links: &[PcieLink], laptop: bool) -> Vec<Finding> {
+    pcie_links_with(links, laptop, &|_| None)
+}
+
+/// Width is judged only for slot links (directly under a root port) and only
+/// on desktops; speed never, because it drops at idle by design. `vram` gives
+/// a graphics card's video memory by device name, when known.
+fn pcie_links_with(links: &[PcieLink], laptop: bool, vram: &dyn Fn(&str) -> Option<u64>) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut full = Vec::new();
     for l in links {
@@ -748,8 +788,13 @@ fn pcie_links(links: &[PcieLink], laptop: bool) -> Vec<Finding> {
              by design."
                 .into(),
         ];
+        let low_vram = l.kind == LinkKind::Graphics && vram(&l.name).is_some_and(|v| v <= LOW_VRAM_BYTES);
+        // A native x8 card (RTX 4060, RX 7600, Arc B580) stuck at x1 or x2 is
+        // as limited as an x16 card at x4; Intel forum users report B580 cards
+        // linking at x1.
+        let starved = cur <= 2 || (cur <= 4 && (max >= 16 || low_vram));
         let f = match l.kind {
-            LinkKind::Graphics if cur <= 4 && max >= 16 => {
+            LinkKind::Graphics if starved => {
                 let mut f = base(
                     format!("pcie:{}", l.name),
                     Area::Gaming,
@@ -759,8 +804,9 @@ fn pcie_links(links: &[PcieLink], laptop: bool) -> Vec<Finding> {
                 f.confidence = Some((Confidence::Likely, "The lane count is read directly; the cause can't be."));
                 f.found = format!("{label} is connected with {cur} PCIe lanes; it supports {max}.");
                 f.why = format!(
-                    "With 4 lanes or fewer, transfers between the processor and the graphics card slow down, which \
-                     lowers frame rates and 1% lows in many games. {LINK_CAUSES}"
+                    "With so few lanes, transfers between the processor and the graphics card slow down, which \
+                     lowers frame rates and 1% lows in many games, most on cards with 8 GB of video memory or \
+                     less. {LINK_CAUSES}"
                 );
                 f.todo = Some(
                     "Check the motherboard manual for the main graphics slot (usually the top x16 slot, wired to \
@@ -771,13 +817,33 @@ fn pcie_links(links: &[PcieLink], laptop: bool) -> Vec<Finding> {
                 f.validation = Some(RECHECK_HW.into());
                 f
             }
+            LinkKind::Graphics if low_vram => {
+                let mut f = base(
+                    format!("pcie:{}", l.name),
+                    Area::Gaming,
+                    "Graphics card PCIe lanes",
+                    Severity::PotentialImprovement,
+                );
+                f.confidence = Some((Confidence::Likely, "The lane count is read directly; the cause can't be."));
+                f.found = format!(
+                    "{label} is connected with {cur} PCIe lanes; it supports {max}. It has 8 GB of video memory or \
+                     less."
+                );
+                f.why = format!(
+                    "Cards with 8 GB or less spill over into system memory in more games, so they lose much more on a \
+                     narrower link: tests measured double-digit drops on 8 GB cards when link bandwidth was halved, \
+                     against 0-4% for cards with 12 GB or more. {LINK_CAUSES}"
+                );
+                f.validation = Some(RECHECK_HW.into());
+                f
+            }
             LinkKind::Graphics => {
                 let mut f =
                     base(format!("pcie:{}", l.name), Area::Gaming, "Graphics card PCIe lanes", Severity::Informational);
                 f.found = format!("{label} is connected with {cur} PCIe lanes; it supports {max}.");
                 f.why = format!(
-                    "Half the lanes usually costs only a few percent in games, more on cards with little video \
-                     memory. Some platforms give the graphics slot 8 lanes by design. {LINK_CAUSES}"
+                    "Half the lanes usually costs about 0-4% in games on cards with 12 GB of video memory or more, \
+                     more on cards with less. Some platforms give the graphics slot 8 lanes by design. {LINK_CAUSES}"
                 );
                 f
             }
@@ -1546,6 +1612,33 @@ mod tests {
     }
 
     #[test]
+    fn aspm_maximum_is_healthy_with_an_arc_card() {
+        // Intel recommends Maximum power savings for Arc idle power (000092564).
+        let mut f = cpu_power(&power(100, 5, 1, 50, 2), false, false);
+        assert_eq!(find(&f, "aspm").severity, Severity::Informational);
+        assert!(!find(&f, "aspm").why.contains("adds latency"));
+        aspm_on_arc(&mut f);
+        let a = find(&f, "aspm");
+        assert_eq!(a.severity, Severity::Healthy);
+        assert!(a.found.contains("Intel recommends"), "{}", a.found);
+        assert_eq!(a.link, Some(ARC_ASPM_LINK));
+        let arc = |name: &str| crate::hw::GpuFacts {
+            vendor: crate::hw::gpu_vendor(name),
+            name: name.into(),
+            driver_raw: None,
+            driver_vendor_version: None,
+            driver_date: None,
+        };
+        assert!(arc("Intel(R) Arc(TM) B580 Graphics").is_intel_arc());
+        assert!(arc("Intel(R) Arc(TM) A770 Graphics").is_intel_arc());
+        assert!(!arc("Intel(R) UHD Graphics 770").is_intel_arc());
+        assert!(arc("Intel(R) Arc(TM) Pro B60 Graphics").is_intel_arc());
+        assert!(!arc("Intel(R) Arc(TM) Graphics").is_intel_arc(), "Core Ultra integrated graphics");
+        assert!(!arc("Intel(R) Arc(TM) 140V GPU (16GB)").is_intel_arc(), "Lunar Lake integrated graphics");
+        assert!(!arc("NVIDIA GeForce RTX 4070 Search Arch").is_intel_arc());
+    }
+
+    #[test]
     fn power_findings_offer_their_correction_only_where_it_applies() {
         use crate::corrections::{BOOST, EPP, MAX_STATE};
         let f = cpu_power(&power(99, 5, 0, 90, 0), false, false);
@@ -1857,6 +1950,38 @@ mod tests {
     }
 
     #[test]
+    fn pcie_width_severity_follows_video_memory() {
+        use Attach::*;
+        use LinkKind::*;
+        const GB: u64 = 1024 * 1024 * 1024;
+        let eight = |_: &str| Some(8 * GB);
+        let sixteen = |_: &str| Some(16 * GB);
+        // A native x8 card (B580, RTX 4060) stuck at x1: reported by Intel forum users.
+        let x1 = pcie_links(&[link(Graphics, RootPort, 1, 8)], false);
+        assert_eq!(find(&x1, "pcie:Dev").severity, Severity::NeedsAttention);
+        // x8 card at x4: serious with 8 GB, informational with 16 GB.
+        let x4_8 = pcie_links_with(&[link(Graphics, RootPort, 4, 8)], false, &eight);
+        assert_eq!(find(&x4_8, "pcie:Dev").severity, Severity::NeedsAttention);
+        let x4_16 = pcie_links_with(&[link(Graphics, RootPort, 4, 8)], false, &sixteen);
+        assert_eq!(find(&x4_16, "pcie:Dev").severity, Severity::Informational);
+        // x16 card at x8: a potential improvement with 8 GB, informational otherwise.
+        let x8_8 = pcie_links_with(&[link(Graphics, RootPort, 8, 16)], false, &eight);
+        assert_eq!(find(&x8_8, "pcie:Dev").severity, Severity::PotentialImprovement);
+        assert!(find(&x8_8, "pcie:Dev").found.contains("8 GB"));
+        let x8_16 = pcie_links_with(&[link(Graphics, RootPort, 8, 16)], false, &sixteen);
+        assert_eq!(find(&x8_16, "pcie:Dev").severity, Severity::Informational);
+        // Unknown memory keeps the old rule; NVMe is never judged by video memory.
+        assert_eq!(
+            find(&pcie_links(&[link(Graphics, RootPort, 8, 16)], false), "pcie:Dev").severity,
+            Severity::Informational
+        );
+        let nv = pcie_links_with(&[link(Nvme, RootPort, 2, 4)], false, &eight);
+        assert_eq!(find(&nv, "pcie:Dev").severity, Severity::Informational);
+        // Laptops are still not judged.
+        assert!(pcie_links_with(&[link(Graphics, RootPort, 1, 8)], true, &eight).is_empty());
+    }
+
+    #[test]
     fn topology_findings() {
         let t = parse(&fixtures::dual_ccd(96, 32)).unwrap();
         let f = topology(&t, Some(26100));
@@ -1927,8 +2052,10 @@ mod tests {
             gaming: None,
         };
         let inv = SystemInfo { disks: vec![disk("PNY CS2140 500GB SSD", "NVMe SSD", Some(0))], ..Default::default() };
-        let facts =
-            HwFacts { power: PowerFacts { battery_present: Some(false), on_ac: Some(true) }, ..Default::default() };
+        let facts = HwFacts {
+            power: PowerFacts { battery_present: Some(false), on_ac: Some(true), battery_saver: None },
+            ..Default::default()
+        };
         let f = evaluate(&Hardware { platform: &platform, inventory: &inv, facts: &facts });
         assert!(f.iter().all(|f| !f.severity.needs_action()), "{f:#?}");
         assert!(f
@@ -1952,6 +2079,7 @@ mod tests {
             priority_separation: e(),
             system_responsiveness: e(),
             global_timer_resolution: e(),
+            fast_send_datagram: e(),
             disabled_services: e(),
             restore_events: e(),
             restore_points: e(),

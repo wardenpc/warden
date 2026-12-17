@@ -41,7 +41,35 @@ impl CpuFacts {
     /// extra cache, and AMD's driver steers games to it using Windows' core
     /// parking under the Balanced plan.
     pub fn dual_ccd_x3d(&self) -> bool {
-        self.vendor == CpuVendor::Amd && self.x3d && self.ccds == Some(2)
+        self.vendor == CpuVendor::Amd && self.x3d && self.ccds == Some(2) && !self.x3d_on_both_ccds()
+    }
+
+    /// "X3D2" parts (Ryzen 9 9950X3D2, 2026) have 3D V-Cache on both CCDs, so
+    /// there is no cache CCD for games to be steered to. TechPowerUp measured
+    /// gaming "nearly identical" without Game Bar; Game Bar still parks the
+    /// second CCD, which saves power.
+    pub fn x3d_on_both_ccds(&self) -> bool {
+        self.vendor == CpuVendor::Amd && model_tokens(&self.model).any(|w| w.to_ascii_uppercase().ends_with("X3D2"))
+    }
+}
+
+/// The words of a processor name ("AMD", "Ryzen", "9950X3D2", ...).
+fn model_tokens(model: &str) -> impl Iterator<Item = &str> {
+    model.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty())
+}
+
+impl CpuFacts {
+    /// Short description of the cache layout for summaries, if it matters.
+    pub fn vcache_label(&self) -> Option<&'static str> {
+        if self.x3d_on_both_ccds() {
+            Some("3D V-Cache on both CCDs")
+        } else if self.dual_ccd_x3d() {
+            Some("3D V-Cache on one of two CCDs")
+        } else if self.x3d {
+            Some("3D V-Cache")
+        } else {
+            None
+        }
     }
 }
 
@@ -66,6 +94,22 @@ pub struct GpuFacts {
     /// be derived from the Windows version.
     pub driver_vendor_version: Option<String>,
     pub driver_date: Option<String>,
+}
+
+impl GpuFacts {
+    /// An Intel Arc graphics card: "Arc" followed by an Alchemist or Battlemage
+    /// card model ("Intel(R) Arc(TM) B580 Graphics", "Arc(TM) Pro B60"). Arc-branded
+    /// integrated graphics ("Intel(R) Arc(TM) Graphics", "Arc(TM) 140V GPU") are not cards.
+    pub fn is_intel_arc(&self) -> bool {
+        let card_model = |w: &str| {
+            let mut c = w.chars();
+            matches!(c.next(), Some('A' | 'a' | 'B' | 'b'))
+                && (3..=4).contains(&w.len())
+                && c.all(|d| d.is_ascii_digit())
+        };
+        let mut words = self.name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
+        self.vendor == GpuVendor::Intel && words.any(|w| w.eq_ignore_ascii_case("arc")) && words.any(card_model)
+    }
 }
 
 /// One advanced property of a network adapter driver (standardized `*Keyword`
@@ -125,6 +169,9 @@ pub struct PowerFacts {
     /// A system battery exists (laptop/handheld). None = Windows didn't say.
     pub battery_present: Option<bool>,
     pub on_ac: Option<bool>,
+    /// Battery saver (Windows 11: Energy saver) is on (`SystemStatusFlag`,
+    /// Windows 10 and later). None = Windows didn't say.
+    pub battery_saver: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -225,7 +272,12 @@ pub fn cpu_facts(model: &str, cores: Option<u32>, threads: Option<u32>) -> CpuFa
     } else {
         CpuVendor::Other
     };
-    let x3d = vendor == CpuVendor::Amd && m.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w.ends_with("X3D"));
+    // "9800X3D", and "9950X3D2" (V-Cache on both CCDs).
+    let x3d = vendor == CpuVendor::Amd
+        && model_tokens(m).any(|w| {
+            let w = w.to_ascii_uppercase();
+            w.ends_with("X3D") || w.ends_with("X3D2")
+        });
     let ccds = if vendor == CpuVendor::Amd { amd_ccds(&lower, cores) } else { None };
     let hybrid = match (vendor, cores, threads) {
         (CpuVendor::Intel, Some(c), Some(t)) if c > 0 => Some(t < 2 * c && t > c),
@@ -445,17 +497,23 @@ fn read_power() -> PowerFacts {
     if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
         return PowerFacts::default();
     }
-    power_from(s.ACLineStatus, s.BatteryFlag)
+    power_from(s.ACLineStatus, s.BatteryFlag, s.SystemStatusFlag)
 }
 
-/// Pure: ACLineStatus 0/1/255, BatteryFlag 128 = no system battery, 255 = unknown.
-fn power_from(ac_line: u8, battery_flag: u8) -> PowerFacts {
+/// Pure: ACLineStatus 0/1/255, BatteryFlag 128 = no system battery, 255 =
+/// unknown, SystemStatusFlag 0 = battery saver off, 1 = on.
+fn power_from(ac_line: u8, battery_flag: u8, status_flag: u8) -> PowerFacts {
     PowerFacts {
         battery_present: match battery_flag {
             255 => None,
             f => Some(f & 128 == 0),
         },
         on_ac: match ac_line {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        },
+        battery_saver: match status_flag {
             0 => Some(false),
             1 => Some(true),
             _ => None,
@@ -485,6 +543,28 @@ mod tests {
         }
         let c = cpu_facts("AMD Ryzen 9 7950X 16-Core Processor", Some(16), Some(32));
         assert!(!c.x3d && c.ccds == Some(2) && !c.dual_ccd_x3d());
+        assert_eq!(c.vcache_label(), None);
+    }
+
+    #[test]
+    fn x3d2_has_vcache_on_both_ccds() {
+        // Ryzen 9 9950X3D2 (2026): 96 MB L3 on each CCD, nothing to steer games to.
+        // The name string is assumed from AMD's pattern: unverified until a beta
+        // tester's ProcessorNameString arrives.
+        let c = cpu_facts("AMD Ryzen 9 9950X3D2 16-Core Processor", Some(16), Some(32));
+        assert!(c.x3d, "recognised as X3D");
+        assert!(c.x3d_on_both_ccds());
+        assert_eq!(c.ccds, Some(2));
+        assert!(!c.dual_ccd_x3d(), "no V-Cache steering warnings");
+        assert_eq!(c.vcache_label(), Some("3D V-Cache on both CCDs"));
+        // Ryzen 7 9850X3D (2026): single CCD, like the 9800X3D.
+        let c = cpu_facts("AMD Ryzen 7 9850X3D 8-Core Processor", Some(8), Some(16));
+        assert!(c.x3d && c.ccds == Some(1) && !c.dual_ccd_x3d() && !c.x3d_on_both_ccds());
+        assert_eq!(c.vcache_label(), Some("3D V-Cache"));
+        assert_eq!(
+            cpu_facts("AMD Ryzen 9 9950X3D 16-Core Processor", Some(16), Some(32)).vcache_label(),
+            Some("3D V-Cache on one of two CCDs")
+        );
     }
 
     #[test]
@@ -540,9 +620,15 @@ mod tests {
 
     #[test]
     fn power_flags() {
-        assert_eq!(power_from(1, 128), PowerFacts { battery_present: Some(false), on_ac: Some(true) });
-        assert_eq!(power_from(0, 1), PowerFacts { battery_present: Some(true), on_ac: Some(false) });
-        assert_eq!(power_from(255, 255), PowerFacts { battery_present: None, on_ac: None });
+        assert_eq!(
+            power_from(1, 128, 0),
+            PowerFacts { battery_present: Some(false), on_ac: Some(true), battery_saver: Some(false) }
+        );
+        assert_eq!(
+            power_from(0, 1, 1),
+            PowerFacts { battery_present: Some(true), on_ac: Some(false), battery_saver: Some(true) }
+        );
+        assert_eq!(power_from(255, 255, 7), PowerFacts { battery_present: None, on_ac: None, battery_saver: None });
     }
 
     #[test]

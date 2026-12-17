@@ -338,10 +338,58 @@ fn priority_separation(r: &crate::probe::winhealth::RegDword) -> Option<Finding>
     f.why = "This value controls how Windows shares processor time between programs. Optimiser tools often change \
              it; there's no measured evidence that a non-default value helps games, and results differ by PC."
         .into();
-    f.todo = Some(format!(
-        "{REPORT_ONLY} Windows' own setting is in System > About > Advanced system settings > Performance Settings \
-         > Advanced (\"Programs\" restores the default behaviour)."
-    ));
+    if slices.0 {
+        // 0.8.4: long slices are the server setting; Warden can put back
+        // Windows' default (Revert restores this value).
+        f.evidence.push(
+            "One test (Fortnite, Core i5-10400F, Windows 10, 5 runs per value, published by a seller of tuning \
+             services) measured long time slices about 3% slower than short ones; no value beat Windows' default."
+                .into(),
+        );
+        f.todo = Some(
+            "Warden can put back Windows' default (2). Keep it if you chose \"Background services\" on purpose. \
+             Windows' own setting is in System > About > Advanced system settings > Performance Settings > \
+             Advanced (\"Programs\")."
+                .into(),
+        );
+        f.fix = Some(Fix::Tweak(crate::corrections::PRIORITY_DEFAULT));
+    } else {
+        f.todo = Some(format!(
+            "{REPORT_ONLY} Windows' own setting is in System > About > Advanced system settings > Performance \
+             Settings > Advanced (\"Programs\" restores the default behaviour)."
+        ));
+    }
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// AFD FastSendDatagramThreshold (0.8.4)
+// ---------------------------------------------------------------------------
+
+fn fast_send_datagram(r: &crate::probe::winhealth::RegDword) -> Option<Finding> {
+    // Not set (Windows' default) or unreadable: nothing to say. The key is
+    // readable without admin, so a failure is rare and not worth a row.
+    let v = (*r.as_ref().ok()?)?;
+    if v == 1024 {
+        return None;
+    }
+    let mut f = base("fast_send_datagram", "Datagram send threshold changed", Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = format!("FastSendDatagramThreshold is {v}. Windows' default is 1024 (the value not set).");
+    f.evidence =
+        vec!["Microsoft: the default \"was found by testing to be the best overall value\" and changing it \"is not \
+         generally recommended\"."
+            .into()];
+    f.why = "Optimizer tools set this (often to 64000) for \"hit registration\". Game packets are usually well \
+             under 1024 bytes, so they already take Windows' fast path, and no measurement shows a higher value \
+             helping games."
+        .into();
+    f.todo = Some(
+        "Warden can put back Windows' default (needs a restart). Keep it if you set it for a virtual machine \
+         (VMware advises 1500 for large UDP transfers)."
+            .into(),
+    );
+    f.fix = Some(Fix::Tweak(crate::corrections::DATAGRAM_DEFAULT));
     Some(f)
 }
 
@@ -428,20 +476,34 @@ fn global_timer_resolution(r: &crate::probe::winhealth::RegDword) -> Option<Find
     Some(f)
 }
 
-fn boot_options(r: &Result<BootOptions, String>) -> Option<Finding> {
+fn boot_options(r: &Result<BootOptions, String>) -> Vec<Finding> {
     // Without admin the boot options aren't read; that's expected and not reported.
-    let b = r.as_ref().ok()?;
-    if b.use_platform_clock != Some(true) {
-        return None;
+    let Ok(b) = r.as_ref() else { return Vec::new() };
+    let mut out = Vec::new();
+    if b.use_platform_clock == Some(true) {
+        let mut f = base("platform_clock", "Platform clock forced", Severity::NeedsAttention);
+        f.confidence = Some((Confidence::Confirmed, "Read from the boot configuration."));
+        f.found = "The boot option useplatformclock is on, forcing Windows to use the platform timer (HPET).".into();
+        f.why = "Forcing the platform timer makes reading the time much slower (Microsoft: about 0.8-1.0 \
+                 microseconds per read against about 30 nanoseconds for the processor's own timer), which is \
+                 measured to lower frame rates. Microsoft documents it for debugging only; Windows' default is to \
+                 leave it off."
+            .into();
+        f.todo = Some(REPORT_ONLY.into());
+        out.push(f);
     }
-    let mut f = base("platform_clock", "Platform clock forced", Severity::NeedsAttention);
-    f.confidence = Some((Confidence::Confirmed, "Read from the boot configuration."));
-    f.found = "The boot option useplatformclock is on, forcing Windows to use the platform timer (HPET).".into();
-    f.why = "Forcing the platform timer makes reading the time much slower, which is measured to lower frame \
-             rates. Windows' default is to leave it off."
-        .into();
-    f.todo = Some(REPORT_ONLY.into());
-    Some(f)
+    if b.use_platform_tick == Some(true) {
+        let mut f = base("platform_tick", "Platform tick forced", Severity::PotentialImprovement);
+        f.confidence = Some((Confidence::Confirmed, "Read from the boot configuration."));
+        f.found = "The boot option useplatformtick is on, forcing Windows' clock tick onto the platform timer.".into();
+        f.why = "Microsoft documents useplatformtick for debugging only. No test has shown it helping games; one \
+                 controlled test measured about 5% lower frame rates with it on (one PC, repeated on two boots). \
+                 Windows' default is to leave it off."
+            .into();
+        f.todo = Some(REPORT_ONLY.into());
+        out.push(f);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -663,6 +725,7 @@ pub(crate) fn evaluate(h: &WinHealth) -> Vec<Finding> {
     out.extend(priority_separation(&h.priority_separation));
     out.extend(system_responsiveness(&h.system_responsiveness));
     out.extend(global_timer_resolution(&h.global_timer_resolution));
+    out.extend(fast_send_datagram(&h.fast_send_datagram));
     out.extend(disabled_services(&h.disabled_services));
     out.extend(system_files(&h.checks));
     out.extend(restore_points(h));
@@ -749,6 +812,7 @@ mod tests {
             priority_separation: Ok(Some(2)),
             system_responsiveness: Ok(Some(20)),
             global_timer_resolution: Ok(None),
+            fast_send_datagram: Ok(None),
             disabled_services: Ok(Vec::new()),
             restore_events: Ok(vec![rp_event(
                 RestoreEventKind::Created,
@@ -808,6 +872,7 @@ mod tests {
             priority_separation: Err(e.clone()),
             system_responsiveness: Err(e.clone()),
             global_timer_resolution: Err(e.clone()),
+            fast_send_datagram: Err(e.clone()),
             disabled_services: Err(e.clone()),
             restore_events: Err(e.clone()),
             restore_points: Err(e.clone()),
@@ -928,7 +993,8 @@ mod tests {
     #[test]
     fn non_default_optimizer_values_are_reported_only() {
         let mut h = healthy();
-        h.priority_separation = Ok(Some(0x18));
+        // Short, fixed slices: not the default, but not the server setting either.
+        h.priority_separation = Ok(Some(0x2A));
         h.system_responsiveness = Ok(Some(10));
         h.global_timer_resolution = Ok(Some(1));
         let out = problems(evaluate(&h));
@@ -938,13 +1004,42 @@ mod tests {
             assert!(f.fix.is_none());
             assert!(f.todo.as_deref().unwrap().contains("only reports"), "{}", f.key);
         }
-        let p = find(&out, "win:priority_separation").unwrap();
-        assert!(p.found.contains("24 (0x18)") && p.found.contains("long, fixed-length"), "{}", p.found);
-        assert!(p.evidence.iter().any(|e| e.contains("Background services")));
         let s = find(&out, "win:system_responsiveness").unwrap();
         assert!(s.found.contains("10%"), "{}", s.found);
         assert!(s.evidence.iter().any(|e| e.contains("older version of Warden")));
         assert!(find(&out, "win:timer_resolution").unwrap().found.contains("whole PC"));
+    }
+
+    /// 0.8.4: long time slices and a changed datagram threshold get Warden's
+    /// put-back-the-default correction (Revert restores the earlier value).
+    #[test]
+    fn server_slices_and_datagram_threshold_offer_the_default() {
+        let mut h = healthy();
+        h.priority_separation = Ok(Some(0x18));
+        let out = problems(evaluate(&h));
+        let p = find(&out, "win:priority_separation").unwrap();
+        assert_eq!(p.severity, Severity::Informational);
+        assert!(p.found.contains("24 (0x18)") && p.found.contains("long, fixed-length"), "{}", p.found);
+        assert!(p.evidence.iter().any(|e| e.contains("Background services")));
+        assert_eq!(p.fix, Some(Fix::Tweak(crate::corrections::PRIORITY_DEFAULT)));
+        assert_eq!(crate::corrections::finding_key(crate::corrections::PRIORITY_DEFAULT), Some("priority_separation"));
+        // Long, variable slices too (0x16).
+        h.priority_separation = Ok(Some(0x16));
+        assert!(find(&evaluate(&h), "win:priority_separation").unwrap().fix.is_some());
+
+        let mut h = healthy();
+        assert!(find(&evaluate(&h), "win:fast_send_datagram").is_none(), "not set");
+        h.fast_send_datagram = Ok(Some(1024));
+        assert!(find(&evaluate(&h), "win:fast_send_datagram").is_none(), "the default, written out");
+        h.fast_send_datagram = Err("denied".into());
+        assert!(find(&evaluate(&h), "win:fast_send_datagram").is_none(), "unreadable isn't reported");
+        h.fast_send_datagram = Ok(Some(64000));
+        let all = evaluate(&h);
+        let f = find(&all, "win:fast_send_datagram").unwrap();
+        assert_eq!(f.severity, Severity::Informational);
+        assert!(f.found.contains("64000"));
+        assert_eq!(f.fix, Some(Fix::Tweak(crate::corrections::DATAGRAM_DEFAULT)));
+        assert_eq!(crate::corrections::finding_key(crate::corrections::DATAGRAM_DEFAULT), Some("fast_send_datagram"));
     }
 
     #[test]
@@ -1004,8 +1099,13 @@ mod tests {
     #[test]
     fn platform_clock_when_readable() {
         let mut h = healthy();
-        h.boot_options = Ok(BootOptions { use_platform_clock: Some(true), disable_dynamic_tick: None });
+        h.boot_options = Ok(BootOptions { use_platform_clock: Some(true), ..Default::default() });
         assert_eq!(find(&evaluate(&h), "win:platform_clock").unwrap().severity, Severity::NeedsAttention);
+        assert!(find(&evaluate(&h), "win:platform_tick").is_none());
+        h.boot_options = Ok(BootOptions { use_platform_tick: Some(true), ..Default::default() });
+        assert_eq!(find(&evaluate(&h), "win:platform_tick").unwrap().severity, Severity::PotentialImprovement);
+        h.boot_options = Ok(BootOptions { use_platform_tick: Some(false), ..Default::default() });
+        assert!(find(&evaluate(&h), "win:platform_tick").is_none());
         h.boot_options = Ok(BootOptions::default());
         assert!(problems(evaluate(&h)).is_empty());
     }

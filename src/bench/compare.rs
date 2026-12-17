@@ -751,6 +751,25 @@ pub fn changes_between(items: &[HistoryItem], from: u64, to: u64) -> Vec<ChangeE
     out
 }
 
+/// Pure: did History record a change (applied, undone or noticed) after the
+/// run was captured and before its setup snapshot was taken? Then the
+/// snapshot may describe the new setup, not the run's (backlog B1). Without
+/// a capture time the snapshot is all Warden has, and is kept.
+fn changed_after_capture(
+    history: &[HistoryItem],
+    captured_at: Option<u64>,
+    ctx: &crate::bench::context::RunContext,
+) -> bool {
+    let Some(cap) = captured_at else { return false };
+    // A snapshot taken before the capture describes it already.
+    if ctx.recorded_at <= cap {
+        return false;
+    }
+    // Strictly after the capture started: a change at the same second is
+    // ambiguous and kept as before.
+    !changes_between(history, cap + 1, ctx.recorded_at).is_empty()
+}
+
 fn title_or_untitled(t: &str) -> String {
     if t.trim().is_empty() {
         "Untitled session".into()
@@ -1058,9 +1077,17 @@ pub fn compare(
             (b_lo.min(c_lo), b_hi.max(c_hi), false, true)
         };
         let uses_import_time = base.iter().chain(&spec.runs).any(|&i| runs[i].captured_at.is_none());
-        // Setup snapshots that describe their run (not stale).
+        // Setup snapshots that describe their run: not stale, and nothing in
+        // History changed between the capture and the import (backlog B1: a
+        // "before" run imported after Warden's changes showed the new plan).
         let usable = |idx: &[usize]| -> Vec<&crate::bench::context::RunContext> {
-            idx.iter().filter_map(|&i| runs[i].context.as_ref().filter(|c| !c.stale_for(runs[i].captured_at))).collect()
+            idx.iter()
+                .filter_map(|&i| {
+                    runs[i].context.as_ref().filter(|c| {
+                        !c.stale_for(runs[i].captured_at) && !changed_after_capture(history, runs[i].captured_at, c)
+                    })
+                })
+                .collect()
         };
         let (b_ctx, c_ctx) = (usable(base), usable(&spec.runs));
         let setup_partial = b_ctx.len() + c_ctx.len() < base.len() + spec.runs.len();
@@ -1543,9 +1570,35 @@ pub(crate) mod tests {
             assert_eq!(c.changes[0].setup[0].compared, "High performance");
             assert!(!c.changes[0].setup_partial);
             // Recorded long after capture: not used, and the pair is marked partial.
-            b.captured_at = Some(100_000 - crate::bench::context::STALE_AFTER_SECS - 10);
-            let c = compare(&[a.clone(), b], &singles(2), 0, &[]).unwrap();
+            let mut late = b.clone();
+            late.captured_at = Some(100_000 - crate::bench::context::STALE_AFTER_SECS - 10);
+            let c = compare(&[a.clone(), late], &singles(2), 0, &[]).unwrap();
             assert!(c.changes[0].setup.is_empty() && c.changes[0].setup_partial);
+
+            // Backlog B1: captured at T, a Warden change at T + 5 min, imported
+            // at T + 9 min. The snapshot shows the new setup, so it isn't used.
+            let t = 100_000 - 9 * 60;
+            let mut before = a.clone();
+            before.captured_at = Some(t);
+            before.context = Some(snap("Ultimate Performance", 100_000));
+            let mut after = b.clone();
+            after.captured_at = Some(100_000 - 60);
+            after.context = Some(snap("Ultimate Performance", 100_000));
+            let plan = HistoryItem {
+                timestamp: t + 5 * 60,
+                restored_at: None,
+                name: "High-performance power plan".into(),
+                original: "Balanced".into(),
+                new_value: "Ultimate Performance".into(),
+                since: None,
+                note: None,
+            };
+            let c = compare(&[before.clone(), after.clone()], &singles(2), 0, std::slice::from_ref(&plan)).unwrap();
+            assert!(c.changes[0].setup_partial, "the before run's snapshot isn't its own");
+            assert!(c.changes[0].setup.is_empty());
+            // No change in between: the snapshot is kept.
+            let c = compare(&[before, after], &singles(2), 0, &[]).unwrap();
+            assert!(!c.changes[0].setup_partial);
         }
 
         // Through compare(): baseline = latest Before run, compared = earliest After run.

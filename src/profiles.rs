@@ -110,6 +110,8 @@ pub fn builtins() -> Vec<Manifest> {
                 "fix_pagefile",
                 "fix_tcp_defaults",
                 "fix_wifi_power",
+                "fix_priority_separation",
+                "fix_fast_send_datagram",
             ],
         ),
         manifest(
@@ -127,6 +129,8 @@ pub fn builtins() -> Vec<Manifest> {
                 "fix_trim",
                 "fix_pagefile",
                 "fix_tcp_defaults",
+                "fix_priority_separation",
+                "fix_fast_send_datagram",
             ],
         ),
         manifest(

@@ -11,7 +11,7 @@ you reinstall those from the Microsoft Store. Warden is a single `.exe` written 
 background service. It needs 64-bit Windows 10 1607 or later and is tested on
 Windows 11.
 
-**Status: Beta, 0.8.3.** Builds are unsigned; see [Install](#install).
+**Status: Beta, 0.8.4.** Builds are unsigned; see [Install](#install).
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ![Warden's Overview page: tweaks applied, current DNS, live ping and the Competitive readiness checks](docs/screenshots/overview.png)
@@ -132,7 +132,7 @@ click them.
 2. Check the file against the SHA-256 listed on the release:
 
    ```powershell
-   Get-FileHash .\Warden-Setup-0.8.3.exe -Algorithm SHA256
+   Get-FileHash .\Warden-Setup-0.8.4.exe -Algorithm SHA256
    ```
 
 3. The builds aren't code-signed yet, so Windows SmartScreen warns about

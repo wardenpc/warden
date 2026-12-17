@@ -23,6 +23,7 @@ fn healthy() -> GamingReadings {
                 scan_avg_cpu_load: Some(50),
             }),
             mem_compression: Ok(MemCompression::Reported(true)),
+            memory_integrity: Ok(false),
         },
         shader_caches: Ok(vec![]),
     }
@@ -42,6 +43,7 @@ fn failed() -> GamingReadings {
             game_bar: e().map(|_| None),
             defender: e().map(|_| DefenderPrefs::default()),
             mem_compression: e().map(|_| MemCompression::Reported(true)),
+            memory_integrity: e().map(|_| false),
         },
         shader_caches: e().map(|_| vec![]),
     }
@@ -64,7 +66,7 @@ fn facts(model: &str, ccds: Option<u32>) -> HwFacts {
     HwFacts {
         cpu: Some(cpu(model, ccds)),
         windows_build: Some(26100),
-        power: PowerFacts { battery_present: Some(false), on_ac: Some(true) },
+        power: PowerFacts { battery_present: Some(false), on_ac: Some(true), battery_saver: Some(false) },
         ..Default::default()
     }
 }
@@ -217,6 +219,42 @@ fn power_mode_on_balanced_windows_11_only() {
     battery.power.on_ac = Some(false);
     assert!(find(&evaluate(&g, &battery), "power_mode").is_none());
     assert!(find(&evaluate(&failed(), &fs), "power_mode").is_none());
+}
+
+#[test]
+fn memory_integrity_is_information_only() {
+    let mut g = healthy();
+    let facts = x3d();
+    let all = evaluate(&g, &facts);
+    let off = find(&all, "memory_integrity").unwrap();
+    assert_eq!(off.severity, Severity::Informational);
+    assert!(off.found.contains("isn't running"));
+    g.ps.memory_integrity = Ok(true);
+    let all = evaluate(&g, &facts);
+    let on = find(&all, "memory_integrity").unwrap();
+    assert_eq!(on.severity, Severity::Informational);
+    assert!(on.found.contains("is running"));
+    assert!(on.fix.is_none() && on.todo.is_none(), "never offers to turn it off");
+    assert!(on.why.contains("ComputerBase") && on.why.contains("October 2026"));
+    g.ps.memory_integrity = Err("Invalid namespace".into());
+    assert!(find(&evaluate(&g, &facts), "memory_integrity").is_none(), "not readable: not reported");
+}
+
+#[test]
+fn battery_saver_is_reported_as_a_state() {
+    let g = healthy();
+    let mut facts = x3d();
+    assert!(find(&evaluate(&g, &facts), "battery_saver").is_none(), "off");
+    facts.power.battery_saver = None;
+    assert!(find(&evaluate(&g, &facts), "battery_saver").is_none(), "unknown isn't reported");
+    facts.power.battery_saver = Some(true);
+    let all = evaluate(&g, &facts);
+    let f = find(&all, "battery_saver").unwrap();
+    assert_eq!(f.severity, Severity::PotentialImprovement);
+    assert!(f.found.contains("plugged in"), "{}", f.found);
+    assert!(!f.why.contains('%'), "a state, not a percentage");
+    facts.power.on_ac = Some(false);
+    assert!(!find(&evaluate(&g, &facts), "battery_saver").unwrap().found.contains("plugged in"));
 }
 
 // --- C6 --------------------------------------------------------------------

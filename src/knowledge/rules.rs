@@ -80,11 +80,20 @@ pub fn arch_id(a: Arch) -> &'static str {
 }
 
 /// A board model as compared with the catalogue: case and repeated spaces
-/// ignored, and MSI's trailing "(MS-7D77)" project code dropped.
+/// ignored, and MSI's trailing "(MS-7D77)" project code dropped, with or
+/// without a space before it ("...DDR4(MS-7D91)" is reported too). Other
+/// brackets are part of the name: ASUS "(WI-FI)" tells WiFi and non-WiFi
+/// boards apart.
 pub fn normalize_model(model: &str) -> String {
     let mut m = model.trim();
-    if m.ends_with(')') {
-        if let Some(open) = m.rfind(" (") {
+    if let Some(open) = m.rfind('(') {
+        let code = &m[open..];
+        let is_msi_code = code.len() == 9
+            && code.is_ascii()
+            && code[1..4].eq_ignore_ascii_case("ms-")
+            && code[4..8].bytes().all(|b| b.is_ascii_alphanumeric())
+            && code.ends_with(')');
+        if is_msi_code {
             m = &m[..open];
         }
     }
@@ -227,6 +236,15 @@ mod tests {
     fn board_models_match_exactly_without_the_project_code() {
         assert_eq!(normalize_model("PRO B650M-A WIFI (MS-7D77)"), "pro b650m-a wifi");
         assert_eq!(normalize_model("  TUF GAMING   X870-PLUS WIFI "), "tuf gaming x870-plus wifi");
+        // Reported with no space before the code (linux-hardware DMI dumps).
+        assert_eq!(normalize_model("MAG Z790 TOMAHAWK WIFI DDR4(MS-7D91)"), "mag z790 tomahawk wifi ddr4");
+        assert_eq!(normalize_model("MAG B860 TOMAHAWK WIFI (ms-7e39)"), "mag b860 tomahawk wifi");
+        // Other brackets stay: ASUS WiFi and non-WiFi boards are different boards.
+        assert_eq!(normalize_model("ROG STRIX B550-F GAMING (WI-FI)"), "rog strix b550-f gaming (wi-fi)");
+        assert_ne!(normalize_model("ROG STRIX B550-F GAMING (WI-FI)"), normalize_model("ROG STRIX B550-F GAMING"));
+        assert_eq!(normalize_model("B760M DS3H (AX)"), "b760m ds3h (ax)");
+        // Non-ASCII near the end never splits a character.
+        assert_eq!(normalize_model("Board (Ü-1234)"), "board (Ü-1234)", "only ASCII letters are lowered");
         let r = rule(r#"{"board_model":["PRO B650M-A WIFI","PRO B650M-A"]}"#);
         assert!(r.matches(&reference()));
         let mut f = reference();

@@ -33,9 +33,16 @@ pub const PAGEFILE: &str = "fix_pagefile";
 pub const TCP_DEFAULTS: &str = "fix_tcp_defaults";
 /// 0.8: Wi-Fi power saving off while plugged in (a power plan value).
 pub const WIFI_POWER: &str = "fix_wifi_power";
+/// 0.8.4: Win32PrioritySeparation back to Windows' default (2) when another
+/// tool set long processor time slices (a registry value).
+pub const PRIORITY_DEFAULT: &str = "fix_priority_separation";
+/// 0.8.4: AFD FastSendDatagramThreshold back to Windows' default, 1024 (a
+/// registry value).
+pub const DATAGRAM_DEFAULT: &str = "fix_fast_send_datagram";
 
 /// Every correction id, in catalogue order.
-pub const ALL: [&str; 7] = [BOOST, MAX_STATE, EPP, TRIM, PAGEFILE, TCP_DEFAULTS, WIFI_POWER];
+pub const ALL: [&str; 9] =
+    [BOOST, MAX_STATE, EPP, TRIM, PAGEFILE, TCP_DEFAULTS, WIFI_POWER, PRIORITY_DEFAULT, DATAGRAM_DEFAULT];
 
 pub fn is_correction(id: &str) -> bool {
     ALL.contains(&id)
@@ -60,6 +67,8 @@ pub fn finding_key(id: &str) -> Option<&'static str> {
         EPP => Some("cpu_epp"),
         TRIM => Some("trim"),
         PAGEFILE => Some("pagefile"),
+        PRIORITY_DEFAULT => Some("priority_separation"),
+        DATAGRAM_DEFAULT => Some("fast_send_datagram"),
         _ => None,
     }
 }

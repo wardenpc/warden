@@ -153,6 +153,15 @@
       "manual_url": "https://download.asrock.com/Manual/Software/Intel%20B860/Software_BIOS%20Setup%20Guide_English.pdf",
       "page": "PDF 39, printed 35 (submenu from page order)",
       "verified": "documentation"
+    },
+    {
+      "setting": "intel_apo",
+      "vendor": "asrock",
+      "applies": { "platform": ["lga1851"] },
+      "path": "OC Tweaker > CPU Configuration > Intel Dynamic Tuning Technology = Enabled (APO also needs Intel's Dynamic Tuning Technology driver and the APO app)",
+      "manual_url": "https://download.asrock.com/Manual/Software/Intel%20B860/Software_BIOS%20Setup%20Guide_English.pdf",
+      "page": "PDF 39, printed 35 (submenu from page order)",
+      "verified": "documentation"
     }
   ]
 }

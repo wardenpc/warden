@@ -225,6 +225,15 @@
       "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf",
       "page": "40, 43 (preset: 14, 40)",
       "verified": "documentation"
+    },
+    {
+      "setting": "intel_apo",
+      "vendor": "msi",
+      "applies": { "platform": ["lga1851"] },
+      "path": "Overclocking > CPU Features > Intel Dynamic Tuning Technology = Enabled (APO also needs Intel's Dynamic Tuning Technology driver and the APO app)",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf",
+      "page": "75 (submenu from page order)",
+      "verified": "documentation"
     }
   ]
 }

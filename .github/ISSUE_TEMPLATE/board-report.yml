@@ -1,0 +1,85 @@
+name: Board report
+description: Tell us whether Warden's BIOS guide matches your motherboard's BIOS.
+title: "Board report: "
+labels: ["board report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping confirm Warden's hardware knowledge. Reading the BIOS menus is enough:
+        please **don't change BIOS settings just to test**. Nothing here is sent automatically, and you
+        choose what to write. Leave out serial numbers and anything else personal.
+
+        Where to find things:
+        - **Board model and BIOS version:** Warden's Hardware page, or Windows' System Information
+          (`msinfo32`): "BaseBoard Product" and "BIOS Version/Date".
+        - **What Warden says:** Warden's BIOS guide page.
+  - type: input
+    id: board
+    attributes:
+      label: Motherboard model
+      description: Exactly as Warden or System Information shows it.
+      placeholder: "MAG B650M-A WIFI (MS-7E26)"
+    validations:
+      required: true
+  - type: input
+    id: bios
+    attributes:
+      label: BIOS version
+      placeholder: "1.R0"
+    validations:
+      required: true
+  - type: input
+    id: warden
+    attributes:
+      label: Warden version
+      placeholder: "0.8.4"
+    validations:
+      required: true
+  - type: dropdown
+    id: listed
+    attributes:
+      label: Did Warden recognize your board?
+      options:
+        - "Yes, the BIOS guide names my board"
+        - "No, it shows general guidance only"
+        - "Not sure"
+    validations:
+      required: true
+  - type: dropdown
+    id: enter
+    attributes:
+      label: Entering the BIOS
+      description: Did the key Warden suggests (or Restart to BIOS) work?
+      options:
+        - "Worked as described"
+        - "Worked, but a different key or step was needed (details below)"
+        - "Didn't try"
+    validations:
+      required: true
+  - type: textarea
+    id: menus
+    attributes:
+      label: Menu paths
+      description: |
+        For each setting you checked, say whether Warden's menu path matched your BIOS. If it didn't,
+        write the path your BIOS actually uses (for example "OC > DRAM Setting > Memory Try It!").
+      placeholder: |
+        Memory profile (EXPO/XMP): matched
+        Resizable BAR: different, mine is Settings > Advanced > PCI Subsystem Settings > Re-Size BAR Support
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else
+      description: Wrong wording, a setting Warden is missing, recovery steps that worked (Clear CMOS, BIOS Flashback), or photos of the menus.
+    validations:
+      required: false
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you send
+      options:
+        - label: I didn't change BIOS settings just to test, and this report contains nothing personal.
+          required: true
