@@ -33,12 +33,18 @@ Every new tweak, correction or debloat item must:
 
 Don't promise FPS or ping gains in user-facing text.
 
-Before opening a pull request, run:
+To build Warden, set up the toolchain in the README's
+[Building from source](README.md#building-from-source). Before opening a pull
+request, run the same checks as CI:
 
 ```powershell
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
 cargo test
-cargo clippy
 ```
+
+If you changed the installer helper in `setup/`, also run `cargo test` in that
+folder.
 
 ## Licence
 

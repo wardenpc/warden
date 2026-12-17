@@ -1,14 +1,16 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/),
-certificate by [SignPath Foundation](https://signpath.org/).
+> **Status:** Warden's releases are not code-signed. No signing provider has
+> been chosen yet; options are still being evaluated. Until a release says it
+> is signed, treat it as unsigned and check its SHA-256 (see
+> [Install](README.md#install)).
 
-> **Status:** Warden is applying to SignPath Foundation. Until a release says
-> it is signed, releases are unsigned (see [Install](README.md#install)).
+This page sets out the rules any future signing will follow, so they are
+public before a certificate exists.
 
 ## What gets signed
 
-Only official Warden releases are signed:
+Only official Warden releases will be signed:
 
 - `warden.exe` and the installer `Warden-Setup-<version>.exe`, and nothing
   else.
@@ -22,7 +24,7 @@ Every release lists the SHA-256 of its installer, so you can check that the
 file you downloaded is the one that was published:
 
 ```powershell
-Get-FileHash .\Warden-Setup-<version>.exe
+Get-FileHash .\Warden-Setup-<version>.exe -Algorithm SHA256
 ```
 
 Third-party components inside the installer (Rust libraries and fonts, listed
@@ -39,7 +41,7 @@ Warden has one maintainer, who holds all three roles:
 | Approver | [m1splace](https://github.com/m1splace) | Approves each signing request |
 
 The maintainer's GitHub account uses two-factor authentication, and so will
-the SignPath account used to approve signing requests.
+any account used to approve signing requests.
 
 ## Privacy
 
@@ -59,11 +61,14 @@ The connections it does make, all listed in
 - **Links** to sources and documentation open in your browser only when you
   click them.
 
-Signed builds have no online catalogue address, so they never download
-hardware catalogue updates.
+Releases built by this repository's GitHub Actions workflow set no online
+catalogue address, so they don't download hardware catalogue updates. How
+those updates work, and how to switch them off, is in
+[Privacy and network](README.md#privacy-and-network).
 
 ## Reporting
 
-To report a signed file that you think breaks this policy, or a security
+To report a release file that you think breaks this policy, or a security
 problem, use [private vulnerability reporting](SECURITY.md) on GitHub. Reports
-are looked into, and SignPath Foundation is told about any confirmed misuse.
+are looked into, and once releases are signed, the signing provider will be
+told about any confirmed misuse.

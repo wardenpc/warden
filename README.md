@@ -14,6 +14,9 @@ Windows 11.
 **Status: Beta, 0.8.4.** Builds are unsigned; see [Install](#install).
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
+**Download:** [GitHub Releases](https://github.com/wardenpc/warden/releases)
+(check the SHA-256 first; see [Install](#install)).
+
 ![Warden's Overview page: tweaks applied, current DNS, live ping and the Competitive readiness checks](docs/screenshots/overview.png)
 
 Every setting says what it changes, the evidence for it, what it costs and
@@ -135,10 +138,10 @@ click them.
    Get-FileHash .\Warden-Setup-0.8.4.exe -Algorithm SHA256
    ```
 
-3. The builds aren't code-signed yet, so Windows SmartScreen warns about
-   them. Only if the hash matches, choose **More info > Run anyway**.
-   I've applied for free code signing (SignPath); see the
-   [Code signing policy](CODE_SIGNING_POLICY.md) for what will be signed and
+3. The builds aren't code-signed, so Windows SmartScreen warns about them.
+   Only if the hash matches, choose **More info > Run anyway**. No signing
+   provider has been chosen yet; the
+   [Code signing policy](CODE_SIGNING_POLICY.md) says what will be signed and
    how.
 4. Consider making a System Restore point first. Warden can create one before
    applying a profile.
