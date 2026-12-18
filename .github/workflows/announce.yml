@@ -1,0 +1,56 @@
+# Posts a published release to the Warden Discord (#announcements, #changelog, #download)
+# (draft releases are never announced: GitHub sends "published" only when the owner clicks Publish).
+# It can also re-announce an existing release by hand (Actions > Announce release > Run workflow).
+# Nothing here builds, signs or changes the release; it only reads it and posts messages.
+# Setup: docs/discord-announcements.md (one webhook secret per channel; a channel without one is skipped).
+name: Announce release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to announce again, for example v0.9.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: announce-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  announce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Release details (published)
+        if: github.event_name == 'release'
+        run: jq '.release' "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/release.json"
+
+      - name: Release details (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9A-Za-z.+-]+$ ]]; then echo "::error title=Tag::not a release tag"; exit 1; fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          if [ "$(jq -r '.draft' "$RUNNER_TEMP/release.json")" = "true" ]; then echo "::error title=Draft::drafts are never announced"; exit 1; fi
+
+      - name: Post to Discord
+        shell: pwsh
+        env:
+          DISCORD_WEBHOOK_ANNOUNCEMENTS: ${{ secrets.DISCORD_WEBHOOK_ANNOUNCEMENTS }}
+          DISCORD_WEBHOOK_CHANGELOG: ${{ secrets.DISCORD_WEBHOOK_CHANGELOG }}
+          DISCORD_WEBHOOK_DOWNLOAD: ${{ secrets.DISCORD_WEBHOOK_DOWNLOAD }}
+          DISCORD_DOWNLOAD_MESSAGE_ID: ${{ vars.DISCORD_DOWNLOAD_MESSAGE_ID }}
+          DISCORD_ROLE_ID: ${{ vars.DISCORD_ROLE_ID }}
+        run: ./.github/scripts/discord-announce.ps1 -ReleaseJson "$env:RUNNER_TEMP/release.json"
