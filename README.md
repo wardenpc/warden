@@ -7,9 +7,10 @@ evidence. It checks how your PC is set up, explains what it finds with
 sources, and offers only changes that have a documented reason behind them.
 Nothing is applied without your say, and every tweak and setting it changes
 is backed up and can be reverted. The exception is apps removed in Debloat:
-you reinstall those from the Microsoft Store. Warden is a single `.exe` written in Rust, with no
-background service. It needs 64-bit Windows 10 1607 or later and is tested on
-Windows 11.
+you reinstall those from the Microsoft Store. Warden is written in Rust and
+installs with a standard setup (no portable version yet). There is no background
+service or startup entry: once you quit Warden, nothing of it runs. It needs 64-bit
+Windows 10 1607 or later and is tested on Windows 11.
 
 **Status: Beta, 0.8.4.** Builds are unsigned; see [Install](#install).
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
