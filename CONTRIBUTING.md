@@ -46,6 +46,12 @@ cargo test
 If you changed the installer helper in `setup/`, also run `cargo test` in that
 folder.
 
+A plain `cargo test` is meant to be safe on your own PC: tests keep their data
+in temporary folders, and tests that change Windows settings or need real
+hardware are marked `#[ignore]` and are run by hand, the riskiest only in
+Windows Sandbox (see [docs/release-gate.md](docs/release-gate.md)).
+If a test you add has to touch the system, mark it `#[ignore]` with a reason.
+
 ## Licence
 
 By contributing, you agree that your contributions are licensed under

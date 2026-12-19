@@ -148,6 +148,18 @@ impl WardenApp {
                         row(ui, first, "Safe settings", &k.defaults);
                         row(ui, first, "Save a profile", &k.profile);
                     }
+                    None if guide.handheld.is_some() => {
+                        let maker = guide.handheld.map_or("the maker", |h| h.maker);
+                        row(
+                            ui,
+                            first,
+                            "At start-up",
+                            &format!(
+                                "Handhelds use a button combination instead of a key; {maker}'s support page or \
+                                 manual for this model shows it."
+                            ),
+                        );
+                    }
                     None => {
                         match guide.oem {
                             Some(o) if o.verified == OemVerified::Unverified => {
@@ -188,6 +200,9 @@ impl WardenApp {
                 }
                 let (cmos, manual) = match guide.board {
                     Some(b) => (b.clear_cmos.as_str(), Some(b.url.as_str())),
+                    None if guide.handheld.is_some() => {
+                        ("The maker's support page or manual for this model shows how to reset its BIOS.", None)
+                    }
                     None => (
                         "Your board's manual shows how: a jumper or button, or on some boards removing the battery, \
                      with the PC switched off and unplugged.",
@@ -220,6 +235,15 @@ impl WardenApp {
                 }
                 if let Some(url) = manual {
                     ui.hyperlink_to(RichText::new("Board manual").size(widgets::NOTE_SIZE), url).on_hover_text(url);
+                }
+                if let Some(h) = guide.handheld {
+                    if let Some(url) = h.support_url {
+                        ui.hyperlink_to(RichText::new(format!("{} support page", h.maker)).size(widgets::NOTE_SIZE), url)
+                            .on_hover_text(url);
+                    }
+                    let amd = crate::knowledge::handheld::AMD_HANDHELD_NOTE;
+                    ui.hyperlink_to(RichText::new("AMD: drivers for handhelds").size(widgets::NOTE_SIZE), amd)
+                        .on_hover_text(amd);
                 }
                 if let Some(o) = guide.oem {
                     for url in &o.urls {

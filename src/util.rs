@@ -228,6 +228,38 @@ thread_local! {
     static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Settings for property tests (proptest): a modest number of cases so the
+/// suite stays fast, and no regression files written into the source tree (a
+/// failing case is printed; keep it as a plain test).
+#[cfg(test)]
+pub fn proptest_config(cases: u32) -> proptest::test_runner::Config {
+    proptest::test_runner::Config { cases, failure_persistence: None, ..Default::default() }
+}
+
+/// A fresh empty folder under the system temp folder for one property-test
+/// case (never Warden's data folder), removed when the guard drops.
+#[cfg(test)]
+pub fn proptest_dir(tag: &str) -> ScratchFolder {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("warden-prop-{tag}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    ScratchFolder(dir)
+}
+
+/// See [`proptest_dir`].
+#[cfg(test)]
+pub struct ScratchFolder(pub PathBuf);
+
+#[cfg(test)]
+impl Drop for ScratchFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Use a throwaway data folder for the current test thread until the guard
 /// drops (the folder is deleted then).
 #[cfg(test)]
@@ -255,6 +287,30 @@ impl Drop for ScratchDir {
     }
 }
 
+/// Process-wide throwaway data folder for the headless UI tests
+/// (`ui/smoke.rs`): the app saves settings and reads its records on worker
+/// threads, which don't see the per-thread folder above.
+#[cfg(test)]
+static PROCESS_TEST_DATA_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Point every thread of the test process at `dir` until the guard drops.
+/// Callers serialise themselves (one UI test at a time).
+#[cfg(test)]
+pub fn process_scratch_data_dir(dir: PathBuf) -> ProcessScratchDir {
+    *PROCESS_TEST_DATA_DIR.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir);
+    ProcessScratchDir
+}
+
+#[cfg(test)]
+pub struct ProcessScratchDir;
+
+#[cfg(test)]
+impl Drop for ProcessScratchDir {
+    fn drop(&mut self) {
+        *PROCESS_TEST_DATA_DIR.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 /// %LOCALAPPDATA%\Warden (created if missing). Backups live here.
 pub fn data_dir() -> PathBuf {
     // Inside the administrator helper per-user files are never used (A2).
@@ -263,6 +319,21 @@ pub fn data_dir() -> PathBuf {
     }
     #[cfg(test)]
     if let Some(dir) = TEST_DATA_DIR.with(|d| d.borrow().clone()) {
+        let _ = std::fs::create_dir_all(&dir);
+        return dir;
+    }
+    #[cfg(test)]
+    if let Some(dir) = PROCESS_TEST_DATA_DIR.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        let _ = std::fs::create_dir_all(&dir);
+        return dir;
+    }
+    // Tests never use the account's real folder, even when a test sets no
+    // scratch folder of its own: before 0.9.0 one test rewrote the real
+    // priority-ledger.json on every `cargo test`. They get a throwaway folder
+    // per test process instead (regression test:
+    // `tests::tests_never_resolve_the_real_data_folder`).
+    if cfg!(test) {
+        let dir = std::env::temp_dir().join(format!("warden-test-data-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         return dir;
     }
@@ -413,10 +484,61 @@ pub fn desktop_user_sid() -> Option<String> {
 /// Audit C9: Warden runs as another account than the one signed in (a
 /// standard user chose "Run as administrator" and typed an administrator's
 /// credentials). Per-user settings would then change that administrator's
-/// settings, not the user's. False when either side can't be read.
+/// settings, not the user's. When either side can't be read, an elevated
+/// process answers true (fail closed, see [`other_account`]); an unelevated one false.
 pub fn runs_as_other_account() -> bool {
     static R: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *R.get_or_init(|| matches!((current_user_sid(), desktop_user_sid()), (Some(a), Some(b)) if a != b))
+    *R.get_or_init(|| other_account(current_user_sid(), desktop_user_sid(), is_admin()))
+}
+
+/// Pure rule for [`runs_as_other_account`]. When either side can't be read,
+/// an elevated process assumes it is another account (fail closed: per-user
+/// writes are refused and the uninstaller keeps the user's folder). Under
+/// Windows' Administrator Protection the elevated account may be unable to
+/// read the shell's owner at all. An unelevated process can't be another
+/// account in that sense, so it stays false.
+fn other_account(current: Option<String>, desktop: Option<String>, elevated: bool) -> bool {
+    match (current, desktop) {
+        (Some(a), Some(b)) => a != b,
+        _ => elevated,
+    }
+}
+
+/// The signed-in desktop user's Warden folder, for the uninstaller when it
+/// runs as another account (threat model B2: a standard user typed an
+/// administrator's password). The profile folder comes from Windows' profile
+/// list in HKLM, which only administrators can change; the user's own Known
+/// Folder settings and %LOCALAPPDATA% are not used, since they could point an
+/// elevated program anywhere. The folder must be a real folder inside that
+/// profile (or missing). None when any of this can't be read.
+pub fn desktop_user_data_dir() -> Option<PathBuf> {
+    let sid = desktop_user_sid()?;
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"),
+            winreg::enums::KEY_READ,
+        )
+        .ok()?;
+    let raw: String = key.get_value("ProfileImagePath").ok()?;
+    let profile = PathBuf::from(expand_env(&raw)?);
+    let dir = profile.join("AppData").join("Local").join("Warden");
+    folder_in_profile(&dir, &profile).then_some(dir)
+}
+
+/// `%NAME%` parts replaced by the environment (ProfileImagePath is stored as
+/// `%SystemDrive%\Users\name`). None if a name isn't set or a `%` is unpaired.
+fn expand_env(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('%') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let j = after.find('%')?;
+        out.push_str(&std::env::var(&after[..j]).ok()?);
+        rest = &after[j + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 /// The message for a per-user change refused under [`runs_as_other_account`].
@@ -508,6 +630,31 @@ pub const TEST_HARDWARE_VAR: &str = "WARDEN_TEST_HARDWARE";
 
 pub fn is_admin() -> bool {
     unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+/// A game that seems to be running now, named for a message; None when none
+/// is seen. Read-only, from Windows' own "a full-screen game or program is in
+/// front" state (what it uses to hold back notifications). Warden doesn't list
+/// running programs (its anti-cheat boundary), so it can't see a borderless
+/// game behind its window; changes that drop the network connection also ask
+/// the user to close games first.
+pub fn game_running() -> Option<String> {
+    game_from(fullscreen_in_front())
+}
+
+/// Pure part of [`game_running`]: Windows' full-screen state is the only signal.
+pub(crate) fn game_from(fullscreen: bool) -> Option<String> {
+    fullscreen.then(|| "A full-screen game or program".into())
+}
+
+/// Windows reports a full-screen Direct3D program, or another full-screen
+/// program, in front (`SHQueryUserNotificationState`).
+fn fullscreen_in_front() -> bool {
+    use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN};
+    let mut state = 0;
+    // SAFETY: out pointer to a plain enum value.
+    let hr = unsafe { SHQueryUserNotificationState(&mut state) };
+    hr >= 0 && (state == QUNS_BUSY || state == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 /// Window property the running instance sets on its own window, so a second
@@ -687,6 +834,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unreadable_account_fails_closed_only_when_elevated() {
+        let s = |x: &str| Some(x.to_string());
+        assert!(!other_account(s("S-1-5-21-1"), s("S-1-5-21-1"), true), "same account");
+        assert!(other_account(s("S-1-5-21-1"), s("S-1-5-21-2"), false), "different account");
+        assert!(other_account(s("S-1-5-21-1"), None, true), "elevated, shell owner unreadable: assume other");
+        assert!(other_account(None, s("S-1-5-21-2"), true));
+        assert!(!other_account(s("S-1-5-21-1"), None, false), "unelevated: never another account");
+    }
+
+    #[test]
+    fn profile_paths_expand_like_windows_stores_them() {
+        let drive = std::env::var("SystemDrive").unwrap();
+        assert_eq!(expand_env(r"%SystemDrive%\Users\kid"), Some(format!(r"{drive}\Users\kid")));
+        assert_eq!(expand_env(r"C:\Users\kid"), Some(r"C:\Users\kid".into()));
+        assert_eq!(expand_env(r"%SystemDrive\Users"), None, "unpaired %");
+        assert_eq!(expand_env(r"%WARDEN_NO_SUCH_VAR_9%\x"), None, "unset name");
+    }
+
+    #[test]
+    fn desktop_user_folder_is_inside_their_profile() {
+        // Unelevated test run: the desktop user is this account, so the folder
+        // (if it resolves) is this account's AppData\Local\Warden.
+        if let Some(d) = desktop_user_data_dir() {
+            assert!(d.ends_with(r"AppData\Local\Warden"), "{}", d.display());
+        }
+    }
+
+    #[test]
     fn dialog_filter_is_double_nul_terminated() {
         let f = dialog_filter(&[("CSV files (*.csv)", "*.csv")]);
         let s = String::from_utf16(&f).unwrap();
@@ -782,6 +957,28 @@ mod tests {
         let base = out.lines().next().unwrap_or("").to_lowercase();
         assert!(base.starts_with(&system_dir().to_string_lossy().to_lowercase()), "module from {base}");
         assert!(out.contains("COR=") && !out.contains("COR=1"), "profiler variable reached PowerShell");
+    }
+
+    /// Regression (0.9.0): a test that set no scratch folder of its own wrote
+    /// the real priority-ledger.json on every `cargo test`. In a test build
+    /// the data folder is never the account's real one, whatever
+    /// %LOCALAPPDATA% says: checked on a fresh thread with no per-test folder,
+    /// against both the known-folder path and the environment-variable path.
+    #[test]
+    fn tests_never_resolve_the_real_data_folder() {
+        let dir = std::thread::spawn(data_dir).join().unwrap();
+        let real = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).map(|p| p.join("Warden"));
+        assert!(real.is_some(), "the real folder must be known for this check");
+        assert!(is_scratch_folder(&dir, real.as_deref()), "{dir:?} is the real data folder");
+        if let Some(env) = std::env::var_os("LOCALAPPDATA") {
+            let from_env = PathBuf::from(env).join("Warden");
+            assert!(is_scratch_folder(&dir, Some(&from_env)), "{dir:?} follows %LOCALAPPDATA%");
+        }
+        assert!(dir.starts_with(std::env::temp_dir()), "{dir:?} is outside the temp folder");
+        // Second guard: the priority ledger is never written in a test build.
+        let src = include_str!("priority/mod.rs");
+        let at = src.find("fn write_ledger(").unwrap();
+        assert!(src[at..at + 300].contains("cfg!(test)"), "write_ledger must stay a no-op in tests");
     }
 
     /// Test hooks never run on the account's real data folder (review M1).

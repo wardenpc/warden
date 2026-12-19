@@ -298,6 +298,7 @@ fn section_label(ui: &mut Ui, t: &Theme, title: &str) -> Response {
     let galley = ui.painter().layout_job(job);
     let h = galley.size().y.max(14.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 9.0, h), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
     let tick = Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, 10.0));
     ui.painter().rect_filled(tick, CornerRadius::same(2), t.accent_ink);
     ui.painter().galley(pos2(rect.left() + 9.0, rect.center().y - galley.size().y / 2.0), galley, t.text_muted);
@@ -329,13 +330,21 @@ pub fn section_header_help(ui: &mut Ui, t: &Theme, title: &str, subtitle: Option
     }
 }
 
-/// Small circled "i" that shows `help` on hover.
+/// Small circled "i" that shows `help` on hover, or while it has keyboard
+/// focus: it is a Tab stop, so the help can be read without a mouse.
 pub fn info_icon(ui: &mut Ui, t: &Theme, help: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-    let c = if resp.hovered() { t.text } else { t.text_muted };
+    let (rect, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover() | Sense::FOCUSABLE);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, help));
+    let focused = resp.has_focus();
+    let c = if resp.hovered() || focused { t.text } else { t.text_muted };
     let p = ui.painter();
     p.circle_stroke(rect.center(), 6.5, Stroke::new(1.2_f32, c));
     p.text(rect.center() + vec2(0.0, 0.5), Align2::CENTER_CENTER, "i", FontId::proportional(10.5), c);
+    if focused {
+        p.circle_stroke(rect.center(), 9.0, Stroke::new(1.5_f32, t.accent_ink));
+        resp.show_tooltip_text(help);
+        return resp;
+    }
     resp.on_hover_text(help)
 }
 
@@ -388,6 +397,8 @@ fn badge(ui: &mut Ui, t: &Theme, text: &str, fg: Color32, bg: Color32, dot: bool
     let dot_w = if dot { 11.0 } else { 0.0 };
     let size = vec2((galley.size().x + 2.0 * pad + dot_w).max(min_w), 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    // Painted text: name it for screen readers.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(11), bg);
     let mut x = rect.left() + pad;
@@ -406,6 +417,7 @@ pub fn outline_badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
     let size = vec2(galley.size().x + 16.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let p = ui.painter();
     p.rect_stroke(rect.shrink(0.5), CornerRadius::same(11), Stroke::new(1.0_f32, color), StrokeKind::Inside);
     p.galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, color);
@@ -442,22 +454,31 @@ pub fn tone_color(t: &Theme, tone: Tone) -> Color32 {
     }
 }
 
-/// The shared status pill: semantic tones are tinted, `Neutral` is a plain
-/// elevated chip and `Muted` a transparent outline.
+/// The shared status mark: a dot and the word, no capsule. Semantic tones
+/// colour both; `Neutral` is a muted filled dot, `Muted` a hollow one (nothing
+/// to judge). The word always carries the meaning, never the colour alone.
 pub fn status_badge(ui: &mut Ui, t: &Theme, label: &str, tone: Tone) -> Response {
     status_badge_w(ui, t, label, tone, 0.0)
 }
 
 /// [`status_badge`] at least `min_w` wide, for a column of rows.
 pub fn status_badge_w(ui: &mut Ui, t: &Theme, label: &str, tone: Tone, min_w: f32) -> Response {
-    match tone {
-        Tone::Neutral => badge(ui, t, label, t.text_muted, t.elevated, false, min_w),
-        Tone::Muted => badge(ui, t, label, t.text_muted, mix(t.sheet_solid(), t.text_muted, 0.10), false, min_w),
-        _ => {
-            let c = tone_color(t, tone);
-            badge(ui, t, label, c, t.tint(c), true, min_w)
-        }
+    let color = tone_color(t, tone);
+    let font = FontId::proportional(CAPTION_SIZE);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let size = vec2((galley.size().x + 12.0).max(min_w), 22.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    // Painted text: name it for assistive tools.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
+    let p = ui.painter();
+    let dot = pos2(rect.left() + 3.5, rect.center().y);
+    if tone == Tone::Muted {
+        p.circle_stroke(dot, 3.0, Stroke::new(1.0_f32, color));
+    } else {
+        p.circle_filled(dot, 3.5, color);
     }
+    p.galley(pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0), galley, color);
+    resp
 }
 
 /// Neutral tag (impact, "Admin", ...).
@@ -561,7 +582,7 @@ impl WButton {
         match self.kind {
             Kind::Primary => (lift(t.accent, t.on_accent), t.on_accent, Color32::TRANSPARENT, !pressed),
             Kind::Secondary => {
-                let border = if hovered { mix(t.border, t.text, 0.22) } else { t.border };
+                let border = if hovered { mix(t.control_border(), t.text, 0.22) } else { t.control_border() };
                 (lift(t.elevated, t.text), t.text, border, !pressed)
             }
             Kind::Danger => {
@@ -609,7 +630,7 @@ impl WButton {
             Kind::Chip(true) => (t.accent_soft(t.elevated), t.text, mix(t.border, t.accent, 0.7), false),
             Kind::Chip(false) => {
                 let fg = if hovered { t.text } else { t.text_muted };
-                let border = if hovered { mix(t.border, t.text, 0.22) } else { t.border };
+                let border = if hovered { mix(t.control_border(), t.text, 0.22) } else { t.control_border() };
                 (lift(t.elevated, t.text), fg, border, false)
             }
         }
@@ -647,7 +668,11 @@ impl egui::Widget for WButton {
         let size = vec2(galley.size().x + 2.0 * pad_x, height).max(self.min_size);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let enabled = ui.is_enabled();
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &self.text));
+        resp.widget_info(|| match self.kind {
+            // A chip is a choice: screen readers also say whether it is the selected one.
+            Kind::Chip(sel) => egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, enabled, sel, &self.text),
+            _ => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &self.text),
+        });
         if ui.is_rect_visible(rect) {
             let hovered = enabled && (resp.hovered() || resp.has_focus());
             let pressed = enabled && resp.is_pointer_button_down_on();
@@ -801,8 +826,14 @@ pub fn confirm_twice(ui: &mut Ui, t: &Theme, id: impl std::hash::Hash, s: TwoSte
 // Stats
 // ---------------------------------------------------------------------------
 
-pub fn stat_tile(ui: &mut Ui, t: &Theme, caption: &str, value: &str, sub: &str) {
-    metric_card(ui, t, caption, value, None, sub, |_| {});
+/// A metric card with a small icon before its caption (Overview).
+pub fn stat_tile_icon(ui: &mut Ui, t: &Theme, icon: crate::ui::icons::Icon, caption: &str, value: &str, sub: &str) {
+    metric_card_with(ui, t, Some(icon), caption, value, None, sub, |_| {});
+}
+
+/// Caption of a metric card: sentence case, muted.
+fn metric_caption(t: &Theme, text: &str) -> RichText {
+    RichText::new(text).size(tokens::CAPTION).color(t.text_muted)
 }
 
 /// A raised card for one number: overline caption, the value large, a muted
@@ -817,9 +848,30 @@ pub fn metric_card<R>(
     sub: &str,
     below: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    metric_card_with(ui, t, None, caption, value, value_color, sub, below)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn metric_card_with<R>(
+    ui: &mut Ui,
+    t: &Theme,
+    icon: Option<crate::ui::icons::Icon>,
+    caption: &str,
+    value: &str,
+    value_color: Option<Color32>,
+    sub: &str,
+    below: impl FnOnce(&mut Ui) -> R,
+) -> R {
     raised(ui, t, Margin { left: 14, right: 14, top: 11, bottom: 12 }, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add(egui::Label::new(overline_text(t, caption)).truncate());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Some(icon) = icon {
+                let (rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                ui.painter().extend(crate::ui::icons::shapes(icon, rect, t.text_muted));
+            }
+            ui.add(egui::Label::new(metric_caption(t, caption)).truncate());
+        });
         ui.add_space(2.0);
         ui.add(
             egui::Label::new(
@@ -832,13 +884,49 @@ pub fn metric_card<R>(
     })
 }
 
-/// A raised surface on the sheet: card fill, hairline, panel radius, and a
-/// soft shadow (none in Performance Mode). Used by metric cards and groups.
+/// Drop-down arrow for every `ComboBox` (`.icon(widgets::combo_icon)`): it
+/// points down while closed. egui's own arrow points up whenever the list
+/// would open above, which read as "open" in a short window.
+pub fn combo_icon(ui: &Ui, rect: Rect, visuals: &egui::style::WidgetVisuals, open: bool, side: egui::AboveOrBelow) {
+    let r = Rect::from_center_size(rect.center(), egui::vec2(rect.width() * 0.7, rect.height() * 0.45));
+    let points = if open && side == egui::AboveOrBelow::Above {
+        vec![r.left_bottom(), r.right_bottom(), r.center_top()]
+    } else {
+        vec![r.left_top(), r.right_top(), r.center_bottom()]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(points, visuals.fg_stroke.color, Stroke::NONE));
+}
+
+/// How many [`metric_card`]s with these captions go across one row: as many
+/// as fit with every caption whole, in even rows (four is four across or two
+/// by two, never three and an orphan).
+pub fn metric_cards_per_row(ui: &Ui, t: &Theme, captions: &[&str]) -> usize {
+    let n = captions.len().max(1);
+    let widest = captions
+        .iter()
+        .map(|c| {
+            egui::WidgetText::from(metric_caption(t, c))
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::FontSelection::Default)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    // Card margins (14 + 14), its hairline and a little slack.
+    let card = widest.max(84.0) + 32.0;
+    let gap = ui.spacing().item_spacing.x;
+    let fit = (((ui.available_width() + gap) / (card + gap)).floor() as usize).clamp(1, n);
+    let rows = n.div_ceil(fit);
+    n.div_ceil(rows)
+}
+
+/// A raised surface on the sheet: filled (outlined only on light themes),
+/// card radius, and a soft shadow (none in Performance Mode). Used by metric
+/// cards and groups.
 pub fn raised<R>(ui: &mut Ui, t: &Theme, margin: Margin, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(t.raised())
-        .stroke(Stroke::new(1.0_f32, t.separator()))
-        .corner_radius(tokens::R_PANEL)
+        .stroke(t.raised_stroke())
+        .corner_radius(tokens::R_CARD)
         .shadow(t.raised_shadow())
         .inner_margin(margin)
         .show(ui, |ui| {
@@ -1105,7 +1193,10 @@ pub fn line_graph(ui: &mut Ui, t: &Theme, g: &LineGraph<'_>) -> Response {
                     painter.circle_filled(run[0], 2.0, s.color);
                 }
                 _ => {
-                    if area {
+                    // A short run (the first few samples) gets no area: a
+                    // narrow one read as a grey block at the graph's edge.
+                    let wide = run[run.len() - 1].x - run[0].x >= AREA_MIN_WIDTH;
+                    if area && wide {
                         painter.add(area_mesh(run, plot.bottom(), s.color, t.is_light));
                     }
                     painter.line(std::mem::take(run), stroke);
@@ -1138,6 +1229,9 @@ pub fn line_graph(ui: &mut Ui, t: &Theme, g: &LineGraph<'_>) -> Response {
     }
     resp
 }
+
+/// Narrowest run of samples, in points, that gets the area under its line.
+const AREA_MIN_WIDTH: f32 = 48.0;
 
 /// Area under a line: the series colour fading from about a fifth of its
 /// strength at the line to nothing at the baseline.

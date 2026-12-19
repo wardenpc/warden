@@ -1,0 +1,295 @@
+diff --git a/src/helper/client.rs b/src/helper/client.rs
+index 27c2580..7388cb9 100644
+--- a/src/helper/client.rs
++++ b/src/helper/client.rs
+@@ -133,11 +133,24 @@ pub(super) fn accept_helper(server: &Server, process: &Owned, timeout_ms: u32) -
+     Ok(())
+ }
+ 
++/// UPGRADE TEST PATCH: the Sandbox upgrade test's helper session.
++#[cfg(feature = "e2e-window")]
++pub(crate) static E2E_SESSION: Mutex<Option<Server>> = Mutex::new(None);
++
+ /// Send one request, starting the helper (one UAC prompt) if none is running.
+ /// A helper that ended while idle is restarted once, but only when the
+ /// request was never delivered; a request that may have run is never sent twice.
+ pub fn request(req: Request) -> Result<Reply, String> {
+     let msg = serde_json::to_vec(&Envelope { v: PROTOCOL, req }).map_err(|e| e.to_string())?;
++    // UPGRADE TEST PATCH (tests/sandbox/upgrade084-e2e.patch, Sandbox-only
++    // e2e-window builds, never committed): use the session the Sandbox script
++    // set up (helper started elevated by the script) instead of a UAC prompt.
++    #[cfg(feature = "e2e-window")]
++    if let Some(s) = E2E_SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
++        s.send(&msg, std::ptr::null_mut())?;
++        let bytes = s.receive(std::ptr::null_mut())?;
++        return serde_json::from_slice::<Reply>(&bytes).map_err(|e| e.to_string());
++    }
+     let mut guard = lock();
+     let r = request_locked(&mut guard, &msg);
+     HAD_SESSION.store(guard.is_some(), Ordering::Relaxed);
+diff --git a/src/helper/e2e.rs b/src/helper/e2e.rs
+index 1aeb8cf..8e568e2 100644
+--- a/src/helper/e2e.rs
++++ b/src/helper/e2e.rs
+@@ -521,6 +521,250 @@ pub fn e2e_foreign_window_refused() {
+     log.done();
+ }
+ 
++// ---------------------------------------------------------------------------
++// UPGRADE TEST PATCH (tests/sandbox/upgrade084-e2e.patch; applied only to
++// Sandbox-only e2e-window builds, never committed): Warden 0.8.4 makes a
++// representative set of changes (upgrade-seed), and the version under test
++// reads 0.8.4's records and undoes them (upgrade-verify). Both run as a
++// standard account through the window's own functions (crate::elevated,
++// crate::history, Settings); machine-wide changes go to the real helper the
++// script started. UPG_KEPT (group B) is left for the uninstaller's undo.
++#[cfg(feature = "e2e-window")]
++mod upgrade {
++    use super::*;
++    use crate::history::HistoryStatus;
++    use crate::tweaks::Status;
++
++    const UPG_USER_STARTUP: &str = "RunUser|WardenUpgU";
++    const UPG_MACHINE_STARTUP: &str = "RunMachine|WardenUpgM";
++    const UPG_EXE_PATH: &str = r"C:\Users\Public\wt\wardenupg.exe";
++    const UPG_EXE: &str = "wardenupg.exe";
++    const UPG_USER_TWEAKS: [&str; 1] = ["game_mode"];
++    const UPG_MACHINE_TWEAKS: [&str; 2] = ["network_throttling", "power_plan"];
++    const UPG_KEPT: [&str; 2] = ["svc_insider", "policy_widgets"];
++
++    fn session(log: &mut Log) {
++        let server = window_session(log);
++        *super::super::client::E2E_SESSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(server);
++    }
++
++    fn end() {
++        *super::super::client::E2E_SESSION.lock().unwrap_or_else(|e| e.into_inner()) = None;
++    }
++
++    fn startup_enabled(id: &str) -> Option<bool> {
++        crate::startup::list().into_iter().find(|e| e.id == id).map(|e| e.enabled)
++    }
++
++    fn dump(phase: &str, tweaks: &[&str], startups: &[&str]) {
++        for id in tweaks {
++            println!("STATUS {phase} {id} {:?} backup={}", crate::tweaks::status(id), crate::tweaks::has_backup(id));
++        }
++        for id in startups {
++            println!("STATUS {phase} {id} enabled={:?}", startup_enabled(id));
++        }
++        println!(
++            "STATUS {phase} dns backup={} now={:?}",
++            crate::net_dns::has_dns_backup(),
++            crate::net_dns::current_dns()
++        );
++        for e in crate::history::list() {
++            println!(
++                "HISTORY {phase} #{} {:?} {} {:?} restorable={} | {} -> {}",
++                e.id, e.kind, e.target_id, e.status, e.restorable, e.original, e.new_value
++            );
++        }
++    }
++
++    fn history_applied(hist: &[crate::history::HistoryEntry], t: &str) -> bool {
++        hist.iter().any(|e| e.target_id.eq_ignore_ascii_case(t) && e.status == HistoryStatus::Applied && e.restorable)
++    }
++
++    fn check_history(log: &mut Log, what: &str, targets: &[&str]) {
++        let hist = crate::history::list();
++        for t in targets {
++            let ok = history_applied(&hist, t);
++            log.check(ok, &format!("{what} {t} applied and undoable"), ok);
++        }
++    }
++
++    fn settings_saved(log: &mut Log) {
++        let mut s = crate::settings::Settings::load();
++        s.theme = "graphite".into();
++        s.tour_seen = 9;
++        let r = s.save();
++        log.check(r.is_ok(), "settings saved (theme graphite, tour_seen 9)", format!("{r:?}"));
++    }
++
++    fn settings_kept(log: &mut Log) {
++        let s = crate::settings::Settings::load();
++        log.check(
++            !s.read_only && s.theme == "graphite" && s.tour_seen == 9,
++            "0.8.4 settings loaded as saved, not read-only",
++            format!("read_only={} theme={} tour_seen={}", s.read_only, s.theme, s.tour_seen),
++        );
++    }
++
++    /// The signed-in account (C9 refuses per-user changes from any other):
++    /// per-user changes, made in the window's process.
++    pub fn e2e_upgrade_seed_user() {
++        let mut log = Log::default();
++        settings_saved(&mut log);
++        for id in UPG_USER_TWEAKS {
++            let r = crate::elevated::apply_tweak(id);
++            let st = crate::tweaks::status(id);
++            log.check(r.is_ok() && st == Status::Applied, &format!("per-user {id} applied"), format!("{r:?} {st:?}"));
++        }
++        let r = crate::elevated::set_startup(UPG_USER_STARTUP, false);
++        let en = startup_enabled(UPG_USER_STARTUP);
++        log.check(
++            r.is_ok() && en == Some(false),
++            "per-user startup entry switched off",
++            format!("{r:?} enabled={en:?}"),
++        );
++        let mut t: Vec<&str> = UPG_USER_TWEAKS.to_vec();
++        t.push(UPG_USER_STARTUP);
++        check_history(&mut log, "History records", &t);
++        dump("seed-user", &UPG_USER_TWEAKS, &[UPG_USER_STARTUP]);
++        log.done();
++    }
++
++    /// A standard account: machine-wide changes through the helper.
++    pub fn e2e_upgrade_seed() {
++        let mut log = Log::default();
++        log.check(!crate::util::is_admin(), "window runs unelevated", crate::util::is_admin());
++        settings_saved(&mut log);
++        session(&mut log);
++        for id in UPG_MACHINE_TWEAKS.into_iter().chain(UPG_KEPT) {
++            let r = crate::elevated::apply_tweak(id);
++            let st = crate::tweaks::status(id);
++            log.check(
++                r.is_ok() && st == Status::Applied,
++                &format!("machine-wide {id} applied through the helper"),
++                format!("{r:?} {st:?}"),
++            );
++        }
++        let r = crate::elevated::set_startup(UPG_MACHINE_STARTUP, false);
++        let en = startup_enabled(UPG_MACHINE_STARTUP);
++        log.check(
++            r.is_ok() && en == Some(false),
++            "all-users startup entry switched off through the helper",
++            format!("{r:?} enabled={en:?}"),
++        );
++        let r = crate::elevated::set_game_priority_for_file(
++            std::path::Path::new(UPG_EXE_PATH),
++            crate::priority::GamePriority::High,
++        );
++        log.check(r.is_ok(), "game priority High set through the helper", format!("{r:?}"));
++        let r = crate::elevated::set_dns_preset("Cloudflare");
++        let now = crate::net_dns::current_dns();
++        log.check(
++            r.is_ok() && now.iter().any(|s| s == "1.1.1.1"),
++            "DNS Cloudflare set through the helper",
++            format!("{r:?} {now:?}"),
++        );
++        let mut t: Vec<&str> = UPG_MACHINE_TWEAKS.into_iter().chain(UPG_KEPT).collect();
++        t.extend([UPG_MACHINE_STARTUP, UPG_EXE, "dns"]);
++        check_history(&mut log, "History records", &t);
++        dump("seed", &t[..4], &[UPG_MACHINE_STARTUP]);
++        end();
++        log.done();
++    }
++
++    /// Statuses seen, then every Applied History entry not in `kept` undone
++    /// one at a time (the History page's Undo), then statuses again.
++    fn verify_and_undo(log: &mut Log, tweaks: &[&str], kept: &[&str], startups: &[&str], dns: bool, extra: &[&str]) {
++        let blocked = crate::backup::restores_blocked();
++        log.check(
++            blocked.is_none(),
++            "0.8.4 backups (per-user and protected store) read whole, restores not blocked",
++            format!("{blocked:?}"),
++        );
++        let all: Vec<&str> = tweaks.iter().chain(kept).copied().collect();
++        dump("after-upgrade", &all, startups);
++        let mut targets = all.clone();
++        targets.extend(startups);
++        targets.extend(extra);
++        if dns {
++            targets.push("dns");
++        }
++        check_history(log, "History from 0.8.4 shows", &targets);
++        for id in &all {
++            let st = crate::tweaks::status(id);
++            let b = crate::tweaks::has_backup(id);
++            log.check(
++                st == Status::Applied && b,
++                &format!("{id} seen as applied, with its backup"),
++                format!("{st:?} backup={b}"),
++            );
++        }
++        for id in startups {
++            let en = startup_enabled(id);
++            log.check(en == Some(false), &format!("startup {id} seen as switched off"), format!("{en:?}"));
++        }
++        if dns {
++            log.check(crate::net_dns::has_dns_backup(), "DNS backup from 0.8.4 seen", crate::net_dns::has_dns_backup());
++        }
++        let todo: Vec<_> = crate::history::list()
++            .into_iter()
++            .filter(|e| e.status == HistoryStatus::Applied && e.restorable && !kept.contains(&e.target_id.as_str()))
++            .collect();
++        for e in &todo {
++            let r = crate::history::revert(e.id);
++            log.check(r.is_ok(), &format!("undo History #{} {}", e.id, e.target_id), format!("{r:?}"));
++        }
++        for id in tweaks {
++            let st = crate::tweaks::status(id);
++            let b = crate::tweaks::has_backup(id);
++            log.check(
++                !b,
++                // Status is only shown: with its value absent again, Game Mode
++                // reads as on (Windows' default). The script checks the values.
++                &format!("{id} undone, backup used up"),
++                format!("{st:?} backup={b}"),
++            );
++        }
++        for id in kept {
++            let st = crate::tweaks::status(id);
++            log.check(
++                st == Status::Applied,
++                &format!("{id} still applied (left for the uninstaller)"),
++                format!("{st:?}"),
++            );
++        }
++        for id in startups {
++            let en = startup_enabled(id);
++            log.check(en == Some(true), &format!("startup {id} switched on again"), format!("{en:?}"));
++        }
++        if dns {
++            log.check(!crate::net_dns::has_dns_backup(), "DNS backup used up", crate::net_dns::has_dns_backup());
++        }
++        let after = crate::history::list();
++        for e in &todo {
++            let ok = after.iter().any(|a| a.id == e.id && a.status == HistoryStatus::Restored);
++            log.check(ok, &format!("History #{} {} now shows Restored", e.id, e.target_id), ok);
++        }
++        dump("after-undo", &all, startups);
++    }
++
++    pub fn e2e_upgrade_verify_user() {
++        let mut log = Log::default();
++        settings_kept(&mut log);
++        verify_and_undo(&mut log, &UPG_USER_TWEAKS, &[], &[UPG_USER_STARTUP], false, &[]);
++        log.done();
++    }
++
++    pub fn e2e_upgrade_verify() {
++        let mut log = Log::default();
++        log.check(!crate::util::is_admin(), "window runs unelevated", crate::util::is_admin());
++        settings_kept(&mut log);
++        session(&mut log);
++        verify_and_undo(&mut log, &UPG_MACHINE_TWEAKS, &UPG_KEPT, &[UPG_MACHINE_STARTUP], true, &[UPG_EXE]);
++        end();
++        log.done();
++    }
++}
++
+ /// `warden.exe --e2e-window <check>` (only in a build with the `e2e-window`
+ /// feature, only inside Windows Sandbox): runs one of the window-side checks
+ /// above from warden.exe itself. Exit 0 if every check passed.
+@@ -537,6 +781,10 @@ pub fn run_cli(args: &[String]) -> i32 {
+         Some("client-launch") => e2e_client_launch,
+         Some("client-launch-unelevated-fails-cleanly") => e2e_client_launch_unelevated_fails_cleanly,
+         Some("refuses-helper-from-unsafe-folder") => e2e_refuses_helper_from_unsafe_folder,
++        Some("upgrade-seed") => upgrade::e2e_upgrade_seed,
++        Some("upgrade-verify") => upgrade::e2e_upgrade_verify,
++        Some("upgrade-seed-user") => upgrade::e2e_upgrade_seed_user,
++        Some("upgrade-verify-user") => upgrade::e2e_upgrade_verify_user,
+         _ => {
+             eprintln!("--e2e-window: unknown check");
+             return 2;

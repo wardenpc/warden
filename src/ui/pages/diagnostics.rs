@@ -25,11 +25,19 @@ fn tone(s: Severity) -> Tone {
 pub(super) enum Act {
     Apply(&'static str),
     Open(&'static str),
+    /// A Windows Settings page (Fix::Settings).
+    Settings(&'static str),
+    /// Preview, then re-apply changes that no longer hold (Fix::Reapply).
+    Reapply,
+    /// Stop reporting one change that no longer holds (the user keeps it).
+    Forget(String),
 }
 
 /// What a finding row needs to draw its buttons.
 pub(super) struct RowCtx {
     busy: bool,
+    /// Changes that no longer hold, for Forget: (id, name).
+    forget: Vec<(String, String)>,
 }
 
 impl WardenApp {
@@ -38,12 +46,15 @@ impl WardenApp {
         self.readiness_poll();
         let (_, report) = self.readiness_report();
         let recent = self.recent_investigation();
+        let drift = self.drift_now();
         findings::evaluate(&findings::Input {
             readiness: Some(&report),
             drivers: self.drivers_reading(),
             tweaks: &self.tweaks,
             hardware: self.hardware_reading(),
             investigation: recent.as_ref(),
+            mouse: self.mouse.result.as_ref().and_then(|r| r.as_ref().ok()),
+            drift: drift.as_ref(),
         })
     }
 
@@ -88,11 +99,9 @@ impl WardenApp {
             if shown.is_empty() {
                 widgets::empty_state(ui, &t, "Nothing checked yet", "Findings appear here as Warden's reads finish.");
             } else {
-                // As many across as fit at 140 pt each, in even rows (4 is
-                // four across or two by two, never three and an orphan).
-                let fit = ((ui.available_width() / 140.0).floor() as usize).clamp(1, 6);
-                let rows = shown.len().div_ceil(fit);
-                let per_row = shown.len().div_ceil(rows);
+                // As many across as fit with every heading whole, in even rows.
+                let captions: Vec<&str> = shown.iter().map(|s| s.label()).collect();
+                let per_row = widgets::metric_cards_per_row(ui, &t, &captions);
                 for row in shown.chunks(per_row) {
                     ui.columns(per_row, |cols| {
                         for (col, s) in cols.iter_mut().zip(row) {
@@ -112,7 +121,7 @@ impl WardenApp {
                 widgets::note(ui, &t, format!("Still checking: {}.", found.pending.join(", ")));
             }
             let mut basis = String::from(
-                "Built from Competitive readiness, Driver health, the hardware checks, the Windows health checks and the gaming setup checks. Findings come only from readings: anything \
+                "Built from Competitive readiness, Driver health, the hardware checks, the Windows health checks, the gaming setup checks and the check of changes Warden applied. Findings come only from readings: anything \
                  Warden couldn't read is listed as unable to verify, never as fine.",
             );
             if let Some(d) = read_ago {
@@ -161,17 +170,23 @@ impl WardenApp {
     }
 
     /// Overview: critical issues only. Hidden when there are none.
-    pub(in crate::ui) fn alerts_card(&mut self, ui: &mut Ui) {
-        let t = self.theme;
+    /// The findings Overview's Alerts card and other-tools line use.
+    pub(in crate::ui) fn overview_findings(&self) -> findings::Findings {
         // Readiness never raises a critical issue, and Overview evaluates it for
         // its own card: only the other sources are needed here.
-        let found = findings::evaluate(&findings::Input {
+        findings::evaluate(&findings::Input {
             readiness: None,
             drivers: self.drivers_reading(),
             tweaks: &self.tweaks,
             hardware: self.hardware_reading(),
             investigation: None,
-        });
+            mouse: None,
+            drift: None,
+        })
+    }
+
+    pub(in crate::ui) fn alerts_card(&mut self, ui: &mut Ui, found: &findings::Findings) {
+        let t = self.theme;
         let alerts: Vec<&Finding> = found.alerts().collect();
         if alerts.is_empty() {
             return;
@@ -205,13 +220,34 @@ impl WardenApp {
     }
 
     pub(super) fn row_ctx(&self) -> RowCtx {
-        RowCtx { busy: self.busy.is_some() }
+        RowCtx { busy: self.busy.is_some(), forget: self.drift_forgettable() }
+    }
+
+    /// Opens a Windows Settings page. Only "ms-settings:" pages: Warden never
+    /// launches anything else from a finding.
+    pub(super) fn open_windows_settings(&mut self, uri: &'static str) {
+        if !is_settings_uri(uri) {
+            return;
+        }
+        // Started, not waited for: it's Windows' own window.
+        if let Err(e) = std::process::Command::new(crate::util::tool_path("explorer.exe")).arg(uri).spawn() {
+            self.toast(false, format!("Couldn't open Settings: {e}"));
+        }
     }
 
     pub(super) fn run_finding_act(&mut self, act: Option<Act>) {
+        // Test builds with simulated hardware: the findings describe a
+        // simulated or staged PC, so they never lead to a change on this one.
+        if matches!(act, Some(Act::Apply(_) | Act::Reapply)) && crate::util::test_hardware().is_some() {
+            self.toast(false, "Simulated hardware (test build): Apply and Re-apply are off.".to_string());
+            return;
+        }
         match act {
             None => {}
             Some(Act::Open(dest)) => self.open_dest(dest),
+            Some(Act::Settings(uri)) => self.open_windows_settings(uri),
+            Some(Act::Reapply) => self.confirm_reapply(),
+            Some(Act::Forget(id)) => self.forget_drift(&id),
             Some(Act::Apply(id)) => match apply_route(&self.tweaks, id) {
                 Route::OptIn => self.confirm_opt_in(id),
                 Route::Confirm => self.confirm_apply_tweak(id),
@@ -239,17 +275,33 @@ fn apply_route(tweaks: &[crate::tweaks::TweakInfo], id: &str) -> Route {
 }
 
 /// One finding: badge, title and what was found; Details opens the rest.
+fn open_id(key: &str) -> Id {
+    Id::new(("finding_open", key))
+}
+
+fn scroll_id(key: &str) -> Id {
+    Id::new(("finding_scroll", key))
+}
+
+/// Opens a finding's details (e.g. when Overview links to it) and scrolls the
+/// page to it once, the next time it is drawn.
+pub(super) fn open_finding(ctx: &egui::Context, key: &str) {
+    ctx.data_mut(|d| {
+        d.insert_temp(open_id(key), true);
+        d.insert_temp(scroll_id(key), true);
+    });
+}
+
 pub(super) fn finding_row(ui: &mut Ui, t: &Theme, f: &Finding, c: &RowCtx) -> Option<Act> {
     let mut act = None;
-    let open_id = Id::new(("finding_open", &f.key));
+    let open_id = open_id(&f.key);
     let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
     ui.add_space(2.0);
-    ui.horizontal(|ui| {
+    let header = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         // Shape and colour: a tick for healthy, "!" for a problem, "i" for
         // information, a hollow ring for what couldn't be verified.
         severity_glyph(ui, t, f.severity).on_hover_text(format!("{}: {}", f.severity.label(), f.severity.meaning()));
-        ui.add(egui::Label::new(RichText::new(&f.title).font(semibold(14.0)).color(t.text)).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if ui.add(widgets::quiet_button(t, if open { "Hide" } else { "Details" })).clicked() {
                 open = !open;
@@ -263,6 +315,24 @@ pub(super) fn finding_row(ui: &mut Ui, t: &Theme, f: &Finding, c: &RowCtx) -> Op
                         act = Some(Act::Apply(id));
                     }
                 }
+                Some(Fix::Reapply) => {
+                    let r = ui
+                        .add_enabled(!c.busy, small_button(t, "Re-apply…", t.accent))
+                        .on_hover_text("Shows exactly what would change first. Nothing is written until you confirm.")
+                        .on_disabled_hover_text("Another action is running");
+                    if r.clicked() {
+                        act = Some(Act::Reapply);
+                    }
+                }
+                Some(Fix::Settings(uri)) => {
+                    if ui
+                        .add(small_button(t, "Open Settings", t.text))
+                        .on_hover_text("Opens the Windows Settings page. Warden changes nothing there.")
+                        .clicked()
+                    {
+                        act = Some(Act::Settings(uri));
+                    }
+                }
                 Some(Fix::Open(dest)) => {
                     if let Some(page) = page_for(dest) {
                         if ui.add(small_button(t, &format!("Open {}", page.nav_label()), t.text)).clicked() {
@@ -272,8 +342,17 @@ pub(super) fn finding_row(ui: &mut Ui, t: &Theme, f: &Finding, c: &RowCtx) -> Op
                 }
                 None => {}
             }
+            // The title last, in the width the buttons leave (truncated, never
+            // drawn under them).
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(RichText::new(&f.title).font(semibold(14.0)).color(t.text)).truncate());
+            });
         });
     });
+    let scroll_id = scroll_id(&f.key);
+    if ui.data_mut(|d| d.remove_temp::<bool>(scroll_id)).unwrap_or(false) {
+        header.response.scroll_to_me(Some(Align::TOP));
+    }
     // What was found, aligned with the title (past the glyph).
     ui.horizontal_top(|ui| {
         ui.add_space(GLYPH_INDENT);
@@ -310,10 +389,58 @@ pub(super) fn finding_row(ui: &mut Ui, t: &Theme, f: &Finding, c: &RowCtx) -> Op
                 }
             });
         });
+        if f.origin == findings::Origin::AppliedChanges && f.severity != Severity::Healthy {
+            if let Some(id) = forget_rows(ui, t, c) {
+                act = Some(Act::Forget(id));
+            }
+        }
     }
     ui.data_mut(|d| d.insert_temp(open_id, open));
     ui.add_space(2.0);
     act
+}
+
+/// Under the drift finding's details: one Forget per change that no longer
+/// holds, which asks once more. Returns the id to forget.
+fn forget_rows(ui: &mut Ui, t: &Theme, c: &RowCtx) -> Option<String> {
+    if c.forget.is_empty() {
+        return None;
+    }
+    let mut out = None;
+    ui.horizontal_top(|ui| {
+        ui.add_space(GLYPH_INDENT);
+        ui.vertical(|ui| {
+            widgets::note(
+                ui,
+                t,
+                "Keeping a setting as it is now? Forget stops Warden reporting it. Nothing on your PC, in the \
+                 backups or in History changes.",
+            );
+            for (id, name) in &c.forget {
+                header_row(
+                    ui,
+                    |ui| {
+                        ui.add(egui::Label::new(RichText::new(name).color(t.text)).truncate());
+                    },
+                    |ui| {
+                        let step = widgets::TwoStep {
+                            label: "Forget",
+                            confirm: "Stop reporting it",
+                            hover: Some(
+                                "Keep this setting as it is now. Warden stops reporting it until you apply it again.",
+                            ),
+                            danger: false,
+                            enabled: if c.busy { Err("Another action is running") } else { Ok(()) },
+                        };
+                        if widgets::confirm_twice(ui, t, ("drift_forget", id), step) {
+                            out = Some(id.clone());
+                        }
+                    },
+                );
+            }
+        });
+    });
+    out
 }
 
 /// Glyph column width plus its gap: detail lines start under the title.
@@ -355,7 +482,7 @@ mod tests {
 
     #[test]
     fn every_finding_link_resolves_to_a_page() {
-        for dest in ["performance", "network", "system", "games", "display", "drivers"] {
+        for dest in ["performance", "network", "system", "games", "display", "drivers", "bios"] {
             assert!(page_for(dest).is_some(), "{dest}");
         }
     }
@@ -376,5 +503,26 @@ mod tests {
         assert_eq!(ago(std::time::Duration::from_secs(10)), "just now");
         assert_eq!(ago(std::time::Duration::from_secs(600)), "10 min ago");
         assert_eq!(ago(std::time::Duration::from_secs(7300)), "2 h ago");
+    }
+}
+
+/// A Windows Settings page address: "ms-settings:" followed by a page name of
+/// letters, digits and dashes only.
+fn is_settings_uri(uri: &str) -> bool {
+    uri.strip_prefix("ms-settings:")
+        .is_some_and(|page| !page.is_empty() && page.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+}
+
+#[cfg(test)]
+mod settings_uri_tests {
+    use super::is_settings_uri;
+
+    #[test]
+    fn only_plain_settings_pages() {
+        assert!(is_settings_uri(crate::findings::hardware::LOCATION_SETTINGS));
+        for bad in ["", "ms-settings:", "https://example.com", "ms-settings:x&calc", "ms-settings:a b", "file:///c:/x"]
+        {
+            assert!(!is_settings_uri(bad), "{bad}");
+        }
     }
 }

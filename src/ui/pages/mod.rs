@@ -1,12 +1,15 @@
 //! Page routing and the shared page header.
 
 mod audit;
+#[cfg(feature = "test-instance")]
+mod autobench;
 mod bench;
 mod bios;
 mod compare;
 mod debloat;
 mod diagnostics;
 mod display;
+mod drift;
 mod expectations;
 pub(in crate::ui) mod games;
 mod history;
@@ -22,6 +25,7 @@ pub(in crate::ui) use performance::opt_in_body;
 mod ping_life;
 mod readiness;
 mod resolution;
+mod scanspike;
 mod scenario;
 mod sensors;
 mod settings;
@@ -246,13 +250,9 @@ impl Page {
             Page::Resolution => "Change a display's mode. Every change goes back unless you keep it.",
             Page::Hardware => "Components and Windows installation. Read-only.",
             Page::Drivers => "Device problems and driver versions. Warden never installs drivers.",
-            Page::Windows => {
-                "System file checks and repairs, and restore points. Repairs run only when you confirm them."
-            }
+            Page::Windows => "System files and restore points. Repairs run only when you confirm them.",
             Page::Startup => "Programs that start with Windows.",
-            Page::BiosGuide => {
-                "Settings worth knowing for this PC's hardware. Advice only: Warden never changes the BIOS."
-            }
+            Page::BiosGuide => "BIOS settings worth knowing for this PC. Advice only: Warden changes nothing.",
             Page::History => "Every change Warden made, with one-click restore.",
             Page::Settings => "Appearance, window behaviour and application information.",
         }
@@ -351,6 +351,14 @@ pub fn central(app: &mut WardenApp, ctx: &egui::Context) {
                     Page::Settings => app.page_settings(ui),
                 }
                 ui.add_space(tokens::SP_L);
+                // Tab moved keyboard focus to a control of this page that is
+                // scrolled out of view: bring it into view (egui doesn't).
+                if let Some(r) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)) {
+                    let ours = r.layer_id == ui.layer_id() && ui.min_rect().contains_rect(r.rect);
+                    if r.gained_focus() && ours && !ui.clip_rect().contains_rect(r.rect) {
+                        ui.scroll_to_rect(r.rect, None);
+                    }
+                }
             });
             #[cfg(feature = "test-instance")]
             super::devtools::scroll_seen(app, _out.content_size.y - _out.inner_rect.height());
@@ -358,7 +366,7 @@ pub fn central(app: &mut WardenApp, ctx: &egui::Context) {
 }
 
 /// Whether a read the header's Refresh would start is still running.
-fn page_reading(app: &WardenApp) -> bool {
+pub(in crate::ui) fn page_reading(app: &WardenApp) -> bool {
     match app.page {
         Page::Overview | Page::Diagnostics => {
             app.loading_tweaks || app.loading_dns || app.ready.reading() || app.intel.loading

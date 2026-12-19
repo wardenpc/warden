@@ -24,6 +24,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
 
+use crate::net_scanspike::{SpikeTracker, Summary as ScanSpikeSummary};
+use crate::net_scanwatch::{ScanWatch, WatchStart};
+
 const MAX_SAMPLES: usize = 120;
 /// One echo every this many milliseconds.
 pub const INTERVAL_MS: u64 = 500;
@@ -77,6 +80,12 @@ struct State {
     window_visible: bool,
     /// The user pressed Stop; only an explicit user start clears it.
     user_stopped: bool,
+    /// Lag spikes and Wi-Fi scans of the whole run (not just the last 120
+    /// samples), for the scan-spike detector.
+    spikes: SpikeTracker,
+    /// Windows' scan reports are heard for this run (the primary link is
+    /// Wi-Fi and Windows accepted the registration).
+    scan_watching: bool,
 }
 
 struct Inner {
@@ -129,6 +138,8 @@ impl PingMonitor {
                     error: None,
                     window_visible: true,
                     user_stopped: false,
+                    spikes: SpikeTracker::new(),
+                    scan_watching: false,
                 }),
                 running: AtomicBool::new(false),
                 generation: AtomicU64::new(0),
@@ -144,6 +155,7 @@ impl PingMonitor {
         let mut st = self.inner.lock();
         st.target = host;
         st.samples.clear();
+        st.spikes = SpikeTracker::new();
         st.error = None;
         self.inner.generation.fetch_add(1, Ordering::SeqCst);
     }
@@ -166,6 +178,12 @@ impl PingMonitor {
     pub fn stop(&self) {
         self.inner.lock().user_stopped = true;
         self.halt();
+    }
+
+    /// Set "user stopped" without starting or stopping anything: at app start,
+    /// from the saved choice. The lifecycle decides afterwards.
+    pub fn set_user_stopped(&self, stopped: bool) {
+        self.inner.lock().user_stopped = stopped;
     }
 
     /// Record whether the window is visible (lifecycle input).
@@ -199,6 +217,8 @@ impl PingMonitor {
             // Statistics always describe one continuous run, never a run with a
             // pause in the middle.
             st.samples.clear();
+            st.spikes = SpikeTracker::new();
+            st.scan_watching = false;
             self.inner.session.fetch_add(1, Ordering::SeqCst) + 1
         };
         let inner = Arc::clone(&self.inner);
@@ -261,6 +281,13 @@ impl PingMonitor {
     pub fn stats(&self) -> PingStats {
         let st = self.inner.lock();
         compute_stats(st.samples.iter().copied())
+    }
+
+    /// Wi-Fi scan-spike counts of the current or last run, or None when the
+    /// run isn't on a Wi-Fi link (or Windows didn't let Warden listen).
+    pub fn scan_spikes(&self) -> Option<ScanSpikeSummary> {
+        let st = self.inner.lock();
+        st.scan_watching.then(|| st.spikes.summary())
     }
 
     /// Human-readable error (e.g. host could not be resolved), if any.
@@ -407,6 +434,20 @@ fn worker(inner: &Inner, session: u64, on_sample: impl Fn()) {
     let mut dest: Option<Ipv4Addr> = None;
     let mut last_resolve = Instant::now();
 
+    // Hear Windows' own Wi-Fi scans while the run lasts (read-only; Warden
+    // never asks for a scan). Dropped, and so unregistered, when the worker ends.
+    let run_start = Instant::now();
+    let watch = match ScanWatch::start() {
+        WatchStart::Watching(w) => Some(w),
+        WatchStart::NotWifi | WatchStart::Unavailable => None,
+    };
+    {
+        let mut st = inner.lock();
+        if alive(inner) {
+            st.scan_watching = watch.is_some();
+        }
+    }
+
     while alive(inner) {
         let cycle_start = Instant::now();
         let g = inner.generation.load(Ordering::SeqCst);
@@ -446,6 +487,12 @@ fn worker(inner: &Inner, session: u64, on_sample: impl Fn()) {
                         st.samples.pop_front();
                     }
                     st.samples.push_back(rtt);
+                    if let Some(w) = &watch {
+                        for t in w.drain() {
+                            st.spikes.add_scan(t.saturating_duration_since(run_start));
+                        }
+                        st.spikes.add_sample(cycle_start.saturating_duration_since(run_start), rtt);
+                    }
                 }
             }
             on_sample();
@@ -461,6 +508,7 @@ fn worker(inner: &Inner, session: u64, on_sample: impl Fn()) {
             std::thread::sleep((deadline - now).min(Duration::from_millis(SLEEP_STEP_MS)));
         }
     }
+    drop(watch); // unregister the scan reports
     drop(handle); // IcmpCloseHandle
 }
 
@@ -586,6 +634,23 @@ mod tests {
         assert!(m.live_stats().is_some());
         m.stop();
         assert!(wait_until(Duration::from_secs(2), || m.live_workers() == 0), "workers: {}", m.live_workers());
+    }
+
+    #[test]
+    fn opt_in_ping_never_starts_on_its_own() {
+        let m = offline_monitor();
+        // App start with the saved choice "off": Overview opens, nothing is sent.
+        m.set_user_stopped(true);
+        assert_eq!(m.sync_lifecycle(true, || {}), PingAction::Nothing);
+        m.set_window_visible(false);
+        m.set_window_visible(true);
+        assert_eq!(m.sync_lifecycle(true, || {}), PingAction::Nothing);
+        assert!(!m.running() && m.live_workers() == 0);
+        // Saved choice "on": the lifecycle starts it on a ping page as before.
+        m.set_user_stopped(false);
+        assert_eq!(m.sync_lifecycle(true, || {}), PingAction::Start);
+        m.stop();
+        assert!(wait_until(Duration::from_secs(2), || m.live_workers() == 0));
     }
 
     /// Harmless live test: a few ICMP echoes to a public resolver. Run with

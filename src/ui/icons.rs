@@ -4,7 +4,7 @@
 //! Coordinates are Lucide's 24 x 24 viewBox, scaled to the target rect
 //! (16 pt in the sidebar) with a 1.5 pt stroke. Arcs from the SVG paths are
 //! written as centre + start/end angle (degrees, y down, increasing =
-//! clockwise on screen). Declared from `chrome.rs` (the only user).
+//! clockwise on screen). Used by the sidebar and the Overview stat cards.
 //!
 //! | Icon        | Lucide icon      |
 //! |-------------|------------------|

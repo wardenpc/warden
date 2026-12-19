@@ -35,6 +35,9 @@ impl WardenApp {
     }
 
     fn older_reload(&mut self) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         if self.older.loading {
             return;
         }

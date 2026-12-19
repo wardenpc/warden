@@ -10,6 +10,8 @@
 #   ... -Pages overview,biosguide -Demo hwchange,bios -Prefix demo-     (states a scratch folder can't reach)
 #   ... -Pages biosguide -Scroll 99999 -Prefix end-                      (the end of a page)
 #   ... -Backdrop auto -Prefix glass-                                    (Windows' backdrop, as shipped)
+#   ... -Scale 1.5 -Size 860x580 -Prefix s150-                           (150% display scaling; size stays in points)
+#   ... -Pages tweaks -Keys "Tab*8" -Prefix keys-                         (keyboard focus after 8 Tab presses)
 #
 # Demo states (WARDEN_DEV_DEMO; bench, welcome and whatsnew write to the scratch folder): hwchange, migration, bios,
 # welcome, whatsnew, tour or tourN (step N; pass that step's page in -Pages), bench (imports
@@ -45,7 +47,9 @@ param(
     [int] $Timeout = 240,
     [string] $Demo = "",
     [string] $Scroll = "",
-    [string] $Backdrop = "none"
+    [string] $Backdrop = "none",
+    [string] $Scale = "",
+    [string] $Keys = ""
 )
 $ErrorActionPreference = "Stop"
 $Exe = (Resolve-Path $Exe).Path
@@ -85,6 +89,8 @@ $psi.EnvironmentVariables["WARDEN_DEV_SHOT_WAIT"] = "$Wait"
 if ($Pages) { $psi.EnvironmentVariables["WARDEN_DEV_SHOT_PAGES"] = $Pages }
 if ($Demo) { $psi.EnvironmentVariables["WARDEN_DEV_DEMO"] = $Demo }
 if ($Scroll) { $psi.EnvironmentVariables["WARDEN_DEV_SCROLL"] = $Scroll }
+if ($Scale) { $psi.EnvironmentVariables["WARDEN_DEV_SCALE"] = $Scale }
+if ($Keys) { $psi.EnvironmentVariables["WARDEN_DEV_KEYS"] = $Keys }
 $p = [System.Diagnostics.Process]::Start($psi)
 if (-not $p.WaitForExit($Timeout * 1000)) {
     Stop-Process -Id $p.Id -Force

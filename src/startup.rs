@@ -397,6 +397,26 @@ fn protected_reason(name: &str, command: &str) -> Option<&'static str> {
     })
 }
 
+/// A short note for well-known Microsoft entries people often ask about,
+/// shown on hover in Startup apps. Matched on the program's file name only.
+pub fn known_note(e: &StartupEntry) -> Option<&'static str> {
+    let path = e.exe_path.as_deref().unwrap_or(&e.command);
+    let file = path.trim().trim_matches('"').rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    let file = file.split_whitespace().next().unwrap_or("").trim_matches('"');
+    match file {
+        "onedrive.exe" => Some(
+            "OneDrive. Turning this off only stops it opening with Windows: your files stay where they are, \
+             and syncing pauses until you open OneDrive yourself.",
+        ),
+        "msedge.exe" => Some(
+            "Microsoft Edge starting in the background so it opens faster (Startup boost). Turning it off is \
+             safe. Edge has its own switch, under Settings > System and performance > Startup boost, and may \
+             turn this entry back on while that is on.",
+        ),
+        _ => None,
+    }
+}
+
 /// Resolve a bare program name (no directory) against the Windows folders.
 fn resolve_bare(exe: &str) -> Option<PathBuf> {
     let root = std::env::var_os("SystemRoot").map(PathBuf::from)?;
@@ -849,6 +869,28 @@ pub(crate) fn older_record_restore_user(id: &str, recorded: &str) -> crate::lega
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_notes_match_the_program_file_name_only() {
+        let entry = |exe: Option<&str>, command: &str| StartupEntry {
+            id: "x".into(),
+            name: "x".into(),
+            command: command.into(),
+            exe_path: exe.map(String::from),
+            location: StartupLocation::RunUser,
+            enabled: true,
+            exe_exists: Some(true),
+            protected: None,
+            uncertain: None,
+            needs_admin: false,
+        };
+        let od = entry(Some(r"C:\Users\a\AppData\Local\Microsoft\OneDrive\OneDrive.exe"), "");
+        assert!(known_note(&od).unwrap().starts_with("OneDrive."));
+        let edge = entry(None, r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --no-startup-window"#);
+        assert!(known_note(&edge).unwrap().contains("Startup boost"));
+        assert!(known_note(&entry(Some(r"C:\Tools\notonedrive.exe"), "")).is_none());
+        assert!(known_note(&entry(Some(r"C:\OneDrive.exe.bak\other.exe"), "")).is_none());
+    }
+
     use super::*;
     use std::collections::HashMap;
 

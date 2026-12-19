@@ -30,6 +30,7 @@ impl WardenApp {
         let plans_loading = self.readiness_facts_loading();
         let monitors: Option<Vec<Monitor>> = self.display_report().map(|r| r.monitors.clone());
         let read_only = self.settings.read_only;
+        let unreadable = self.settings.unreadable;
         let mut exp = self.settings.expectations.clone();
         let mut close = false;
 
@@ -53,7 +54,9 @@ impl WardenApp {
                 "Optional. Set only what you care about. Anything left at \u{201C}Not set\u{201D} isn't counted. \
                  Warden compares these with your setup when you run the checklist and never changes the settings.",
             );
-            if read_only {
+            if unreadable {
+                widgets::note(ui, &t, "Warden couldn't read its settings file, so changes here won't be saved.");
+            } else if read_only {
                 widgets::note(ui, &t, "Settings were saved by a newer Warden, so changes here won't be saved.");
             }
 
@@ -154,6 +157,7 @@ fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor) {
         widgets::note(ui, t, format!("({where_})"));
 
         ComboBox::from_id_salt(("exp_res", &m.device_name))
+            .icon(widgets::combo_icon)
             .selected_text(res.map(fmt_res).unwrap_or_else(|| "Resolution: not set".into()))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut res, None, "Not set");
@@ -162,6 +166,7 @@ fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor) {
                 }
             });
         ComboBox::from_id_salt(("exp_hz", &m.device_name))
+            .icon(widgets::combo_icon)
             .selected_text(hz.map(fmt_hz).unwrap_or_else(|| "Refresh rate: not set".into()))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut hz, None, "Not set");
@@ -186,7 +191,7 @@ fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor) {
 }
 
 fn on_off_combo(ui: &mut Ui, id: &str, value: &mut Option<bool>) {
-    ComboBox::from_id_salt(id).selected_text(tri_text(*value)).show_ui(ui, |ui| {
+    ComboBox::from_id_salt(id).icon(widgets::combo_icon).selected_text(tri_text(*value)).show_ui(ui, |ui| {
         ui.selectable_value(value, None, "Not set");
         ui.selectable_value(value, Some(true), "On");
         ui.selectable_value(value, Some(false), "Off");
@@ -207,7 +212,7 @@ fn power_plan_combo(
         None => "Not set".to_string(),
         Some(g) => plan_text(list, g),
     };
-    ComboBox::from_id_salt("exp_power_plan").selected_text(selected).show_ui(ui, |ui| {
+    ComboBox::from_id_salt("exp_power_plan").icon(widgets::combo_icon).selected_text(selected).show_ui(ui, |ui| {
         ui.selectable_value(value, None, "Not set");
         for p in list {
             let mut text = p.label();

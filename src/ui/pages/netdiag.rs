@@ -6,11 +6,13 @@
 //! None of these hold the global one-action busy lock while running.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Align, Color32, Layout, Margin, RichText, Sense, Ui};
 
+use super::super::switch::{pill_switch, PillSwitch};
 use super::super::table::{self, Col};
 use super::super::theme::{semibold, tokens, Theme};
 use super::super::widgets::{
@@ -29,7 +31,8 @@ pub(super) const ADAPTERS_NOTE: &str = "This page only reads. The adapter switch
 /// Page subtitle of Network > Adapters.
 pub(super) const ADAPTERS_SUBTITLE: &str = "Network adapters and their driver settings. This page only reads.";
 use crate::net_bloat::{self, BloatConfig, BloatHandle, BloatPhase, BloatProgress, PhaseResult};
-use crate::net_check::{self, CheckHandle, CheckProgress, Pointer};
+use crate::net_busy::{self, PreCheck};
+use crate::net_check::{self, CheckHandle, CheckProgress, Ipv6State, Pointer};
 use crate::net_trace::{self, TraceHandle, TraceProgress};
 use crate::netreport::{self, BloatInput, PingInput, ReportInput, Source};
 
@@ -45,10 +48,17 @@ const DEFAULT_DOWN_CAP: Option<u32> = Some(100);
 const DEFAULT_UP_CAP: Option<u32> = Some(20);
 /// The bufferbloat prober sends one echo every 200 ms.
 const BLOAT_SAMPLES_PER_SEC: usize = 5;
-const PHASES: [BloatPhase; 3] = [BloatPhase::Idle, BloatPhase::Download, BloatPhase::Upload];
+const PHASES: [BloatPhase; 4] = [BloatPhase::Idle, BloatPhase::Download, BloatPhase::Upload, BloatPhase::Both];
 
 /// How long app shutdown waits for a cancelled bufferbloat test to stop its curl children.
 const SHUTDOWN_WAIT: Duration = Duration::from_millis(2500);
+
+/// The test a busy pre-check is in front of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreFor {
+    Conn,
+    Bloat,
+}
 
 /// Adapter inventory slot filled by a background thread.
 #[derive(Default)]
@@ -65,6 +75,12 @@ pub(in crate::ui) struct NetDiagState {
     conn: Arc<Mutex<CheckProgress>>,
     conn_handle: Option<CheckHandle>,
 
+    // Busy pre-check (0.9): runs before the connection check or the bufferbloat test.
+    pre: Arc<Mutex<PreCheck>>,
+    /// The test the pre-check is in front of (None: no pre-check pending).
+    pre_for: Option<PreFor>,
+    pre_cancel: Arc<AtomicBool>,
+
     // Traceroute
     trace_input: String,
     trace_max_hops: u8,
@@ -75,6 +91,8 @@ pub(in crate::ui) struct NetDiagState {
     bloat_secs: u32,
     bloat_down: Option<u32>,
     bloat_up: Option<u32>,
+    /// Run the combined (download and upload at once) phase.
+    bloat_combined: bool,
     bloat: Arc<Mutex<BloatProgress>>,
     bloat_handle: Option<BloatHandle>,
     /// Configuration shown in the consent modal; started once it is accepted.
@@ -120,6 +138,9 @@ impl Default for NetDiagState {
             conn_public: net_check::DEFAULT_PUBLIC.to_string(),
             conn: Arc::new(Mutex::new(CheckProgress::default())),
             conn_handle: None,
+            pre: Arc::new(Mutex::new(PreCheck::default())),
+            pre_for: None,
+            pre_cancel: Arc::new(AtomicBool::new(false)),
             trace_input: DEFAULT_TRACE_TARGET.to_string(),
             trace_max_hops: DEFAULT_MAX_HOPS,
             trace: Arc::new(Mutex::new(TraceProgress::default())),
@@ -127,6 +148,7 @@ impl Default for NetDiagState {
             bloat_secs: DEFAULT_PHASE_SECS,
             bloat_down: DEFAULT_DOWN_CAP,
             bloat_up: DEFAULT_UP_CAP,
+            bloat_combined: false, // opt-in: it roughly doubles the data a test uses
             bloat: Arc::new(Mutex::new(BloatProgress::default())),
             bloat_handle: None,
             bloat_pending: None,
@@ -144,6 +166,7 @@ impl NetDiagState {
             phase_secs: self.bloat_secs.clamp(5, 15),
             down_limit_mbps: self.bloat_down,
             up_limit_mbps: self.bloat_up,
+            combined: self.bloat_combined,
             ..Default::default()
         }
     }
@@ -157,6 +180,7 @@ impl WardenApp {
     /// Network > Connection diagnostics.
     pub(in crate::ui) fn connection_section(&mut self, ui: &mut Ui) {
         // Each card names itself: no overline repeating its title.
+        self.pre_poll();
         self.conn_card(ui);
         self.trace_card(ui);
         self.bloat_card(ui);
@@ -169,6 +193,9 @@ impl WardenApp {
 
     /// Navigated to Adapters: load adapter info once; `force` (Refresh) reloads it.
     pub(in crate::ui) fn netdiag_enter(&mut self, force: bool) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         if force || !self.diag.adapters_requested {
             self.diag.adapters_requested = true;
             self.refresh_adapters();
@@ -178,6 +205,7 @@ impl WardenApp {
     /// App is closing: cancel traceroute / bufferbloat (the bufferbloat worker kills
     /// its curl children; wait briefly so none outlive the app).
     pub(in crate::ui) fn netdiag_shutdown(&mut self) {
+        self.diag.pre_cancel.store(true, Ordering::SeqCst);
         if let Some(h) = self.diag.conn_handle.take() {
             h.cancel();
         }
@@ -202,21 +230,133 @@ impl WardenApp {
     // -----------------------------------------------------------------------
 
     fn start_conn(&mut self) {
-        let public = self.diag.conn_public.trim().to_string();
-        if public.is_empty() {
+        if self.diag.conn_public.trim().is_empty() {
             self.toast(false, "Enter a hostname or IP address for the public endpoint");
             return;
         }
         if lock(&self.diag.conn).running {
             return;
         }
+        self.pre_begin(PreFor::Conn);
+    }
+
+    /// After the pre-check (or "Run anyway"): the connection check itself.
+    fn start_conn_now(&mut self, pre: Option<PreCheck>) {
+        let public = self.diag.conn_public.trim().to_string();
+        if public.is_empty() || lock(&self.diag.conn).running {
+            return;
+        }
         if let Some(old) = self.diag.conn_handle.take() {
             old.cancel();
         }
         let ctx = self.ctx.clone();
-        let h =
-            net_check::start(self.diag.conn_secs, &public, Arc::clone(&self.diag.conn), move || ctx.request_repaint());
+        let h = net_check::start(self.diag.conn_secs, &public, pre, Arc::clone(&self.diag.conn), move || {
+            ctx.request_repaint()
+        });
         self.diag.conn_handle = Some(h);
+    }
+
+    // -----------------------------------------------------------------------
+    // Busy pre-check (0.9)
+    // -----------------------------------------------------------------------
+
+    /// Sample this PC's traffic for a few seconds before `test` starts.
+    fn pre_begin(&mut self, test: PreFor) {
+        if self.diag.pre_for.is_some() {
+            return;
+        }
+        self.diag.pre_cancel.store(true, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.diag.pre_cancel = Arc::clone(&cancel);
+        self.diag.pre_for = Some(test);
+        let ctx = self.ctx.clone();
+        net_busy::start_precheck(Arc::clone(&self.diag.pre), cancel, move || ctx.request_repaint());
+    }
+
+    /// Each frame: a quiet pre-check starts its test; a busy one waits for the user.
+    fn pre_poll(&mut self) {
+        let Some(test) = self.diag.pre_for else { return };
+        let p = lock(&self.diag.pre).clone();
+        if !p.finished {
+            return;
+        }
+        if p.cancelled {
+            self.diag.pre_for = None;
+        } else if !p.busy() {
+            self.pre_proceed(test, p);
+        }
+    }
+
+    fn pre_proceed(&mut self, test: PreFor, p: PreCheck) {
+        self.diag.pre_for = None;
+        match test {
+            PreFor::Conn => self.start_conn_now(Some(p)),
+            PreFor::Bloat => self.open_bloat_confirm(),
+        }
+    }
+
+    /// The pre-check in front of `test`, inside its card: a timer while it
+    /// runs, then (only when busy) the warning with Run anyway / Cancel.
+    fn pre_ui(&mut self, ui: &mut Ui, test: PreFor) {
+        if self.diag.pre_for != Some(test) {
+            return;
+        }
+        let t = self.theme;
+        let p = lock(&self.diag.pre).clone();
+        let (mut go, mut stop) = (false, false);
+        if !p.finished {
+            ui.horizontal_wrapped(|ui| {
+                widgets::muted(
+                    ui,
+                    &t,
+                    format!(
+                        "Checking whether this PC is downloading or uploading… {:.0} of {} s",
+                        p.elapsed_s.floor(),
+                        net_busy::PRECHECK_SECS
+                    ),
+                );
+                if ui.add(secondary_button(&t, "Cancel")).clicked() {
+                    stop = true;
+                }
+            });
+        } else if p.busy() {
+            let r = p.rate.unwrap_or_default();
+            widgets::callout_with(ui, &t, Tone::Warning, Some("Your connection is busy"), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "This PC is downloading about {} and uploading about {} right now. A test run now \
+                             mostly measures that traffic, not your connection.",
+                            net_busy::fmt_mbps(r.down_mbps),
+                            net_busy::fmt_mbps(r.up_mbps)
+                        ))
+                        .color(t.text),
+                    )
+                    .wrap(),
+                );
+                if !p.hints.is_empty() {
+                    ui.label(RichText::new("Likely sources").color(t.text_muted));
+                    for h in &p.hints {
+                        widgets::bullet(ui, &t, &h.text(), t.warning);
+                    }
+                }
+                widgets::muted(ui, &t, net_busy::ALSO_CHECK);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(secondary_button(&t, "Run anyway")).clicked() {
+                        go = true;
+                    }
+                    if ui.add(secondary_button(&t, "Cancel")).clicked() {
+                        stop = true;
+                    }
+                });
+            });
+        }
+        if stop {
+            self.diag.pre_cancel.store(true, Ordering::SeqCst);
+            self.diag.pre_for = None;
+        } else if go {
+            self.pre_proceed(test, p);
+        }
     }
 
     fn conn_card(&mut self, ui: &mut Ui) {
@@ -226,6 +366,7 @@ impl WardenApp {
         let mut start = false;
         let mut cancel = false;
         let reading = (p.finished && p.error.is_none() && !p.public_samples.is_empty()).then(|| p.reading());
+        let pre_active = self.diag.pre_for.is_some();
 
         card(ui, &t, |ui| {
             header_row(
@@ -234,8 +375,11 @@ impl WardenApp {
                     card_title(ui, &t, "Connection check");
                     if let Some(r) = &reading {
                         let (label, tone) = match r.pointer {
-                            Pointer::Steady => ("Steady", Tone::Success),
+                            Pointer::Steady => ("Looks healthy", Tone::Success),
                             Pointer::HomeNetwork => ("Home network", Tone::Warning),
+                            Pointer::Busy => ("Busy connection", Tone::Warning),
+                            Pointer::Isp => ("ISP", Tone::Warning),
+                            Pointer::Route => ("Route", Tone::Warning),
                             Pointer::BeyondRouter => ("Beyond your router", Tone::Warning),
                             Pointer::Unclassified => ("Unsteady", Tone::Warning),
                             Pointer::RouterSilent => ("Router silent", Tone::Muted),
@@ -253,7 +397,10 @@ impl WardenApp {
                     } else {
                         "Run"
                     };
-                    if ui.add_enabled(!running, primary_button(&t, label)).clicked() {
+                    let r = ui.add_enabled(!running && !pre_active, primary_button(&t, label)).on_disabled_hover_text(
+                        if running { "The check is running" } else { "Another test is starting" },
+                    );
+                    if r.clicked() {
                         start = true;
                     }
                     if running && ui.add(secondary_button(&t, "Stop")).clicked() {
@@ -264,9 +411,10 @@ impl WardenApp {
             widgets::note(
                 ui,
                 &t,
-                "Pings your router and a public endpoint at the same time (ICMP echo, one each every 0.5 s). Trouble \
-                 at the router points to your home network; trouble only beyond it points to your ISP or the route. \
-                 It does not measure game servers.",
+                "Pings your router and a public endpoint at the same time (ICMP echo, one each every 0.5 s), and \
+                 your ISP's first router once a second, found with a short traceroute. Also checks IPv6 and this \
+                 PC's own traffic. Then gives one verdict: home network, busy connection, ISP, route, or healthy. \
+                 It only reads, and does not measure game servers.",
             );
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Length").color(t.text_muted));
@@ -287,9 +435,18 @@ impl WardenApp {
                 );
             });
 
+            self.pre_ui(ui, PreFor::Conn);
             if running {
                 progress_strip(ui, &t);
-                widgets::note(ui, &t, format!("{:.0} of {} s…", p.elapsed_s(), p.secs));
+                let elapsed = p.elapsed_s().floor() as u32;
+                let route = if !p.route_done {
+                    " · finding the route"
+                } else if p.isp_hop.is_some() {
+                    ""
+                } else {
+                    " · ISP's first router not found"
+                };
+                widgets::note(ui, &t, format!("{} of {}{route}", mmss(elapsed), mmss(p.secs)));
             }
             if let Some(e) = &p.error {
                 widgets::error_line(ui, &t, e, "Check the endpoint name, then run again.");
@@ -324,11 +481,25 @@ impl WardenApp {
                         );
                     }
                 }
+                if let (Some(label), Some(s)) = (p.isp_label_on_screen(), p.isp_stats()) {
+                    if s.sent > 0 {
+                        row(ui, format!("ISP's first router ({label})"), &s);
+                    }
+                }
                 let name = match &p.public_ip {
                     Some(ip) if ip != &p.public => format!("{} ({ip})", p.public),
                     _ => p.public.clone(),
                 };
                 row(ui, name, &p.public_stats());
+                if let Some(tr) = p.traffic_summary() {
+                    widgets::labelled_line(ui, &t, "This PC's traffic", &tr.text());
+                }
+                if let Some(line) = p.ipv6_line().filter(|_| p.ipv6 != Ipv6State::NotChecked) {
+                    widgets::muted(ui, &t, line);
+                }
+            }
+            if p.pre.as_ref().is_some_and(|x| x.busy()) {
+                widgets::muted(ui, &t, "Started with Run anyway while the connection was busy.");
             }
             if let Some(r) = &reading {
                 ui.add_space(4.0);
@@ -343,8 +514,38 @@ impl WardenApp {
                     ui,
                     &t,
                     "Warden's heuristics: jitter above 3 ms at the router or 5 ms beyond it, two or more spikes, or a \
-                     no-reply rate clearly above 1%. Some endpoints and routers limit ping, which can look like loss.",
+                     no-reply rate clearly above 1%. Some endpoints and routers limit ping, which can look like loss. \
+                     Busy: this PC above 2 Mb/s down or 1 Mb/s up for at least a quarter of the check.",
                 );
+            }
+            if !p.route.is_empty() {
+                egui::CollapsingHeader::new(RichText::new("Route (short traceroute)").color(t.text))
+                    .id_salt("conn_route")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        for h in &p.route {
+                            let avg = {
+                                let ok: Vec<f64> = h.rtts.iter().flatten().copied().collect();
+                                (!ok.is_empty()).then(|| ok.iter().sum::<f64>() / ok.len() as f64)
+                            };
+                            let mut text = match (&h.addr, &h.hostname) {
+                                (Some(a), Some(n)) => format!("{a} ({n}), {}", fmt_ms(avg)),
+                                (Some(a), None) => format!("{a}, {}", fmt_ms(avg)),
+                                _ => "no answer (normal: many routers ignore ping)".to_string(),
+                            };
+                            if p.isp_hop.as_ref().is_some_and(|(ttl, _)| *ttl == h.ttl) {
+                                text.push_str(" · ISP's first router");
+                            } else if h.ttl == 1 && h.addr.is_some() && h.addr == p.router {
+                                text.push_str(" · your router");
+                            } else if h.reached {
+                                text.push_str(" · the endpoint");
+                            }
+                            widgets::labelled_line(ui, &t, &format!("{}", h.ttl), &text);
+                        }
+                        if let Some(e) = &p.route_error {
+                            widgets::muted(ui, &t, e);
+                        }
+                    });
             }
             egui::CollapsingHeader::new(RichText::new("Where latency comes from").color(t.text))
                 .id_salt("conn_layers")
@@ -509,9 +710,10 @@ impl WardenApp {
         let secs = cfg.phase_secs;
         let lines = vec![
             format!(
-                "Measures ping to {} for {secs} s idle, then {secs} s while downloading, then {secs} s while uploading (about {} s in total)",
+                "Measures ping to {} for {secs} s idle, then {secs} s while downloading, then {secs} s while uploading{} (about {} s in total)",
                 cfg.ping_target,
-                secs * 3
+                if cfg.combined { format!(", then {secs} s while doing both at once") } else { String::new() },
+                secs * net_bloat::phase_count(&cfg)
             ),
             "Load is generated with Windows' built-in curl.exe against speed.cloudflare.com".to_string(),
             format!("Download cap: {}, upload cap: {}", cap_label(cfg.down_limit_mbps), cap_label(cfg.up_limit_mbps)),
@@ -541,9 +743,18 @@ impl WardenApp {
 
     fn bloat_card(&mut self, ui: &mut Ui) {
         let t = self.theme;
+        // Test builds only (WARDEN_DEV_DEMO=bloat): a finished sample run, so the
+        // results can be checked on screen without loading a real line.
+        #[cfg(feature = "test-instance")]
+        if super::super::devtools::demo("bloat") && self.diag.bloat_handle.is_none() {
+            let mut b = lock(&self.diag.bloat);
+            if !b.finished {
+                *b = demo_bloat();
+            }
+        }
         let p = lock(&self.diag.bloat).clone();
         let running = p.running;
-        let busy = self.busy.is_some();
+        let busy = self.busy.is_some() || self.diag.pre_for.is_some();
         let run_cfg = self.diag.bloat_cfg.clone();
         let mut run = false;
         let mut cancel = false;
@@ -576,6 +787,7 @@ impl WardenApp {
                 &t,
                 "Compares your ping at idle with your ping while the connection is fully loaded. Large increases cause lag spikes in games.",
             );
+            self.pre_ui(ui, PreFor::Bloat);
 
             egui::CollapsingHeader::new(RichText::new("What is bufferbloat and what does this test do?").color(t.text))
                 .id_salt("bloat_explanation")
@@ -606,6 +818,15 @@ impl WardenApp {
                         }
                     }
                 });
+                setting_row(ui, &t, "Combined phase", |ui| {
+                    let on = self.diag.bloat_combined;
+                    let r = pill_switch(ui, &t, PillSwitch::new(on, "Combined phase").enabled(!running))
+                        .on_hover_text("A last phase that downloads and uploads at the same time. It uses the same caps and data limits, so turning it off halves the data the test uses.");
+                    if r.clicked() {
+                        self.diag.bloat_combined = !on;
+                    }
+                    widgets::note(ui, &t, "Download and upload at once");
+                });
             });
             widgets::muted(ui, &t, data_usage_line(&self.diag.bloat_config()));
             if self.diag.bloat_down.is_some() || self.diag.bloat_up.is_some() {
@@ -617,13 +838,16 @@ impl WardenApp {
             }
 
             let phase_secs = run_cfg.as_ref().map(|c| c.phase_secs).unwrap_or(self.diag.bloat_secs).clamp(5, 15);
+            let phases = shown_phases(
+                p.both.is_some() || run_cfg.as_ref().map(|c| c.combined).unwrap_or(self.diag.bloat_combined),
+            );
 
             if running {
-                phase_indicator(ui, &t, &p, phase_secs);
+                phase_indicator(ui, &t, &p, phase_secs, phases);
             }
 
             if !p.live.is_empty() {
-                bloat_graph(ui, &t, &p.live, phase_secs);
+                bloat_graph(ui, &t, &p.live, phase_secs, phases);
             }
 
             if let Some(e) = &p.error {
@@ -638,7 +862,7 @@ impl WardenApp {
 
             if p.idle.is_some() || p.download.is_some() || p.upload.is_some() {
                 ui.add_space(2.0);
-                bloat_results(ui, &t, &p);
+                bloat_results(ui, &t, &p, phases);
             }
 
             for n in &p.notes {
@@ -658,7 +882,7 @@ impl WardenApp {
             }
         }
         if run {
-            self.open_bloat_confirm();
+            self.pre_begin(PreFor::Bloat);
         }
     }
 
@@ -1006,6 +1230,11 @@ fn bloat_start_confirmed(app: &mut WardenApp) {
 // Rendering helpers
 // ---------------------------------------------------------------------------
 
+/// "1:05".
+fn mmss(s: u32) -> String {
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
 /// Thin animated bar for work of unknown length.
 fn progress_strip(ui: &mut Ui, t: &Theme) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
@@ -1116,6 +1345,7 @@ fn phase_name(p: BloatPhase) -> &'static str {
         BloatPhase::Idle => "Idle",
         BloatPhase::Download => "Download",
         BloatPhase::Upload => "Upload",
+        BloatPhase::Both => "Down + up",
     }
 }
 
@@ -1124,14 +1354,25 @@ fn phase_color(t: &Theme, p: BloatPhase) -> Color32 {
         BloatPhase::Idle => t.graph_secondary,
         BloatPhase::Download => t.graph_primary,
         BloatPhase::Upload => t.warning,
+        // Purple: apart from the idle blue, download accent and upload orange in every theme.
+        BloatPhase::Both => super::super::theme::mix(t.danger, t.info, 0.5),
     }
 }
 
-fn phase_indicator(ui: &mut Ui, t: &Theme, p: &BloatProgress, phase_secs: u32) {
+/// Phases a run shows: the combined phase only when it runs (or ran).
+fn shown_phases(combined: bool) -> &'static [BloatPhase] {
+    if combined {
+        &PHASES
+    } else {
+        &PHASES[..3]
+    }
+}
+
+fn phase_indicator(ui: &mut Ui, t: &Theme, p: &BloatProgress, phase_secs: u32, phases: &[BloatPhase]) {
     let current = p.phase.map(phase_pos);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        for (i, ph) in PHASES.iter().enumerate() {
+        for (i, ph) in phases.iter().enumerate() {
             let name = phase_name(*ph);
             match current {
                 Some(c) if c == i => {
@@ -1166,10 +1407,10 @@ fn phase_pos(p: BloatPhase) -> usize {
     PHASES.iter().position(|x| *x == p).unwrap_or(0)
 }
 
-fn bloat_graph(ui: &mut Ui, t: &Theme, live: &[(BloatPhase, Option<f64>)], phase_secs: u32) {
-    let len = live.len().max(expected_samples(phase_secs));
-    let series_values: Vec<Vec<Option<f64>>> = PHASES.iter().map(|ph| phase_series(live, *ph, len)).collect();
-    let series: Vec<Series<'_>> = PHASES
+fn bloat_graph(ui: &mut Ui, t: &Theme, live: &[(BloatPhase, Option<f64>)], phase_secs: u32, phases: &[BloatPhase]) {
+    let len = live.len().max(expected_samples(phase_secs, phases.len()));
+    let series_values: Vec<Vec<Option<f64>>> = phases.iter().map(|ph| phase_series(live, *ph, len)).collect();
+    let series: Vec<Series<'_>> = phases
         .iter()
         .zip(series_values.iter())
         .map(|(ph, v)| Series { values: v, color: phase_color(t, *ph), loss_ticks: false })
@@ -1184,7 +1425,7 @@ fn bloat_graph(ui: &mut Ui, t: &Theme, live: &[(BloatPhase, Option<f64>)], phase
     let lost = live.iter().filter(|(_, r)| r.is_none()).count();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
-        for ph in PHASES {
+        for &ph in phases {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (r, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
@@ -1197,27 +1438,39 @@ fn bloat_graph(ui: &mut Ui, t: &Theme, live: &[(BloatPhase, Option<f64>)], phase
     });
 }
 
-/// Per-phase results: metric rows against Idle / Download / Upload columns,
-/// hairline-separated, phase names in their graph colours.
-fn bloat_results(ui: &mut Ui, t: &Theme, p: &BloatProgress) {
-    let cols: [Option<&PhaseResult>; 3] = [p.idle.as_ref(), p.download.as_ref(), p.upload.as_ref()];
+/// Download / upload speed of one phase column (`i` = position in [`PHASES`]):
+/// the combined phase has both, the single-direction phases one each.
+fn speed_cell(r: &PhaseResult, i: usize, upload: bool) -> String {
+    match (PHASES.get(i), upload) {
+        (Some(BloatPhase::Download), false) | (Some(BloatPhase::Both), false) => fmt_mbps(r.throughput_mbps),
+        (Some(BloatPhase::Upload), true) => fmt_mbps(r.throughput_mbps),
+        (Some(BloatPhase::Both), true) => fmt_mbps(r.upload_mbps),
+        _ => "n/a".into(),
+    }
+}
+
+/// Per-phase results: metric rows against Idle / Download / Upload (/ Down + up)
+/// columns, hairline-separated, phase names in their graph colours.
+fn bloat_results(ui: &mut Ui, t: &Theme, p: &BloatProgress, phases: &[BloatPhase]) {
+    let all: [Option<&PhaseResult>; 4] = [p.idle.as_ref(), p.download.as_ref(), p.upload.as_ref(), p.both.as_ref()];
+    let cols = &all[..phases.len()];
     type Cell = fn(&PhaseResult, usize) -> (String, bool);
-    let rows: [(&str, Cell); 6] = [
+    let rows: [(&str, Cell); 7] = [
         ("Median", |r, _| (fmt_ms(r.median_ms), false)),
         ("95th percentile", |r, _| (fmt_ms(r.p95_ms), false)),
         ("Jitter", |r, _| (if r.median_ms.is_some() { format!("{:.1} ms", r.jitter_ms) } else { "n/a".into() }, false)),
         ("Loss", |r, _| (format!("{:.0}%", r.loss_pct), r.loss_pct > 0.0)),
-        ("Throughput", |r, i| (if i == 0 { "n/a".into() } else { fmt_mbps(r.throughput_mbps) }, false)),
+        ("Download speed", |r, i| (speed_cell(r, i, false), false)),
+        ("Upload speed", |r, i| (speed_cell(r, i, true), false)),
         ("Samples", |r, _| (r.samples.to_string(), false)),
     ];
+    let mut widths = vec![table::flex(1.0, 120.0)];
+    widths.extend(phases.iter().map(|_| table::flex(1.0, 84.0)));
     list_block(ui, t, |ui| {
-        let w = table::layout(
-            ui,
-            &[table::flex(1.0, 120.0), table::flex(1.0, 90.0), table::flex(1.0, 90.0), table::flex(1.0, 90.0)],
-        );
+        let w = table::layout(ui, &widths);
         list_header_with(ui, t, &w, |i, ui| {
             if i > 0 {
-                let ph = PHASES[i - 1];
+                let ph = phases[i - 1];
                 ui.label(RichText::new(phase_name(ph)).font(semibold(13.0)).color(phase_color(t, ph)));
             }
         });
@@ -1230,7 +1483,7 @@ fn bloat_results(ui: &mut Ui, t: &Theme, p: &BloatProgress) {
                     ui.label(RichText::new(label).color(t.text_muted));
                     return;
                 }
-                match cols[i - 1] {
+                match cols.get(i - 1).copied().flatten() {
                     Some(r) => {
                         let (text, warn) = cell(r, i - 1);
                         ui.label(RichText::new(text).color(if warn { t.warning } else { t.text }));
@@ -1256,9 +1509,19 @@ fn grade_block(ui: &mut Ui, t: &Theme, p: &BloatProgress) {
                     if let Some(a) = p.added_ms {
                         ui.label(RichText::new(format!("+{a:.0} ms under load")).font(semibold(14.0)).color(t.text));
                     }
+                    if let Some(a) = p.added_p95_ms {
+                        ui.label(
+                            RichText::new(format!("+{a:.0} ms at the 95th percentile (the slowest 1 in 20 pings)"))
+                                .size(12.5)
+                                .color(t.text_muted),
+                        );
+                    }
                     ui.label(RichText::new(grade_blurb(g)).size(12.5).color(t.text_muted));
                 });
             });
+            if p.may_understate {
+                widgets::note(ui, t, UNDERSTATE_NOTE);
+            }
         }
         None => {
             let why = if p.cancelled {
@@ -1270,6 +1533,49 @@ fn grade_block(ui: &mut Ui, t: &Theme, p: &BloatProgress) {
             };
             widgets::muted(ui, t, why);
         }
+    }
+}
+
+/// Under the grade when the line may not have been full in a graded phase.
+const UNDERSTATE_NOTE: &str = "The line may not have been fully loaded, so this grade may understate bufferbloat. \
+     Real bufferbloat can be the same or worse; the notes below say why.";
+
+/// `WARDEN_DEV_DEMO=bloat`: a finished run with every phase, a p95 rise and the
+/// "may understate" caveat (display only; nothing is measured or saved).
+#[cfg(feature = "test-instance")]
+fn demo_bloat() -> BloatProgress {
+    let ph = |median: f64, p95: f64, down: Option<f64>, up: Option<f64>| PhaseResult {
+        median_ms: Some(median),
+        p95_ms: Some(p95),
+        jitter_ms: 1.8,
+        loss_pct: 0.0,
+        samples: 40,
+        throughput_mbps: down,
+        upload_mbps: up,
+    };
+    let mut live = Vec::new();
+    for (phase, base) in
+        [(BloatPhase::Idle, 12.0), (BloatPhase::Download, 48.0), (BloatPhase::Upload, 95.0), (BloatPhase::Both, 120.0)]
+    {
+        for i in 0..40 {
+            live.push((phase, Some(base + (i % 7) as f64 * 3.0)));
+        }
+    }
+    BloatProgress {
+        finished: true,
+        idle: Some(ph(12.0, 18.0, None, None)),
+        download: Some(ph(48.0, 66.0, Some(96.4), None)),
+        upload: Some(ph(95.0, 131.0, Some(19.1), None)),
+        both: Some(ph(120.0, 158.0, Some(61.0), Some(18.7))),
+        grade: Some("C".into()),
+        added_ms: Some(108.0),
+        added_p95_ms: Some(140.0),
+        may_understate: true,
+        live,
+        notes: vec!["Download load reached your 100 Mbps speed cap, so the line itself may not have been full. \
+             Bufferbloat may be understated; a higher cap or no cap tests it fully."
+            .into()],
+        ..Default::default()
     }
 }
 
@@ -1299,7 +1605,11 @@ fn adapter_block(ui: &mut Ui, t: &Theme, i: usize, a: &AdapterInfo) {
         Kv::new("Status", one(&a.status)),
         Kv::new("Link speed", a.link_speed.clone()),
         Kv::new("Media", a.media.clone()),
-        Kv::new("Duplex", a.duplex.clone()),
+        // Wi-Fi shares the air and is half duplex by design; "Half" there isn't a fault.
+        Kv::new(
+            "Duplex",
+            if a.media.as_deref() == Some("Wi-Fi") { Some("Not used by Wi-Fi".into()) } else { a.duplex.clone() },
+        ),
         Kv::new("MAC", a.mac.clone()),
         Kv::new("IPv4", many(&a.ipv4)),
         Kv::new("IPv6", many(&a.ipv6)),
@@ -1414,9 +1724,9 @@ fn fmt_mbps(v: Option<f64>) -> String {
     }
 }
 
-/// Samples a full test produces (graph width), three phases at 5 samples/s.
-fn expected_samples(phase_secs: u32) -> usize {
-    3 * phase_secs.clamp(5, 15) as usize * BLOAT_SAMPLES_PER_SEC
+/// Samples a full test produces (graph width): `phases` phases at 5 samples/s.
+fn expected_samples(phase_secs: u32, phases: usize) -> usize {
+    phases * phase_secs.clamp(5, 15) as usize * BLOAT_SAMPLES_PER_SEC
 }
 
 /// One phase's samples on the shared time axis (other phases and padding = gaps).
@@ -1499,10 +1809,28 @@ mod tests {
         assert_eq!(cfg.phase_secs, 8);
         assert_eq!(cfg.down_limit_mbps, Some(100));
         assert_eq!(cfg.up_limit_mbps, Some(20));
-        // 100 Mbps and 20 Mbps for 8 s (+1 s slack): 112.5 MB + 22.5 MB.
+        // The combined phase is opt-in: it roughly doubles the data a test uses.
+        assert!(!cfg.combined);
         assert_eq!(data_usage_line(&cfg), "Max data this test can use: ~135 MB (113 MB download + 23 MB upload)");
-        let uncapped = BloatConfig { phase_secs: 15, down_limit_mbps: None, up_limit_mbps: None, ..Default::default() };
+        // 100 Mbps and 20 Mbps for 8 s (+1 s slack), alone and in the combined phase:
+        // 2 x 112.5 MB + 2 x 22.5 MB.
+        let both = BloatConfig { combined: true, ..cfg };
+        assert_eq!(data_usage_line(&both), "Max data this test can use: ~270 MB (225 MB download + 45 MB upload)");
+        let mut uncapped =
+            BloatConfig { phase_secs: 15, down_limit_mbps: None, up_limit_mbps: None, ..Default::default() };
+        assert_eq!(
+            data_usage_line(&uncapped),
+            "Max data this test can use: ~1300 MB (1000 MB download + 300 MB upload)"
+        );
+        uncapped.combined = false;
         assert_eq!(data_usage_line(&uncapped), "Max data this test can use: ~650 MB (500 MB download + 150 MB upload)");
+        assert_eq!(shown_phases(true).len(), 4);
+        assert_eq!(shown_phases(false), &PHASES[..3]);
+        let r = PhaseResult { throughput_mbps: Some(90.0), upload_mbps: Some(18.0), ..Default::default() };
+        assert_eq!((speed_cell(&r, 0, false), speed_cell(&r, 0, true)), ("n/a".into(), "n/a".into()));
+        assert_eq!((speed_cell(&r, 1, false), speed_cell(&r, 1, true)), ("90.0 Mbps".into(), "n/a".into()));
+        assert_eq!((speed_cell(&r, 2, false), speed_cell(&r, 2, true)), ("n/a".into(), "90.0 Mbps".into()));
+        assert_eq!((speed_cell(&r, 3, false), speed_cell(&r, 3, true)), ("90.0 Mbps".into(), "18.0 Mbps".into()));
         assert_eq!(fmt_mb(0), "0");
         assert_eq!(fmt_mb(1), "1");
         assert_eq!(fmt_mb(1_000_000), "1");
@@ -1534,8 +1862,9 @@ mod tests {
         assert_eq!(phase_series(&live, BloatPhase::Idle, 4), vec![Some(10.0), None, None, None]);
         assert_eq!(phase_series(&live, BloatPhase::Download, 2), vec![None, None, Some(50.0)]);
         assert_eq!(phase_series(&live, BloatPhase::Upload, 3), vec![None, None, None]);
-        assert_eq!(expected_samples(8), 120);
-        assert_eq!(expected_samples(1), 75);
+        assert_eq!(expected_samples(8, 3), 120);
+        assert_eq!(expected_samples(8, 4), 160);
+        assert_eq!(expected_samples(1, 3), 75);
         assert_eq!(fmt_mbps(Some(94.44)), "94.4 Mbps");
         assert_eq!(fmt_mbps(Some(940.4)), "940 Mbps");
         assert_eq!(fmt_mbps(None), "n/a");

@@ -1,0 +1,43 @@
+# gitleaks configuration for Warden's secret scan (the secret-scan job in
+# .github/workflows/build.yml). It uses gitleaks' own default rules and adds
+# only the exceptions below.
+#
+# Exceptions are for values that are NOT secrets (published test vectors,
+# placeholders). A real credential is never allowlisted: revoke and rotate it,
+# then remove it from the code. Each entry needs a description saying what the
+# value is and why it is safe, is kept as narrow as possible (exact value plus
+# path), and is approved by the owner. Process: docs/security-scanning.md.
+
+title = "Warden gitleaks config"
+
+[extend]
+useDefault = true
+
+# Git's own folder, in case the checked-out-files scan reads it. Commit
+# contents are scanned by the history scan instead.
+[[allowlists]]
+description = "git metadata folder (history is scanned separately)"
+paths = ['''(^|/)\.git/''']
+
+# AWS's documented example credentials (Signature Version 4 test suite and the
+# S3 developer guide). They are public, never valid, and used only as test
+# vectors for the catalogue upload script's request signing.
+[[allowlists]]
+description = "AWS published SigV4 example keys in the R2 publish script's tests"
+condition = "AND"
+paths = ['''(^|/)tools/catalogue/test-publish-r2\.ps1$''']
+regexes = [
+    '''AKIAIOSFODNN7EXAMPLE''',
+    '''AKIDEXAMPLE''',
+    '''wJalrXUtnFEMI/K7MDENG[+/]bPxRfiCYEXAMPLEKEY''',
+]
+
+# The hardware knowledge catalogue's ECDSA P-256 PUBLIC key (a BCRYPT
+# "ECS1" public key blob, base64). It is meant to be public: Warden embeds it
+# to verify catalogue signatures. The private key is never in the repository.
+[[allowlists]]
+description = "Catalogue signature verification public key (ECS1 blob), not a secret"
+condition = "AND"
+regexTarget = "line"
+paths = ['''(^|/)(src/knowledge/sig\.rs|tools/catalogue/(build-index|publish-r2|test-publish-r2)\.ps1)$''']
+regexes = ['''RUNTMSAAAACtlR2\+h\+Lxs2/VBcDaAxlb2XwdrwK00SnVVaSOhSWg4mByML3OhOBq4Pgty9OGnY8MXqD01gn4XHPrjPEuLJ2i''']

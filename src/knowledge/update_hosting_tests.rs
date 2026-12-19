@@ -141,29 +141,29 @@ fn an_update_installs_and_later_releases_fetch_only_changed_shards() {
     let key = TestKey::generate();
     let host = Hosting::start();
     let v5 = shards_with(&[CO]);
-    host.publish(&key, 5, &v5);
+    host.publish(&key, 15, &v5);
 
     let (c5, text) = host.check(&key, &built_in().unwrap(), &root);
     let c5 = c5.expect("installed");
-    assert_eq!(text, "updated to version 5.");
+    assert_eq!(text, "updated to version 15.");
     assert_eq!(c5.setting("curve_optimizer").unwrap().name, "Curve Optimizer (v5)");
     assert_eq!(
         host.take_log(),
         ["index.json".to_string(), "index.sig".into(), shard_path(&v5, "settings.json")],
         "only the changed shard, from its content address"
     );
-    assert_eq!(installed_version(&root, &key), Some(5));
+    assert_eq!(installed_version(&root, &key), Some(15));
 
     // Version 6 changes one more shard: only that one is downloaded.
     let msi = ("menus-msi.json", "\"vendor\": \"msi\"", "\"vendor\":  \"msi\"");
     let v6 = shards_with(&[CO, msi]);
-    host.publish(&key, 6, &v6);
+    host.publish(&key, 16, &v6);
     let (c6, _) = host.check(&key, &c5, &root);
-    assert_eq!(c6.unwrap().version, 6);
+    assert_eq!(c6.unwrap().version, 16);
     assert_eq!(host.take_log(), ["index.json".to_string(), "index.sig".into(), shard_path(&v6, "menus-msi.json")]);
-    assert_eq!(installed_version(&root, &key), Some(6));
+    assert_eq!(installed_version(&root, &key), Some(16));
     let saved: State = serde_json::from_slice(&std::fs::read(root.join("state.json")).unwrap()).unwrap();
-    assert_eq!(saved.result.as_deref(), Some("updated to version 6."));
+    assert_eq!(saved.result.as_deref(), Some("updated to version 16."));
 }
 
 #[test]
@@ -173,11 +173,11 @@ fn stale_cdn_copies_are_rejected_without_breaking_the_cache() {
     let key = TestKey::generate();
     let host = Hosting::start();
     let v5 = shards_with(&[CO]);
-    let (index5, sig5) = host.publish(&key, 5, &v5);
+    let (index5, sig5) = host.publish(&key, 15, &v5);
     let c5 = host.check(&key, &built_in().unwrap(), &root).0.unwrap();
 
     let v6 = shards_with(&[("settings.json", "\"name\": \"Curve Optimizer\"", "\"name\": \"Curve Optimizer (v6)\"")]);
-    let (index6, sig6) = host.publish(&key, 6, &v6);
+    let (index6, sig6) = host.publish(&key, 16, &v6);
 
     // A CDN serving old bytes where the new index points (or a half-finished
     // upload): rejected, nothing installed, version 5 stays.
@@ -187,7 +187,7 @@ fn stale_cdn_copies_are_rejected_without_breaking_the_cache() {
     let (none, text) = host.check(&key, &c5, &root);
     assert!(none.is_none());
     assert!(text.contains("doesn't match the signed index") && text.contains("keeps using"), "{text}");
-    assert_eq!(installed_version(&root, &key), Some(5));
+    assert_eq!(installed_version(&root, &key), Some(15));
     host.put(&new_path, good);
 
     // The same with an index in the layout by name (no paths).
@@ -198,7 +198,7 @@ fn stale_cdn_copies_are_rejected_without_breaking_the_cache() {
     host.put("shards/settings.json", v5["settings.json"].clone());
     let (none, _) = host.check(&key, &c5, &root);
     assert!(none.is_none());
-    assert_eq!(installed_version(&root, &key), Some(5));
+    assert_eq!(installed_version(&root, &key), Some(15));
 
     // New index with the old signature file: rejected.
     host.put("index.json", index6.clone());
@@ -211,12 +211,12 @@ fn stale_cdn_copies_are_rejected_without_breaking_the_cache() {
     host.put("index.sig", [sig6.clone(), sig5.clone()].concat());
     let (none, text) = host.check(&key, &c5, &root);
     assert!(none.is_none());
-    assert_eq!(text, "no newer catalogue (the published one is version 5).");
-    assert_eq!(installed_version(&root, &key), Some(5));
+    assert_eq!(text, "no newer catalogue (the published one is version 15).");
+    assert_eq!(installed_version(&root, &key), Some(15));
 
     // Once the CDN catches up, version 6 installs.
     host.put("index.json", index6);
-    assert_eq!(host.check(&key, &c5, &root).0.unwrap().version, 6);
+    assert_eq!(host.check(&key, &c5, &root).0.unwrap().version, 16);
 }
 
 #[test]
@@ -226,24 +226,24 @@ fn an_older_or_the_same_version_is_ignored() {
     let key = TestKey::generate();
     let host = Hosting::start();
     let v5 = shards_with(&[CO]);
-    let (index5, sig5) = host.publish(&key, 5, &v5);
+    let (index5, sig5) = host.publish(&key, 15, &v5);
     let c5 = host.check(&key, &built_in().unwrap(), &root).0.unwrap();
-    host.publish(&key, 6, &shards_with(&[CO]));
+    host.publish(&key, 16, &shards_with(&[CO]));
     let c6 = host.check(&key, &c5, &root).0.unwrap();
     host.take_log();
 
     // The same version: up to date, no shard requested.
     let (none, text) = host.check(&key, &c6, &root);
     assert!(none.is_none());
-    assert_eq!(text, "no newer catalogue (the published one is version 6).");
+    assert_eq!(text, "no newer catalogue (the published one is version 16).");
     assert_eq!(host.take_log(), ["index.json", "index.sig"]);
     // An older, validly signed release (a rollback): ignored.
     host.put("index.json", index5);
     host.put("index.sig", sig5);
     let (none, text) = host.check(&key, &c6, &root);
     assert!(none.is_none());
-    assert_eq!(text, "no newer catalogue (the published one is version 5).");
-    assert_eq!(installed_version(&root, &key), Some(6));
+    assert_eq!(text, "no newer catalogue (the published one is version 15).");
+    assert_eq!(installed_version(&root, &key), Some(16));
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn bad_signatures_malformed_and_incompatible_catalogues_are_rejected() {
     let host = Hosting::start();
     let active = built_in().unwrap();
     let v7 = shards_with(&[CO]);
-    host.publish(&key, 7, &v7);
+    host.publish(&key, 17, &v7);
     let index7 = String::from_utf8(host.get("index.json")).unwrap();
 
     let signed = |index: String| {
@@ -290,12 +290,12 @@ fn bad_signatures_malformed_and_incompatible_catalogues_are_rejected() {
     // Validly signed with the right hash, but the shard isn't a JSON object.
     let mut broken = v7.clone();
     broken.insert("settings.json".into(), b"[1, 2, 3]".to_vec());
-    host.publish(&key, 8, &broken);
+    host.publish(&key, 18, &broken);
     assert!(expect("shard not an object").contains("isn't an object"));
     // A catalogue without settings.
     let mut empty = v7.clone();
     empty.insert("settings.json".into(), b"{\"settings\": []}".to_vec());
-    host.publish(&key, 9, &empty);
+    host.publish(&key, 19, &empty);
     assert!(expect("no settings").contains("no settings"));
 }
 
@@ -306,10 +306,10 @@ fn unavailable_hosting_falls_back_silently_with_a_status() {
     let key = TestKey::generate();
     let host = Hosting::start();
     let v5 = shards_with(&[CO]);
-    host.publish(&key, 5, &v5);
+    host.publish(&key, 15, &v5);
     let c5 = host.check(&key, &built_in().unwrap(), &root).0.unwrap();
     let v6 = shards_with(&[("settings.json", "\"name\": \"Curve Optimizer\"", "\"name\": \"Curve Optimizer (v6)\"")]);
-    host.publish(&key, 6, &v6);
+    host.publish(&key, 16, &v6);
 
     let mut cases = Vec::new();
     // Offline: nothing listens on the port.
@@ -333,7 +333,7 @@ fn unavailable_hosting_falls_back_silently_with_a_status() {
         let r = host.check(&key, &c5, &root);
         assert!(r.1.contains(&code.to_string()), "{file} {code}: {}", r.1);
         cases.push((file, r));
-        host.publish(&key, 6, &v6);
+        host.publish(&key, 16, &v6);
     }
     // The index is there, a shard isn't (yet).
     host.fail(&shard_path(&v6, "settings.json"), 404);
@@ -347,7 +347,7 @@ fn unavailable_hosting_falls_back_silently_with_a_status() {
         );
         let saved: State = serde_json::from_slice(&std::fs::read(root.join("state.json")).unwrap()).unwrap();
         assert_eq!(saved.last_check, Some(1_797_206_400), "{what}");
-        assert_eq!(installed_version(&root, &key), Some(5), "{what}: the cache still works");
+        assert_eq!(installed_version(&root, &key), Some(15), "{what}: the cache still works");
     }
     assert_eq!(host.get("index.json"), index);
 }

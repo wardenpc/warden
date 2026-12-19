@@ -3,11 +3,11 @@
 //! Latency: ICMP echo (IcmpSendEcho, user mode) every 200 ms.
 //! Load: Windows' built-in curl.exe against Cloudflare's public speed-test endpoint,
 //! with strictly bounded request sizes, run counts and durations.
+//! Phases: idle, download, upload, then (optionally) download and upload at once.
 
 use std::io::{Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -21,22 +21,32 @@ streaming), routers and modems can queue up far more data than they need to. Eve
 then waits in that queue, so your game's packets arrive late even though nothing is \"broken\". \
 The result is lag spikes and rubber-banding whenever anything else uses the connection.
 
-What this test does: it measures your ping to the latency target (1.1.1.1 by default) three \
-times: first while the connection is idle, then while it saturates your download, then while \
-it saturates your upload. The load is generated with Windows' built-in curl.exe against \
-Cloudflare's public speed-test endpoint (speed.cloudflare.com). The grade is based on how \
-much your ping rises under load compared to idle.
+What this test does: it measures your ping to the latency target (1.1.1.1 by default) in up \
+to four phases: first while the connection is idle, then while it fills your download, then \
+while it fills your upload, and finally while it fills both at once (like a game running next \
+to a download and a cloud backup). The load is generated with Windows' built-in curl.exe \
+against Cloudflare's public speed-test endpoint (speed.cloudflare.com). The grade is based on \
+how much your typical (median) ping rises under load compared to idle, in the worst loaded \
+phase. The 95th percentile, the slowest 1 in 20 pings, is shown as well, because short spikes \
+are what you notice in a game.
 
-Data used: roughly your connection speed multiplied by the phase length (for example about \
-100 MB down and 20 MB up on a 100/20 Mbps line with 8-second phases). Hard limits: the \
-download phase never uses more than 500 MB and the upload phase never more than 150 MB, no \
-matter how fast your connection is. Once a limit is reached the load stops early. Setting a \
-speed cap lowers this further. You can cancel at any time, and all transfers stop immediately.
+Was the line really full? A test that does not fill your connection cannot show all of its \
+bufferbloat. Warden checks whether the load stopped at your speed cap and, in the combined \
+phase, compares the speed reached with what each direction reached on its own. If the line \
+may not have been full, the grade is marked as possibly understating bufferbloat.
+
+Data used: roughly your connection speed multiplied by the phase length, for each loaded \
+phase (for example about 200 MB down and 40 MB up on a 100/20 Mbps line with 8-second \
+phases, including the combined phase). Hard limits: each download phase never uses more than \
+500 MB and each upload phase never more than 150 MB, no matter how fast your connection is, \
+so the whole test stays under 1,000 MB down and 300 MB up. Once a limit is reached the load \
+stops early. Setting a speed cap or turning off the combined phase lowers this further. You \
+can cancel at any time, and all transfers stop immediately.
 
 Limitations: other devices and apps on your network add noise, and Wi-Fi adds its own latency \
 variation. Some ISPs shape speed-test traffic differently from other traffic. Results also \
 depend on the test endpoint and the route to it. If you set a speed cap below your line \
-speed, the link may not saturate and bufferbloat can be under-reported.
+speed, the link may not fill and bufferbloat can be under-reported.
 
 What fixes it: changing DNS servers does NOT fix bufferbloat, and no PC tweak can fix a queue \
 that lives in your router or modem. The real fix is Smart Queue Management (SQM) on your \
@@ -52,11 +62,20 @@ pub struct BloatConfig {
     pub up_limit_mbps: Option<u32>,
     /// Latency probe target (IPv4 or hostname). Default "1.1.1.1".
     pub ping_target: String,
+    /// Run a fourth phase that downloads and uploads at the same time (same caps
+    /// and per-phase data limits as the single-direction phases).
+    pub combined: bool,
 }
 
 impl Default for BloatConfig {
     fn default() -> Self {
-        BloatConfig { phase_secs: 8, down_limit_mbps: None, up_limit_mbps: None, ping_target: "1.1.1.1".into() }
+        BloatConfig {
+            phase_secs: 8,
+            down_limit_mbps: None,
+            up_limit_mbps: None,
+            ping_target: "1.1.1.1".into(),
+            combined: true,
+        }
     }
 }
 
@@ -65,6 +84,8 @@ pub enum BloatPhase {
     Idle,
     Download,
     Upload,
+    /// Download and upload at the same time.
+    Both,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -75,7 +96,10 @@ pub struct PhaseResult {
     pub loss_pct: f64,
     pub samples: usize,
     /// Achieved throughput during the phase (None for idle or if unmeasurable).
+    /// In the combined phase this is the download side.
     pub throughput_mbps: Option<f64>,
+    /// Combined phase only: the upload side's throughput.
+    pub upload_mbps: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -88,10 +112,19 @@ pub struct BloatProgress {
     pub idle: Option<PhaseResult>,
     pub download: Option<PhaseResult>,
     pub upload: Option<PhaseResult>,
+    /// Combined phase (download and upload at once); None when not run.
+    pub both: Option<PhaseResult>,
     /// "A+".."F" from added latency under load; None if not computable.
     pub grade: Option<String>,
     /// Worst loaded median minus idle median (ms, >= 0); set together with `grade`.
     pub added_ms: Option<f64>,
+    /// Worst loaded 95th percentile minus idle 95th percentile (ms, >= 0). Reported
+    /// next to the grade; the grade itself stays median-based.
+    pub added_p95_ms: Option<f64>,
+    /// The line may not have been full in a graded phase (speed cap reached, data
+    /// limit reached, or the combined phase fell well short of the single-direction
+    /// speeds), so the grade may understate bufferbloat. Reasons are in `notes`.
+    pub may_understate: bool,
     /// Live latency samples for the graph: (phase, rtt ms or None = loss).
     pub live: Vec<(BloatPhase, Option<f64>)>,
     pub error: Option<String>,
@@ -140,13 +173,13 @@ const PROBE_INTERVAL_MS: u64 = 200;
 const PROBE_TIMEOUT_MS: u32 = 1000;
 const LIVE_CAP: usize = 600;
 const END_GRACE: Duration = Duration::from_millis(1500);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn phase_index(p: BloatPhase) -> usize {
     match p {
         BloatPhase::Idle => 0,
         BloatPhase::Download => 1,
         BloatPhase::Upload => 2,
+        BloatPhase::Both => 3,
     }
 }
 
@@ -155,6 +188,7 @@ fn phase_from_code(c: u8) -> Option<BloatPhase> {
         1 => Some(BloatPhase::Idle),
         2 => Some(BloatPhase::Download),
         3 => Some(BloatPhase::Upload),
+        4 => Some(BloatPhase::Both),
         _ => None,
     }
 }
@@ -175,7 +209,7 @@ struct Shared {
     cur_phase: AtomicU8,
     prober_busy: AtomicBool,
     stop_prober: AtomicBool,
-    samples: Mutex<[Vec<Option<f64>>; 3]>,
+    samples: Mutex<[Vec<Option<f64>>; 4]>,
 }
 
 impl Shared {
@@ -208,7 +242,7 @@ pub fn start(
         cur_phase: AtomicU8::new(0),
         prober_busy: AtomicBool::new(false),
         stop_prober: AtomicBool::new(false),
-        samples: Mutex::new([Vec::new(), Vec::new(), Vec::new()]),
+        samples: Mutex::new([Vec::new(), Vec::new(), Vec::new(), Vec::new()]),
     });
     shared.update(|p| *p = BloatProgress { running: true, ..Default::default() });
 
@@ -271,16 +305,6 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
 
     let down_rate = cfg.down_limit_mbps.filter(|&m| m > 0).map(|m| stream_rate(m, DOWN_STREAMS));
     let up_rate = cfg.up_limit_mbps.filter(|&m| m > 0).map(|m| stream_rate(m, UP_STREAMS));
-    if let Some(m) = cfg.down_limit_mbps.filter(|&m| m > 0) {
-        sh.note(format!(
-            "Download load capped at {m} Mbps. If that is below your line speed, bufferbloat may be under-reported."
-        ));
-    }
-    if let Some(m) = cfg.up_limit_mbps.filter(|&m| m > 0) {
-        sh.note(format!(
-            "Upload load capped at {m} Mbps. If that is below your line speed, bufferbloat may be under-reported."
-        ));
-    }
 
     // Latency prober.
     let psh = Arc::clone(sh);
@@ -291,17 +315,18 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
     let _prober = ProberGuard { shared: Arc::clone(sh), thread: Some(thread) };
 
     // Phase 1: idle.
-    let Some(idle) = run_phase(sh, BloatPhase::Idle, phase_secs, None) else { return Ok(()) };
+    let Some(idle) = run_phase(sh, BloatPhase::Idle, phase_secs, &[]) else { return Ok(()) };
     let idle = idle.result;
     sh.update(|p| p.idle = Some(idle.clone()));
 
     // Phase 2: download.
     let dl_spec =
         LoadSpec { streams: DOWN_STREAMS, max_runs: MAX_RUNS_DOWN, kind: LoadKind::Download { rate: down_rate } };
-    let Some(download) = run_phase(sh, BloatPhase::Download, phase_secs, Some(&dl_spec)) else { return Ok(()) };
+    let Some(download) = run_phase(sh, BloatPhase::Download, phase_secs, &[&dl_spec]) else { return Ok(()) };
     sh.update(|p| p.download = Some(download.result.clone()));
 
-    // Phase 3: upload (bounded temp payload, deleted on every exit path).
+    // Phase 3: upload (bounded temp payload, deleted on every exit path; the
+    // combined phase reuses it).
     let per_stream = up_rate.unwrap_or(DEFAULT_STREAM_RATE);
     let size = MAX_UP_FILE.min(per_stream.saturating_mul(phase_secs as u64)).max(64 * 1024);
     let file = create_payload(size, &sh.cancel).map_err(|e| format!("Could not create upload payload: {e}"))?;
@@ -313,16 +338,65 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
         max_runs: MAX_RUNS_UP,
         kind: LoadKind::Upload { rate: up_rate, file: file.0.clone(), size },
     };
-    let upload = run_phase(sh, BloatPhase::Upload, phase_secs, Some(&ul_spec));
-    drop(file);
-    let Some(upload) = upload else { return Ok(()) };
+    let Some(upload) = run_phase(sh, BloatPhase::Upload, phase_secs, &[&ul_spec]) else { return Ok(()) };
     sh.update(|p| p.upload = Some(upload.result.clone()));
 
-    // Grade.
-    let loaded: Vec<Option<f64>> =
-        [&download, &upload].iter().filter(|o| o.load_ok).map(|o| o.result.median_ms).collect();
+    // Phase 4 (optional): download and upload at once, same caps and per-phase limits.
+    let both = if cfg.combined {
+        let Some(both) = run_phase(sh, BloatPhase::Both, phase_secs, &[&dl_spec, &ul_spec]) else { return Ok(()) };
+        sh.update(|p| p.both = Some(both.result.clone()));
+        Some(both)
+    } else {
+        None
+    };
+    drop(file);
+
+    // Was the line actually full? Caveats only; they never lower the grade.
+    let mut may_understate = false;
+    for (o, cap, label) in [(&download, cfg.down_limit_mbps, "Download"), (&upload, cfg.up_limit_mbps, "Upload")] {
+        if o.load_ok && cap_limited(cap, o.result.throughput_mbps) {
+            may_understate = true;
+            sh.note(format!(
+                "{label} load reached your {} Mbps speed cap, so the line itself may not have been full. \
+                 Bufferbloat may be understated; a higher cap or no cap tests it fully.",
+                cap.unwrap_or(0)
+            ));
+        }
+    }
+    if let Some(b) = both.as_ref().filter(|b| b.load_ok) {
+        let down_share = load_share(download.result.throughput_mbps, b.result.throughput_mbps);
+        let up_share = load_share(upload.result.throughput_mbps, b.result.upload_mbps);
+        match combined_line_full(down_share, up_share) {
+            Some(true) => {}
+            Some(false) => {
+                may_understate = true;
+                sh.note(format!(
+                    "In the combined phase the load reached {} of the download speed and {} of the upload \
+                     speed measured on their own, so the line may not have been full. Bufferbloat may be \
+                     understated.",
+                    fmt_share(down_share),
+                    fmt_share(up_share)
+                ));
+            }
+            None => sh.note(
+                "Could not compare the combined phase's speed with the single-direction phases, so it is \
+                 unknown whether the line was full during it.",
+            ),
+        }
+    }
+
+    // Grade (median-based, as before) plus the 95th-percentile rise for context.
+    let graded: Vec<&PhaseOutcome> =
+        [Some(&download), Some(&upload), both.as_ref()].into_iter().flatten().filter(|o| o.load_ok).collect();
+    // A data or request limit stopped the load early (already explained in a note).
+    if graded.iter().any(|o| o.limited) {
+        may_understate = true;
+    }
+    let loaded: Vec<Option<f64>> = graded.iter().map(|o| o.result.median_ms).collect();
+    let loaded_p95: Vec<Option<f64>> = graded.iter().map(|o| o.result.p95_ms).collect();
     let grade = compute_grade(idle.median_ms, &loaded);
     let added = added_latency(idle.median_ms, &loaded);
+    let added_p95 = added_latency(idle.p95_ms, &loaded_p95);
     if grade.is_none() {
         if idle.median_ms.is_none() {
             sh.note("No ping replies at idle, so no grade could be computed (is ICMP to the target blocked?).");
@@ -335,6 +409,8 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
     sh.update(|p| {
         p.grade = grade.map(str::to_string);
         p.added_ms = added;
+        p.added_p95_ms = if grade.is_some() { added_p95 } else { None };
+        p.may_understate = grade.is_some() && may_understate;
     });
     Ok(())
 }
@@ -350,11 +426,22 @@ pub fn phase_max_bytes(limit_mbps: Option<u32>, phase_secs: u32, budget: u64) ->
 }
 
 /// Worst-case (download, upload) bytes for a whole test with this configuration.
+/// Each direction loads the line in its own phase and again in the combined phase.
 pub fn max_data_bytes(cfg: &BloatConfig) -> (u64, u64) {
+    let phases = if cfg.combined { 2 } else { 1 };
     (
-        phase_max_bytes(cfg.down_limit_mbps, cfg.phase_secs, MAX_DOWN_PHASE_BYTES),
-        phase_max_bytes(cfg.up_limit_mbps, cfg.phase_secs, MAX_UP_PHASE_BYTES),
+        phase_max_bytes(cfg.down_limit_mbps, cfg.phase_secs, MAX_DOWN_PHASE_BYTES) * phases,
+        phase_max_bytes(cfg.up_limit_mbps, cfg.phase_secs, MAX_UP_PHASE_BYTES) * phases,
     )
+}
+
+/// Number of phases a run with this configuration measures (idle included).
+pub fn phase_count(cfg: &BloatConfig) -> u32 {
+    if cfg.combined {
+        4
+    } else {
+        3
+    }
 }
 
 /// Size of the next run within the phase budget: `wanted` trimmed to what is left,
@@ -387,8 +474,11 @@ fn create_payload(size: u64, cancel: &AtomicBool) -> std::io::Result<TempFile> {
     let nanos =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     let path = std::env::temp_dir().join(format!("warden_bloat_{}_{nanos}.bin", std::process::id()));
+    // A new file only: never opens or follows anything already at this name (a planted
+    // link in %TEMP%), which matters when Warden runs as administrator.
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
     let guard = TempFile(path);
-    let mut f = std::io::BufWriter::new(std::fs::File::create(&guard.0)?);
+    let mut f = std::io::BufWriter::new(file);
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15 ^ nanos as u64;
     let mut buf = vec![0u8; 1 << 20];
     let mut left = size;
@@ -478,7 +568,10 @@ struct LoadSpec {
 #[derive(Clone)]
 struct PhaseOutcome {
     result: PhaseResult,
+    /// Every load of the phase actually moved data (idle: always true).
     load_ok: bool,
+    /// A data or request limit stopped a load before the phase ended.
+    limited: bool,
 }
 
 #[derive(Default)]
@@ -524,8 +617,12 @@ impl LoadSpec {
     /// whose size is the payload file).
     fn args(&self, remaining_secs: f64, bytes: u64) -> Vec<String> {
         let max_time = format!("{:.1}", remaining_secs.max(1.0));
-        let mut a: Vec<String> =
-            ["-s", "-f", "-o", "NUL", "--connect-timeout", "5", "--max-time"].iter().map(|s| s.to_string()).collect();
+        // "-q" must come first: curl then reads no config file (.curlrc). Warden can run as
+        // administrator, and a config in the user's folders could add URLs or output files.
+        let mut a: Vec<String> = ["-q", "-s", "-f", "-o", "NUL", "--connect-timeout", "5", "--max-time"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         a.push(max_time);
         match &self.kind {
             LoadKind::Download { rate } => {
@@ -561,13 +658,6 @@ impl LoadSpec {
         }
         a
     }
-
-    fn label(&self) -> &'static str {
-        match self.kind {
-            LoadKind::Download { .. } => "Download",
-            LoadKind::Upload { .. } => "Upload",
-        }
-    }
 }
 
 /// Bytes for one download request: rate × remaining time, bounded by the endpoint limit.
@@ -576,10 +666,11 @@ fn download_request_bytes(per_stream_rate: u64, remaining_secs: f64) -> u64 {
     per_stream_rate.saturating_mul(secs).clamp(MIN_DOWN_REQ, MAX_DOWN_BYTES_PER_REQ)
 }
 
+/// curl from System32 with Warden's clean tool environment (no user variables such
+/// as CURL_HOME or proxies) and `-q` first in `args` (no config file).
 fn spawn_curl(args: &[String]) -> std::io::Result<Child> {
-    Command::new(curl_path())
+    crate::util::tool_command("curl.exe")
         .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -627,8 +718,148 @@ fn curl_error_text(code: i32) -> &'static str {
     }
 }
 
-/// Runs one phase. Returns None when cancelled.
-fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, load: Option<&LoadSpec>) -> Option<PhaseOutcome> {
+/// One load (download or upload) inside a phase: its curl streams, finished runs and
+/// its own share of the per-phase data budget.
+struct LoadRun<'a> {
+    spec: &'a LoadSpec,
+    streams: Vec<Stream>,
+    results: Vec<RunResult>,
+    spawn_err: Option<String>,
+    runs_exhausted: bool,
+    data_limit_hit: bool,
+    /// Bytes reserved / used against the phase budget (see `next_run_bytes`).
+    committed: u64,
+    last_end: Instant,
+}
+
+impl<'a> LoadRun<'a> {
+    fn start(spec: &'a LoadSpec, phase_secs: u32, start: Instant) -> Self {
+        let mut l = LoadRun {
+            spec,
+            streams: Vec::new(),
+            results: Vec::new(),
+            spawn_err: None,
+            runs_exhausted: false,
+            data_limit_hit: false,
+            committed: 0,
+            last_end: start,
+        };
+        for _ in 0..spec.streams {
+            let mut s = Stream::default();
+            match next_run_bytes(spec.wanted_bytes(phase_secs as f64), l.committed, spec.budget(), spec.min_bytes()) {
+                Some(n) => match spawn_curl(&spec.args(phase_secs as f64, n)) {
+                    Ok(c) => {
+                        s.child = Some(c);
+                        s.runs = 1;
+                        s.reserved = n;
+                        l.committed += n;
+                    }
+                    Err(e) => l.spawn_err = Some(e.to_string()),
+                },
+                None => l.data_limit_hit = true,
+            }
+            l.streams.push(s);
+        }
+        l
+    }
+
+    /// Collects finished runs and restarts streams while enough of the phase remains.
+    fn poll(&mut self, total: Duration, start: Instant) {
+        let spec = self.spec;
+        for s in self.streams.iter_mut() {
+            let exited = match s.child.as_mut() {
+                Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+                None => false,
+            };
+            if !exited {
+                continue;
+            }
+            let Some(child) = s.child.take() else { continue };
+            let r = collect(child);
+            self.last_end = Instant::now();
+            self.committed = settle_run(self.committed, s.reserved, r.parsed.map(|p| p.1));
+            s.reserved = 0;
+            let ok = r.exit_code == Some(0);
+            self.results.push(r);
+            let remaining = total.saturating_sub(start.elapsed()).as_secs_f64();
+            if ok && remaining >= MIN_RESTART_SECS {
+                if s.runs >= spec.max_runs {
+                    self.runs_exhausted = true;
+                } else {
+                    match next_run_bytes(spec.wanted_bytes(remaining), self.committed, spec.budget(), spec.min_bytes())
+                    {
+                        Some(n) => {
+                            if let Ok(c) = spawn_curl(&spec.args(remaining, n)) {
+                                s.child = Some(c);
+                                s.runs += 1;
+                                s.reserved = n;
+                                self.committed += n;
+                            }
+                        }
+                        None => self.data_limit_hit = true,
+                    }
+                }
+            }
+        }
+    }
+
+    fn any_running(&mut self) -> bool {
+        self.streams.iter_mut().any(|s| match s.child.as_mut() {
+            Some(c) => !matches!(c.try_wait(), Ok(Some(_))),
+            None => false,
+        })
+    }
+
+    /// Kills what is still running; a stream still busy at the end counts as active
+    /// until now for the throughput figure.
+    fn stop(&mut self) {
+        if self.streams.iter().any(|s| s.child.is_some()) {
+            self.last_end = Instant::now();
+        }
+        kill_all(&mut self.streams, &mut self.results);
+    }
+
+    /// (load moved data, throughput in Mbps, stopped early by a limit); explains
+    /// failures and limits in notes. `label` names the load ("Download load").
+    fn finish(&self, sh: &Shared, start: Instant, label: &str) -> (bool, Option<f64>, bool) {
+        let good: Vec<&RunResult> = self.results.iter().filter(|r| matches!(r.exit_code, Some(0) | Some(28))).collect();
+        let bytes: f64 = good.iter().filter_map(|r| r.parsed.map(|p| p.1)).sum();
+        if good.is_empty() || bytes <= 0.0 {
+            let code = self.results.iter().find_map(|r| r.exit_code.filter(|&c| c != 0 && c != 28));
+            let why = match (&self.spawn_err, code) {
+                (Some(e), _) => format!("curl.exe could not be started: {e}"),
+                (None, Some(c)) => format!("curl exit code {c}: {}", curl_error_text(c)),
+                (None, None) => "no data was transferred".to_string(),
+            };
+            sh.note(format!(
+                "{label} could not be generated ({why}). Check that you are online and that speed.cloudflare.com is reachable. Latency for this phase is shown but not graded."
+            ));
+            return (false, None, false);
+        }
+        let wall = self.last_end.duration_since(start).as_secs_f64().max(0.5);
+        let throughput = if good.iter().any(|r| r.parsed.is_some()) {
+            Some(bytes * 8.0 / 1e6 / wall)
+        } else {
+            sh.note(format!("{label}: throughput could not be read from curl's output."));
+            None
+        };
+        if self.data_limit_hit {
+            sh.note(format!(
+                "Data limit reached: {label} stopped before the phase ended at the {} MB per-phase limit. On very fast links bufferbloat may be under-reported.",
+                self.spec.budget() / 1_000_000
+            ));
+        } else if self.runs_exhausted {
+            sh.note(format!(
+                "{label} stopped before the phase ended because the per-phase request limit was reached. On very fast links bufferbloat may be under-reported."
+            ));
+        }
+        (true, throughput, self.data_limit_hit || self.runs_exhausted)
+    }
+}
+
+/// Runs one phase with zero (idle), one or two (combined) loads at once.
+/// Returns None when cancelled.
+fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, loads: &[&LoadSpec]) -> Option<PhaseOutcome> {
     if sh.cancelled() {
         return None;
     }
@@ -640,38 +871,14 @@ fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, load: Option<
         p.phase_elapsed_secs = 0.0;
     });
 
-    let mut streams: Vec<Stream> = Vec::new();
-    let mut results: Vec<RunResult> = Vec::new();
-    let mut spawn_err: Option<String> = None;
-    let mut runs_exhausted = false;
-    let mut data_limit_hit = false;
-    // Bytes reserved / used against the phase budget (see `next_run_bytes`).
-    let mut committed: u64 = 0;
-    let mut last_end = start;
-
-    if let Some(spec) = load {
-        for _ in 0..spec.streams {
-            let mut s = Stream::default();
-            match next_run_bytes(spec.wanted_bytes(phase_secs as f64), committed, spec.budget(), spec.min_bytes()) {
-                Some(n) => match spawn_curl(&spec.args(phase_secs as f64, n)) {
-                    Ok(c) => {
-                        s.child = Some(c);
-                        s.runs = 1;
-                        s.reserved = n;
-                        committed += n;
-                    }
-                    Err(e) => spawn_err = Some(e.to_string()),
-                },
-                None => data_limit_hit = true,
-            }
-            streams.push(s);
-        }
-    }
+    let mut runs: Vec<LoadRun<'_>> = loads.iter().map(|spec| LoadRun::start(spec, phase_secs, start)).collect();
 
     let mut last_ui = Instant::now();
     loop {
         if sh.cancelled() {
-            kill_all(&mut streams, &mut results);
+            for l in runs.iter_mut() {
+                l.stop();
+            }
             sh.cur_phase.store(0, Ordering::SeqCst);
             return None;
         }
@@ -679,41 +886,8 @@ fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, load: Option<
         if elapsed >= total {
             break;
         }
-        if let Some(spec) = load {
-            for s in streams.iter_mut() {
-                let exited = match s.child.as_mut() {
-                    Some(c) => matches!(c.try_wait(), Ok(Some(_))),
-                    None => false,
-                };
-                if !exited {
-                    continue;
-                }
-                let Some(child) = s.child.take() else { continue };
-                let r = collect(child);
-                last_end = Instant::now();
-                committed = settle_run(committed, s.reserved, r.parsed.map(|p| p.1));
-                s.reserved = 0;
-                let ok = r.exit_code == Some(0);
-                results.push(r);
-                let remaining = total.saturating_sub(start.elapsed()).as_secs_f64();
-                if ok && remaining >= MIN_RESTART_SECS {
-                    if s.runs >= spec.max_runs {
-                        runs_exhausted = true;
-                    } else {
-                        match next_run_bytes(spec.wanted_bytes(remaining), committed, spec.budget(), spec.min_bytes()) {
-                            Some(n) => {
-                                if let Ok(c) = spawn_curl(&spec.args(remaining, n)) {
-                                    s.child = Some(c);
-                                    s.runs += 1;
-                                    s.reserved = n;
-                                    committed += n;
-                                }
-                            }
-                            None => data_limit_hit = true,
-                        }
-                    }
-                }
-            }
+        for l in runs.iter_mut() {
+            l.poll(total, start);
         }
         if last_ui.elapsed() >= Duration::from_millis(200) {
             last_ui = Instant::now();
@@ -728,10 +902,7 @@ fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, load: Option<
     sh.update(|p| p.phase_elapsed_secs = phase_secs as f32);
     let grace_end = Instant::now() + END_GRACE;
     while Instant::now() < grace_end {
-        let curls_running = streams.iter_mut().any(|s| match s.child.as_mut() {
-            Some(c) => !matches!(c.try_wait(), Ok(Some(_))),
-            None => false,
-        });
+        let curls_running = runs.iter_mut().any(|l| l.any_running());
         if !curls_running && !sh.prober_busy.load(Ordering::SeqCst) {
             break;
         }
@@ -740,10 +911,9 @@ fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, load: Option<
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    if streams.iter().any(|s| s.child.is_some()) {
-        last_end = Instant::now();
+    for l in runs.iter_mut() {
+        l.stop();
     }
-    kill_all(&mut streams, &mut results);
     if sh.cancelled() {
         return None;
     }
@@ -751,45 +921,25 @@ fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, load: Option<
     let samples = lock(&sh.samples)[phase_index(phase)].clone();
     let mut result = phase_stats(&samples);
     let mut load_ok = true;
-
-    if let Some(spec) = load {
-        let label = spec.label();
-        let good: Vec<&RunResult> = results.iter().filter(|r| matches!(r.exit_code, Some(0) | Some(28))).collect();
-        let bytes: f64 = good.iter().filter_map(|r| r.parsed.map(|p| p.1)).sum();
-        load_ok = !good.is_empty() && bytes > 0.0;
-        if !load_ok {
-            let code = results.iter().find_map(|r| r.exit_code.filter(|&c| c != 0 && c != 28));
-            let why = match (&spawn_err, code) {
-                (Some(e), _) => format!("curl.exe could not be started: {e}"),
-                (None, Some(c)) => format!("curl exit code {c}: {}", curl_error_text(c)),
-                (None, None) => "no data was transferred".to_string(),
-            };
-            sh.note(format!(
-                "{label} load could not be generated ({why}). Check that you are online and that speed.cloudflare.com is reachable. Latency for this phase is shown but not graded."
-            ));
-            result.throughput_mbps = None;
-        } else {
-            let wall = last_end.duration_since(start).as_secs_f64().max(0.5);
-            let parsed_any = good.iter().any(|r| r.parsed.is_some());
-            if parsed_any {
-                result.throughput_mbps = Some(bytes * 8.0 / 1e6 / wall);
-            } else {
-                result.throughput_mbps = None;
-                sh.note(format!("{label} throughput could not be read from curl's output."));
-            }
-            if data_limit_hit {
-                sh.note(format!(
-                    "Data limit reached: {label} load stopped before the phase ended at the {} MB per-phase limit. On very fast links bufferbloat may be under-reported.",
-                    spec.budget() / 1_000_000
-                ));
-            } else if runs_exhausted {
-                sh.note(format!(
-                    "{label} load stopped before the phase ended because the per-phase request limit was reached. On very fast links bufferbloat may be under-reported."
-                ));
-            }
-        }
+    let mut limited = false;
+    let mut throughputs: Vec<Option<f64>> = Vec::new();
+    for l in &runs {
+        let label = match (phase, &l.spec.kind) {
+            (BloatPhase::Both, LoadKind::Download { .. }) => "Download load in the combined phase",
+            (BloatPhase::Both, LoadKind::Upload { .. }) => "Upload load in the combined phase",
+            (_, LoadKind::Download { .. }) => "Download load",
+            (_, LoadKind::Upload { .. }) => "Upload load",
+        };
+        let (ok, mbps, lim) = l.finish(sh, start, label);
+        load_ok &= ok;
+        limited |= lim;
+        throughputs.push(mbps);
     }
-    Some(PhaseOutcome { result, load_ok })
+    result.throughput_mbps = throughputs.first().copied().flatten();
+    if phase == BloatPhase::Both {
+        result.upload_mbps = throughputs.get(1).copied().flatten();
+    }
+    Some(PhaseOutcome { result, load_ok, limited })
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +982,57 @@ fn phase_stats(samples: &[Option<f64>]) -> PhaseResult {
         loss_pct,
         samples: samples.len(),
         throughput_mbps: None,
+        upload_mbps: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Was the line full?
+// ---------------------------------------------------------------------------
+
+/// A load counts as stopped by the speed cap when it reached this share of the cap.
+const CAP_REACHED_SHARE: f64 = 0.85;
+/// The combined phase counts as filling the line when one direction kept at least
+/// this share of its own single-direction speed...
+const COMBINED_ONE_SHARE: f64 = 0.7;
+/// ...or both directions together reached this much (a half-duplex link such as
+/// Wi-Fi splits its airtime, so about 50% + 50% means the air was full).
+const COMBINED_SUM_SHARE: f64 = 1.0;
+
+/// The load reached the user's speed cap, so the cap (not the line) was the limit and
+/// the line itself may not have been full. False without a cap or a reading.
+fn cap_limited(cap_mbps: Option<u32>, achieved_mbps: Option<f64>) -> bool {
+    match (cap_mbps.filter(|&c| c > 0), achieved_mbps.filter(|v| v.is_finite())) {
+        (Some(cap), Some(v)) => v >= cap as f64 * CAP_REACHED_SHARE,
+        _ => false,
+    }
+}
+
+/// Throughput reached in the combined phase as a share of the same direction's
+/// single-direction phase (1.0 = the same speed). None without both readings.
+fn load_share(alone_mbps: Option<f64>, combined_mbps: Option<f64>) -> Option<f64> {
+    match (alone_mbps, combined_mbps) {
+        (Some(a), Some(c)) if a.is_finite() && c.is_finite() && a > 0.0 => Some(c.max(0.0) / a),
+        _ => None,
+    }
+}
+
+/// Did the combined phase fill the line? Some(true) when one direction kept most of
+/// its own speed or the two together add up to a full line; Some(false) when both
+/// readings exist and fall short; None when it cannot be told.
+fn combined_line_full(down_share: Option<f64>, up_share: Option<f64>) -> Option<bool> {
+    match (down_share, up_share) {
+        (Some(d), Some(u)) => Some(d.max(u) >= COMBINED_ONE_SHARE || d + u >= COMBINED_SUM_SHARE),
+        (Some(x), None) | (None, Some(x)) if x >= COMBINED_ONE_SHARE => Some(true),
+        _ => None,
+    }
+}
+
+/// "73%" for a share; "an unknown share" without one.
+fn fmt_share(share: Option<f64>) -> String {
+    match share {
+        Some(s) if s.is_finite() => format!("{:.0}%", s * 100.0),
+        _ => "an unknown share".into(),
     }
 }
 
@@ -857,7 +1058,8 @@ fn compute_grade(idle_median: Option<f64>, loaded: &[Option<f64>]) -> Option<&'s
     added_latency(idle_median, loaded).map(grade_for)
 }
 
-/// Worse loaded median minus idle median (clamped at 0); None if not computable.
+/// Worse loaded value minus the idle value (clamped at 0); None if not computable.
+/// Used for medians (the grade) and for 95th percentiles (reported alongside).
 fn added_latency(idle_median: Option<f64>, loaded: &[Option<f64>]) -> Option<f64> {
     let idle = idle_median?;
     let worst = loaded.iter().flatten().copied().fold(None, |acc: Option<f64>, v| Some(acc.map_or(v, |a| a.max(v))))?;
@@ -950,6 +1152,8 @@ mod tests {
         assert_eq!(up.min_bytes(), 40_000_000);
         assert_eq!(up.budget(), MAX_UP_PHASE_BYTES);
         let a = up.args(5.0, 0);
+        assert_eq!(a[0], "-q", "curl must read no config file");
+        assert_eq!(spec.args(5.0, 1)[0], "-q");
         assert!(!a.contains(&"--limit-rate".to_string()));
         assert!(a.contains(&r"@C:\t\x.bin".to_string()));
         assert_eq!(a.last().unwrap(), UP_URL);
@@ -1009,12 +1213,25 @@ mod tests {
 
     #[test]
     fn data_estimates() {
-        // 100 Mbps × (8 + 1) s = 112.5 MB; 20 Mbps × 9 s = 22.5 MB.
-        let cfg =
-            BloatConfig { phase_secs: 8, down_limit_mbps: Some(100), up_limit_mbps: Some(20), ..Default::default() };
+        // 100 Mbps × (8 + 1) s = 112.5 MB; 20 Mbps × 9 s = 22.5 MB per phase.
+        let mut cfg = BloatConfig {
+            phase_secs: 8,
+            down_limit_mbps: Some(100),
+            up_limit_mbps: Some(20),
+            combined: false,
+            ..Default::default()
+        };
         assert_eq!(max_data_bytes(&cfg), (112_500_000, 22_500_000));
-        // Uncapped → the hard budgets.
-        let cfg = BloatConfig { phase_secs: 15, down_limit_mbps: None, up_limit_mbps: None, ..Default::default() };
+        assert_eq!(phase_count(&cfg), 3);
+        // The combined phase loads each direction a second time.
+        cfg.combined = true;
+        assert_eq!(max_data_bytes(&cfg), (225_000_000, 45_000_000));
+        assert_eq!(phase_count(&cfg), 4);
+        assert!(BloatConfig::default().combined);
+        // Uncapped → the hard budgets, once per loaded phase.
+        let mut cfg = BloatConfig { phase_secs: 15, down_limit_mbps: None, up_limit_mbps: None, ..Default::default() };
+        assert_eq!(max_data_bytes(&cfg), (2 * MAX_DOWN_PHASE_BYTES, 2 * MAX_UP_PHASE_BYTES));
+        cfg.combined = false;
         assert_eq!(max_data_bytes(&cfg), (MAX_DOWN_PHASE_BYTES, MAX_UP_PHASE_BYTES));
         // A cap above what the budget allows is still bounded by the budget.
         assert_eq!(phase_max_bytes(Some(10_000), 15, MAX_UP_PHASE_BYTES), MAX_UP_PHASE_BYTES);
@@ -1029,6 +1246,93 @@ mod tests {
         assert_eq!(added_latency(Some(10.0), &[Some(8.0)]), Some(0.0));
         assert_eq!(added_latency(None, &[Some(8.0)]), None);
         assert_eq!(added_latency(Some(10.0), &[None]), None);
+    }
+
+    /// The 95th percentile rise uses the same helper on p95 values: the tail of the
+    /// worst loaded phase against the idle tail.
+    #[test]
+    fn p95_rise_from_phase_stats() {
+        // Idle: steady 10 ms with one 30 ms spike in 40 samples (p95 = 10 ms).
+        let mut idle: Vec<Option<f64>> = vec![Some(10.0); 39];
+        idle.push(Some(30.0));
+        // Loaded: median 20 ms, but the slowest 1 in 20 pings sit at 120 ms.
+        let mut loaded: Vec<Option<f64>> = vec![Some(20.0); 36];
+        loaded.extend([Some(120.0); 4]);
+        let i = phase_stats(&idle);
+        let l = phase_stats(&loaded);
+        assert_eq!((i.median_ms, i.p95_ms), (Some(10.0), Some(10.0)));
+        assert_eq!((l.median_ms, l.p95_ms), (Some(20.0), Some(120.0)));
+        assert_eq!(added_latency(i.median_ms, &[l.median_ms]), Some(10.0));
+        assert_eq!(added_latency(i.p95_ms, &[l.p95_ms]), Some(110.0));
+        // Grade stays median-based: +10 ms is an A even with a spiky tail.
+        assert_eq!(compute_grade(i.median_ms, &[l.median_ms]), Some("A"));
+        // Lost pings don't count towards the percentile.
+        let s = phase_stats(&[None, Some(5.0), None, Some(7.0)]);
+        assert_eq!((s.median_ms, s.p95_ms, s.loss_pct), (Some(6.0), Some(7.0), 50.0));
+        // Nearest rank: 20 samples → the 19th, 21 samples → the 20th.
+        let v: Vec<Option<f64>> = (1..=20).map(|i| Some(i as f64)).collect();
+        assert_eq!(phase_stats(&v).p95_ms, Some(19.0));
+        let v: Vec<Option<f64>> = (1..=21).map(|i| Some(i as f64)).collect();
+        assert_eq!(phase_stats(&v).p95_ms, Some(20.0));
+        assert_eq!(phase_stats(&[Some(3.0)]).p95_ms, Some(3.0));
+    }
+
+    #[test]
+    fn cap_reached_check() {
+        // 100 Mbps cap: 90 Mbps reached the cap (the line may have had more), 60 did not.
+        assert!(cap_limited(Some(100), Some(90.0)));
+        assert!(cap_limited(Some(100), Some(85.0)));
+        assert!(cap_limited(Some(100), Some(101.0)));
+        assert!(!cap_limited(Some(100), Some(84.9)));
+        assert!(!cap_limited(Some(100), Some(60.0)));
+        // No cap, a 0 cap or no reading: nothing to say.
+        assert!(!cap_limited(None, Some(900.0)));
+        assert!(!cap_limited(Some(0), Some(900.0)));
+        assert!(!cap_limited(Some(100), None));
+        assert!(!cap_limited(Some(100), Some(f64::NAN)));
+    }
+
+    #[test]
+    fn combined_share_values() {
+        assert_eq!(load_share(Some(100.0), Some(80.0)), Some(0.8));
+        assert_eq!(load_share(Some(100.0), Some(0.0)), Some(0.0));
+        assert_eq!(load_share(Some(100.0), Some(-1.0)), Some(0.0));
+        assert_eq!(load_share(Some(0.0), Some(80.0)), None);
+        assert_eq!(load_share(None, Some(80.0)), None);
+        assert_eq!(load_share(Some(100.0), None), None);
+        assert_eq!(load_share(Some(f64::INFINITY), Some(1.0)), None);
+        assert_eq!(fmt_share(Some(0.734)), "73%");
+        assert_eq!(fmt_share(None), "an unknown share");
+    }
+
+    #[test]
+    fn combined_line_full_logic() {
+        // Full-duplex line kept both directions busy.
+        assert_eq!(combined_line_full(Some(0.9), Some(0.95)), Some(true));
+        // Upload full, download starved by it: still a full line (the upload queue).
+        assert_eq!(combined_line_full(Some(0.2), Some(0.9)), Some(true));
+        assert_eq!(combined_line_full(Some(0.7), Some(0.0)), Some(true));
+        // Half-duplex Wi-Fi sharing airtime about evenly.
+        assert_eq!(combined_line_full(Some(0.5), Some(0.5)), Some(true));
+        assert_eq!(combined_line_full(Some(0.6), Some(0.45)), Some(true));
+        // Both well short: the line may not have been full.
+        assert_eq!(combined_line_full(Some(0.4), Some(0.4)), Some(false));
+        assert_eq!(combined_line_full(Some(0.69), Some(0.3)), Some(false));
+        assert_eq!(combined_line_full(Some(0.0), Some(0.0)), Some(false));
+        // One reading only: enough if it is high, otherwise unknown.
+        assert_eq!(combined_line_full(Some(0.8), None), Some(true));
+        assert_eq!(combined_line_full(None, Some(0.75)), Some(true));
+        assert_eq!(combined_line_full(Some(0.3), None), None);
+        assert_eq!(combined_line_full(None, None), None);
+    }
+
+    #[test]
+    fn phase_codes_round_trip() {
+        for ph in [BloatPhase::Idle, BloatPhase::Download, BloatPhase::Upload, BloatPhase::Both] {
+            assert_eq!(phase_from_code(phase_code(Some(ph))), Some(ph));
+        }
+        assert_eq!(phase_from_code(phase_code(None)), None);
+        assert_eq!(phase_index(BloatPhase::Both), 3);
     }
 
     #[test]
@@ -1046,11 +1350,14 @@ mod tests {
         assert!(EXPLANATION.contains("speed.cloudflare.com"));
         assert!(EXPLANATION.contains("DNS"));
         assert!(EXPLANATION.contains("500 MB") && EXPLANATION.contains("150 MB"));
+        assert!(EXPLANATION.contains("1,000 MB down and 300 MB up"));
+        assert!(EXPLANATION.contains("SQM") && EXPLANATION.contains("95th percentile"));
         assert_eq!(MAX_DOWN_PHASE_BYTES, 500_000_000);
         assert_eq!(MAX_UP_PHASE_BYTES, 150_000_000);
     }
 
-    /// Bounded live run: 5 s phases, 20 Mbps down / 5 Mbps up caps (≈12.5 MB + 3 MB).
+    /// Bounded live run: 5 s phases, 20 Mbps down / 5 Mbps up caps, combined phase on
+    /// (≈25 MB + 6 MB). Not run by default: it loads the line for about 20 s.
     /// `cargo test live_bloat -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1061,6 +1368,7 @@ mod tests {
             down_limit_mbps: Some(20),
             up_limit_mbps: Some(5),
             ping_target: "1.1.1.1".into(),
+            combined: true,
         };
         let _h = start(cfg, Arc::clone(&p), || {});
         let t0 = Instant::now();
@@ -1072,6 +1380,8 @@ mod tests {
         println!("idle={:?}", p.idle);
         println!("download={:?}", p.download);
         println!("upload={:?}", p.upload);
+        println!("both={:?}", p.both);
+        println!("added_p95={:?} may_understate={}", p.added_p95_ms, p.may_understate);
         println!("live samples={}", p.live.len());
         for n in &p.notes {
             println!("note: {n}");
@@ -1089,6 +1399,7 @@ mod tests {
             down_limit_mbps: Some(5),
             up_limit_mbps: Some(2),
             ping_target: "1.1.1.1".into(),
+            combined: true,
         };
         let h = start(cfg, Arc::clone(&p), || {});
         std::thread::sleep(Duration::from_millis(6500)); // into the download phase

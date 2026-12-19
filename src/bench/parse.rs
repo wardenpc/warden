@@ -1392,3 +1392,105 @@ pub(crate) mod tests {
         assert_eq!(ctl.total_bytes.load(Ordering::Relaxed), f.file_size);
     }
 }
+
+/// Property tests (security review before 1.0): any file a user imports gives
+/// a result or an error, never a panic.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const PM1: &str = "Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,AllowsTearing,\
+PresentMode,Dropped,TimeInSeconds,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,MsUntilRenderComplete,\
+MsUntilDisplayed";
+    const PM2: &str = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,\
+PresentMode,TimeInMs,MsBetweenSimulationStart,MsBetweenPresents,MsBetweenDisplayChange,MsInPresentAPI,\
+MsRenderPresentLatency,MsUntilDisplayed,CPUStartTimeInMs,MsBetweenAppStart,MsCPUBusy,MsCPUWait,MsGPULatency,\
+MsGPUTime,MsGPUBusy,MsGPUWait";
+
+    fn parse_bytes(b: &[u8]) -> Result<ParsedFile, ParseError> {
+        parse_reader(b, "t.csv".into(), b.len() as u64, &ImportControl::default())
+    }
+
+    /// One CSV cell: mostly numbers (some extreme), sometimes text, quotes or nothing.
+    fn cell() -> impl Strategy<Value = String> {
+        prop_oneof![
+            4 => (0.0f64..100.0).prop_map(|v| format!("{v:.4}")),
+            1 => any::<f64>().prop_map(|v| v.to_string()),
+            1 => prop_oneof![Just("NA"), Just(""), Just("NaN"), Just("inf"), Just("-0"), Just("1e999"), Just("0x10"),
+                             Just("1,5"), Just("\"a,\"\"b\""), Just("\""), Just("SyntheticGame.exe")]
+                .prop_map(String::from),
+            1 => proptest::string::string_regex("[ -~]{0,8}").unwrap(),
+        ]
+    }
+
+    /// A header PresentMon writes, then rows with random cell counts and values.
+    fn csv() -> impl Strategy<Value = String> {
+        let rows = |n: usize| {
+            proptest::collection::vec(
+                prop_oneof![3 => proptest::collection::vec(cell(), n), 1 => proptest::collection::vec(cell(), 0..n + 3)],
+                0..40,
+            )
+        };
+        (
+            prop_oneof![Just(PM1), Just(PM2)],
+            prop_oneof![2 => Just(","), 1 => Just(";"), 1 => Just("\t")],
+            prop_oneof![Just("\n"), Just("\r\n")],
+        )
+            .prop_flat_map(move |(header, sep, nl)| {
+                (Just(header), Just(sep), Just(nl), rows(header.split(',').count()))
+            })
+            .prop_map(|(header, sep, nl, rows)| {
+                let mut s = header.replace(',', sep);
+                for row in rows {
+                    s += nl;
+                    s += &row.join(sep);
+                }
+                s
+            })
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(256))]
+
+        #[test]
+        fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..1024)) {
+            if let Ok(p) = parse_bytes(&bytes) {
+                prop_assert_eq!(p.file_size, bytes.len() as u64);
+            }
+        }
+
+        /// A PresentMon header with damaged rows: a result or an error; a
+        /// result covers the whole file and counts every row it skipped.
+        #[test]
+        fn damaged_presentmon_rows_never_panic(text in csv()) {
+            if let Ok(p) = parse_bytes(text.as_bytes()) {
+                prop_assert_eq!(p.file_size, text.len() as u64);
+                prop_assert_eq!(p.sha256.len(), 64);
+            }
+        }
+
+        /// The same with random bytes spliced in (invalid UTF-8, NULs, stray quotes).
+        #[test]
+        fn spliced_bytes_never_panic(
+            text in csv(),
+            at in any::<proptest::sample::Index>(),
+            junk in proptest::collection::vec(any::<u8>(), 1..16),
+        ) {
+            let mut b = text.into_bytes();
+            let i = at.index(b.len() + 1);
+            b.splice(i..i, junk);
+            let _ = parse_bytes(&b);
+        }
+
+        #[test]
+        fn any_cell_parses_or_is_invalid(raw in proptest::collection::vec(any::<u8>(), 0..32), comma in any::<bool>()) {
+            let _ = parse_cell(&raw, comma);
+        }
+
+        #[test]
+        fn any_header_line_is_sniffed_or_not(line in "(?s).{0,200}") {
+            let _ = sniff_delimiter(&line);
+        }
+    }
+}

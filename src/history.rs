@@ -187,7 +187,7 @@ fn dns_backup_path() -> PathBuf {
 /// - Written by a newer Warden => read-only (saves refused), even if this
 ///   version can't parse all of it.
 fn load_from(path: &Path) -> HistoryFile {
-    let bytes = match std::fs::read(path) {
+    let bytes = match crate::safe_fs::read_data_file(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HistoryFile::default(),
         // Locked or access denied: an empty history must never be saved over
@@ -210,7 +210,7 @@ fn load_from(path: &Path) -> HistoryFile {
             // Repair the id counter if the file was edited by hand.
             let max = h.entries.iter().map(|e| e.id).max().unwrap_or(0);
             if h.next_id <= max {
-                h.next_id = max + 1;
+                h.next_id = max.saturating_add(1);
             }
             h.read_only = newer;
             h
@@ -279,7 +279,7 @@ fn push_applied(
     }
     let kind = StoredKind::from(kind);
     let id = h.next_id.max(1);
-    h.next_id = id + 1;
+    h.next_id = id.saturating_add(1);
     for e in h.entries.iter_mut() {
         if same_target(e, kind, target_id) && is_active(e.status) {
             e.status = StoredStatus::Inactive;
@@ -416,7 +416,7 @@ fn push_finished(
 ) -> u64 {
     let kind = StoredKind::from(kind);
     let id = h.next_id.max(1);
-    h.next_id = id + 1;
+    h.next_id = id.saturating_add(1);
     if let Some(until) = supersede_until {
         for e in h.entries.iter_mut() {
             if same_target(e, kind, target_id)
@@ -728,6 +728,62 @@ pub fn revert_all() -> Vec<(String, Result<(), String>)> {
     out
 }
 
+/// Pure: does this JSON text have the same key twice in any one object
+/// (compared after unescaping)? Text that isn't JSON: false.
+fn has_repeated_keys(text: &str) -> bool {
+    use serde::de::{Deserializer, MapAccess, SeqAccess, Visitor};
+    struct Any;
+    impl<'de> Visitor<'de> for Any {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<bool, A::Error> {
+            let mut found = false;
+            while let Some(v) = s.next_element_seed(Seed)? {
+                found |= v;
+            }
+            Ok(found)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<bool, A::Error> {
+            let mut seen = std::collections::HashSet::new();
+            let mut found = false;
+            while let Some(k) = m.next_key::<String>()? {
+                found |= !seen.insert(k);
+                found |= m.next_value_seed(Seed)?;
+            }
+            Ok(found)
+        }
+    }
+    struct Seed;
+    impl<'de> serde::de::DeserializeSeed<'de> for Seed {
+        type Value = bool;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+            d.deserialize_any(Any)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(text);
+    de.deserialize_any(Any).unwrap_or(false)
+}
+
 /// The History export (audit V1): history and the backup files as JSON, with
 /// personal details replaced in every string (keys included): the user
 /// profile part of paths, GUIDs (adapter and device ids, numbered so the same
@@ -738,6 +794,9 @@ pub fn export_document() -> Result<(String, String), String> {
     let t = local_time();
     let read_json = |p: PathBuf| -> serde_json::Value {
         match std::fs::read_to_string(&p) {
+            // A key twice in one object would collapse to one value as JSON,
+            // hiding what the file says: export such a file as its text.
+            Ok(s) if has_repeated_keys(&s) => serde_json::Value::String(s),
             Ok(s) => serde_json::from_str(&s).unwrap_or(serde_json::Value::String(s)),
             Err(_) => serde_json::Value::Null,
         }
@@ -1049,6 +1108,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_keys_are_found_at_any_depth() {
+        assert!(has_repeated_keys(r#"{"extras":{"k":"1","k":"2"}}"#));
+        assert!(has_repeated_keys(r#"{"extras":{"k":"1","k":"1"}}"#), "compared after unescaping");
+        assert!(has_repeated_keys(r#"[{"a":1},{"b":[{"c":1,"c":1}]}]"#));
+        assert!(has_repeated_keys(r#"{"a":1,"a":{}}"#));
+        assert!(!has_repeated_keys(r#"{"a":{"k":1},"b":{"k":1}}"#), "same key in different objects is fine");
+        assert!(!has_repeated_keys("not json"));
+    }
+
+    #[test]
     fn export_text_hides_personal_details() {
         let mut g = Vec::new();
         let profile = Some(r"C:\Users\Jane Doe");
@@ -1324,5 +1393,134 @@ mod tests {
         assert_eq!(civil_to_unix(&c), 1_700_000_000);
         let leap = civil_from_unix(days_from_civil(2024, 2, 29) * 86_400);
         assert_eq!((leap.year, leap.month, leap.day), (2024, 2, 29));
+    }
+}
+
+/// Property tests (security review before 1.0): a damaged History file is
+/// kept as a copy before it can be replaced, and save → load round-trips.
+/// Every case uses its own folder under the system temp folder.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn copy_kept(dir: &Path, bytes: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+            e.file_name().to_string_lossy().starts_with("history.corrupt-")
+                && std::fs::read(e.path()).is_ok_and(|c| c == bytes)
+        })
+    }
+
+    fn entry() -> impl Strategy<Value = StoredEntry> {
+        let kind = prop_oneof![
+            Just(StoredKind::Tweak),
+            Just(StoredKind::Dns),
+            Just(StoredKind::GamePriority),
+            Just(StoredKind::Startup)
+        ];
+        let status = prop_oneof![
+            Just(StoredStatus::Applied),
+            Just(StoredStatus::Restored),
+            Just(StoredStatus::RestoreFailed),
+            Just(StoredStatus::Inactive)
+        ];
+        (
+            (any::<u64>(), any::<u64>(), kind, status, any::<(bool, bool)>()),
+            (any::<String>(), any::<String>(), any::<String>(), any::<String>()),
+            (proptest::option::of(any::<String>()), proptest::option::of(any::<u64>())),
+        )
+            .prop_map(
+                |(
+                    (id, timestamp, kind, status, (admin, restorable)),
+                    (target_id, name, description, v),
+                    (note, restored_at),
+                )| {
+                    StoredEntry {
+                        id,
+                        timestamp,
+                        kind,
+                        target_id,
+                        name,
+                        description,
+                        original: v.clone(),
+                        new_value: v,
+                        admin,
+                        status,
+                        restorable,
+                        note,
+                        restored_at,
+                    }
+                },
+            )
+    }
+
+    /// A history as Warden saves it (the id counter past every id).
+    fn history() -> impl Strategy<Value = HistoryFile> {
+        (proptest::collection::vec(entry(), 0..6), 0u64..3).prop_map(|(entries, extra)| {
+            let max = entries.iter().map(|e| e.id).max().unwrap_or(0);
+            HistoryFile {
+                version: HISTORY_VERSION,
+                next_id: max.saturating_add(1).saturating_add(extra),
+                entries,
+                ..Default::default()
+            }
+        })
+    }
+
+    fn damaged_file() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..256),
+            (history(), any::<proptest::sample::Index>(), any::<u8>(), any::<bool>()).prop_map(|(h, at, byte, cut)| {
+                let mut v = serde_json::to_vec_pretty(&h).unwrap();
+                let i = at.index(v.len());
+                if cut {
+                    v.truncate(i);
+                } else {
+                    v[i] = byte;
+                }
+                v
+            }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(128))]
+
+        /// Loading never changes the file. A file that doesn't parse (and isn't
+        /// from a newer Warden) loads empty only once a copy of it is kept.
+        #[test]
+        fn a_damaged_history_is_kept_before_it_can_be_replaced(bytes in damaged_file()) {
+            let dir = crate::util::proptest_dir("history");
+            let p = dir.0.join("history.json");
+            std::fs::write(&p, &bytes).unwrap();
+            let h = load_from(&p);
+            prop_assert_eq!(std::fs::read(&p).unwrap(), bytes.clone(), "loading never changes the file");
+            let parses = std::str::from_utf8(&bytes).ok().map(|t| {
+                let t = t.strip_prefix('\u{FEFF}').unwrap_or(t);
+                t.trim().is_empty() || serde_json::from_str::<HistoryFile>(t).is_ok()
+            });
+            if parses != Some(true) && !h.read_only {
+                prop_assert!(h.entries.is_empty());
+                prop_assert!(copy_kept(&dir.0, &bytes), "a copy is kept before the empty history can be saved");
+            }
+        }
+
+        #[test]
+        fn save_then_load_round_trips(h in history()) {
+            let dir = crate::util::proptest_dir("history-rt");
+            let p = dir.0.join("history.json");
+            save_to(&p, &h).unwrap();
+            prop_assert_eq!(load_from(&p), h);
+        }
+
+        /// The export's redaction and the duplicate-key check take any text.
+        #[test]
+        fn export_helpers_take_any_text(s in "(?s).{0,200}", profile in proptest::option::of("(?s).{0,20}")) {
+            let mut guids = Vec::new();
+            let _ = redact_text(&s, profile.as_deref(), &mut guids);
+            let _ = has_repeated_keys(&s);
+            let mut v = serde_json::json!({ "a": s.clone(), "b": [s.clone(), { "c": s }] });
+            redact_value(&mut v, profile.as_deref(), &mut guids);
+        }
     }
 }

@@ -8,6 +8,9 @@
 //!   back to that field's default instead of resetting every setting.
 //! - A file written by a *newer* Warden is loaded read-only and never
 //!   overwritten (`read_only`), so downgrading can't destroy newer settings.
+//! - A file that exists but can't be read (locked, access denied, too large)
+//!   is never replaced either: defaults are used in memory, read-only
+//!   (`unreadable`). Only a missing or empty file is a first run.
 //! - Writes are atomic (tmp + rename).
 
 use std::path::PathBuf;
@@ -160,9 +163,20 @@ pub struct Settings {
     /// catalogue address (`knowledge::update::BASE_URL`).
     #[serde(default = "on", deserialize_with = "lenient_on")]
     pub catalogue_updates: bool,
-    /// True when the file came from a newer Warden: never saved over.
+    /// Live ping on Overview and DNS and latency (0.9.0). Off by default: Warden
+    /// sends no ping until the user presses Start, and the choice is kept
+    /// between launches.
+    #[serde(default, deserialize_with = "lenient")]
+    pub live_ping: bool,
+    /// Saves are refused and the file on disk is never saved over: it came
+    /// from a newer Warden, or it couldn't be read (`unreadable`).
     #[serde(skip)]
     pub read_only: bool,
+    /// The file exists but couldn't be read (locked by another program,
+    /// access denied, larger than any settings file Warden writes). Defaults
+    /// are used in memory and `read_only` is set, so the file is left as it is.
+    #[serde(skip)]
+    pub unreadable: bool,
 }
 
 impl Default for Settings {
@@ -182,10 +196,20 @@ impl Default for Settings {
             performance_mode: false,
             nav_expanded: Vec::new(),
             catalogue_updates: true,
+            live_ping: false,
             read_only: false,
+            unreadable: false,
         }
     }
 }
+
+/// Why changes aren't saved when the settings file couldn't be read.
+pub const UNREADABLE_MESSAGE: &str =
+    "Warden couldn't read its settings file, so changes made now won't be saved. Your file was left as it is.";
+
+/// Why changes aren't saved when the settings file is from a newer Warden.
+pub const NEWER_MESSAGE: &str =
+    "Settings were saved by a newer version of Warden, so this version won't overwrite them.";
 
 /// Serialises concurrent saves (they may run on worker threads).
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
@@ -197,9 +221,50 @@ impl Settings {
 
     /// Load from disk; never fails (defaults on any problem).
     pub fn load() -> Settings {
-        match std::fs::read_to_string(Self::path()) {
-            Ok(s) => Self::from_json(&s),
-            Err(_) => Settings::default(),
+        Self::load_from(&Self::path())
+    }
+
+    /// [`Settings::load`] from `path`. A file that can't be parsed is kept
+    /// as `settings.corrupt-*.json` before defaults are used (the next save
+    /// replaces it), a leading byte-order mark is accepted, and a file from a
+    /// newer Warden is never saved over, even when this version can't parse it.
+    /// A file that exists but can't be read (locked, access denied, too
+    /// large) gives defaults that are never saved, so it is left as it is;
+    /// only a missing file is a first run.
+    pub(crate) fn load_from(path: &std::path::Path) -> Settings {
+        let bytes = match crate::safe_fs::read_data_file(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+            Err(_) => return Settings { read_only: true, unreadable: true, ..Settings::default() },
+        };
+        let text = match String::from_utf8(bytes) {
+            Ok(t) => crate::backup::strip_bom(t),
+            Err(e) => {
+                crate::backup::preserve_damaged_once(path, e.as_bytes());
+                return Settings::default();
+            }
+        };
+        if text.trim().is_empty() {
+            return Settings::default();
+        }
+        let newer = crate::backup::file_version(&text).is_some_and(|v| v > SETTINGS_VERSION as u64);
+        if serde_json::from_str::<Settings>(&text).is_err() {
+            if newer {
+                return Settings { read_only: true, ..Settings::default() };
+            }
+            crate::backup::preserve_damaged_once(path, text.as_bytes());
+        }
+        Self::from_json(&text)
+    }
+
+    /// Why changes aren't being saved, if they aren't (shown to the user).
+    pub fn not_saved_reason(&self) -> Option<&'static str> {
+        if self.unreadable {
+            Some(UNREADABLE_MESSAGE)
+        } else if self.read_only {
+            Some(NEWER_MESSAGE)
+        } else {
+            None
         }
     }
 
@@ -268,12 +333,11 @@ impl Settings {
     }
 
     /// Atomic write: settings.json.tmp then rename over settings.json.
-    /// Refused (with a message) for a file written by a newer Warden.
+    /// Refused (with a message) for a file written by a newer Warden or one
+    /// that couldn't be read.
     pub fn save(&self) -> Result<(), String> {
-        if self.read_only {
-            return Err(
-                "Settings were saved by a newer version of Warden, so this version won't overwrite them.".into()
-            );
+        if let Some(reason) = self.not_saved_reason() {
+            return Err(reason.into());
         }
         let _guard = match SAVE_LOCK.lock() {
             Ok(g) => g,
@@ -467,6 +531,15 @@ mod tests {
     }
 
     #[test]
+    fn live_ping_is_opt_in_and_round_trips() {
+        assert!(!Settings::default().live_ping);
+        assert!(!Settings::from_json(r#"{"theme": "forest"}"#).live_ping, "older files: off until started");
+        assert!(!Settings::from_json(r#"{"live_ping": 3}"#).live_ping, "a bad value means off");
+        let on = Settings { live_ping: true, ..Default::default() };
+        assert!(Settings::from_json(&serde_json::to_string(&on).unwrap()).live_ping);
+    }
+
+    #[test]
     fn catalogue_updates_default_on_and_round_trip() {
         assert!(Settings::default().catalogue_updates);
         assert!(Settings::from_json(r#"{"theme": "forest"}"#).catalogue_updates, "older files get it on");
@@ -530,5 +603,127 @@ mod tests {
         assert_eq!(e.game_mode, Some(true));
         let s = Settings::from_json(r#"{"expectations":{"power_plan":"balanced"}}"#);
         assert_eq!(s.expectations.power_plan, None);
+    }
+}
+
+/// Property tests (security review before 1.0): any settings text loads
+/// without panicking, loading is stable (what is saved loads back the same),
+/// and the file on disk is never changed by loading.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// A JSON value of any shape, a few levels deep.
+    fn json() -> impl Strategy<Value = serde_json::Value> {
+        let leaf = prop_oneof![
+            Just(serde_json::Value::Null),
+            any::<bool>().prop_map(serde_json::Value::from),
+            any::<i64>().prop_map(serde_json::Value::from),
+            any::<f64>().prop_map(serde_json::Value::from),
+            "(?s).{0,12}".prop_map(serde_json::Value::from),
+        ];
+        leaf.prop_recursive(3, 16, 4, |inner| {
+            prop_oneof![
+                proptest::collection::vec(inner.clone(), 0..4).prop_map(serde_json::Value::from),
+                proptest::collection::btree_map("[a-z_]{0,8}", inner, 0..4)
+                    .prop_map(|m| serde_json::Value::Object(m.into_iter().collect())),
+            ]
+        })
+    }
+
+    /// A settings object: known field names with values of any shape.
+    fn settings_text() -> impl Strategy<Value = String> {
+        let field = prop_oneof![
+            Just("version"),
+            Just("theme"),
+            Just("accent"),
+            Just("acknowledged_checks"),
+            Just("motion"),
+            Just("expectations"),
+            Just("glass"),
+            Just("nav_expanded"),
+            Just("tour_seen"),
+            Just("catalogue_updates"),
+            Just("unknown_field"),
+        ];
+        proptest::collection::vec((field, json()), 0..6).prop_map(|fields| {
+            let m: serde_json::Map<String, serde_json::Value> =
+                fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            serde_json::Value::Object(m).to_string()
+        })
+    }
+
+    fn display() -> impl Strategy<Value = DisplayExpectation> {
+        (
+            "(?s).{0,16}",
+            proptest::option::of("(?s).{0,16}"),
+            proptest::option::of(any::<(u32, u32)>()),
+            // Refresh rates as Windows reports them (millihertz steps), plus NaN and
+            // infinities. serde_json reads some extreme floats (e.g. 1e-236) back one
+            // bit off without its float_roundtrip feature; no refresh rate is one.
+            proptest::option::of(prop_oneof![
+                (-1_000_000i64..2_000_000).prop_map(|m| m as f64 / 1000.0),
+                Just(f64::NAN),
+                Just(f64::INFINITY),
+                Just(f64::NEG_INFINITY),
+            ]),
+        )
+            .prop_map(|(device_name, friendly_name, resolution, refresh_hz)| DisplayExpectation {
+                device_name,
+                friendly_name,
+                resolution,
+                refresh_hz,
+            })
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(256))]
+
+        /// Loading what was saved gives the same settings (sanitising is stable).
+        #[test]
+        fn any_settings_text_loads_stably(text in prop_oneof![settings_text(), "(?s).{0,200}"]) {
+            let s = Settings::from_json(&text);
+            let again = Settings::from_json(&serde_json::to_string(&s).unwrap());
+            prop_assert_eq!(again, s);
+        }
+
+        /// Generated settings, expectations included, load back as sanitised.
+        #[test]
+        fn generated_settings_round_trip(
+            theme in "(?s).{0,12}",
+            accent in proptest::option::of("#?[0-9a-fA-F]{0,7}"),
+            checks in proptest::collection::vec("(?s).{0,8}", 0..4),
+            displays in proptest::collection::vec(display(), 0..3),
+            plan in proptest::option::of("(?s).{0,40}"),
+            flags in any::<(bool, bool, bool)>(),
+        ) {
+            let s = Settings {
+                theme,
+                accent,
+                acknowledged_checks: checks,
+                minimize_to_tray: flags.0,
+                glass: flags.1,
+                live_ping: flags.2,
+                expectations: Expectations { displays, power_plan: plan, ..Expectations::default() },
+                ..Settings::default()
+            };
+            let once = Settings::from_json(&serde_json::to_string(&s).unwrap());
+            prop_assert_eq!(Settings::from_json(&serde_json::to_string(&once).unwrap()), once.clone());
+            prop_assert_eq!((once.minimize_to_tray, once.glass, once.live_ping), flags, "plain fields kept");
+        }
+
+        /// Any bytes on disk: loading never panics and never changes the file.
+        #[test]
+        fn loading_never_changes_the_file(bytes in prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..256),
+            settings_text().prop_map(String::into_bytes),
+        ]) {
+            let dir = crate::util::proptest_dir("settings");
+            let p = dir.0.join("settings.json");
+            std::fs::write(&p, &bytes).unwrap();
+            let _ = Settings::load_from(&p);
+            prop_assert_eq!(std::fs::read(&p).unwrap(), bytes);
+        }
     }
 }

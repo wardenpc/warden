@@ -64,6 +64,9 @@ impl<T> Default for Loader<T> {
 
 impl<T: Send + 'static> Loader<T> {
     pub(super) fn request(&mut self, ctx: &egui::Context, what: &'static str, f: fn() -> T) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         self.gen += 1;
         self.loading = true;
         let gen = self.gen;
@@ -201,6 +204,9 @@ impl WardenApp {
     }
 
     fn start_monitor(&self) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         let c = self.ctx.clone();
         self.sys.monitor.start(move || c.request_repaint());
     }
@@ -356,11 +362,24 @@ impl WardenApp {
         let loading = self.intel.loading;
         let err = self.intel.error.clone();
 
+        let mut copy_report = false;
         card(ui, &t, |ui| {
             header_row(
                 ui,
                 |ui| card_title(ui, &t, "Components"),
                 |ui| {
+                    if ui
+                        .add_enabled(intel.is_some(), secondary_button(&t, "Copy system report"))
+                        .on_hover_text(
+                            "Copies a plain-text summary for bug reports and help requests: Windows version, \
+                             hardware models, driver versions, what Warden changed and findings that need \
+                             attention. No names, IP or MAC addresses, network names or serial numbers.",
+                        )
+                        .on_disabled_hover_text("Available once the hardware has been read")
+                        .clicked()
+                    {
+                        copy_report = true;
+                    }
                     if loading && intel.is_some() {
                         widgets::spinner(ui, &t);
                     }
@@ -430,6 +449,32 @@ impl WardenApp {
                 });
             }
         });
+        if copy_report {
+            self.copy_system_report(ui.ctx());
+        }
+    }
+
+    /// Builds the system report (src/sysreport.rs) and copies it. Read-only.
+    fn copy_system_report(&mut self, ctx: &egui::Context) {
+        let Some(intel) = self.intel.data.clone() else { return };
+        let records = crate::backup::Backup::load();
+        let mut applied: Vec<&str> = self.tweaks.iter().filter(|tw| records.has(tw.id)).map(|tw| tw.name).collect();
+        applied.sort_unstable();
+        let found = self.findings_now();
+        let net = intel.platform.net.as_deref().unwrap_or_default();
+        let text = crate::sysreport::build(&crate::sysreport::Input {
+            inventory: Some(&intel.inventory),
+            monitors: &intel.platform.monitors,
+            net,
+            applied: &applied,
+            records_incomplete: records.unreadable || records.damaged || records.read_only,
+            findings: &found.items,
+        });
+        ctx.copy_text(text);
+        self.toast(
+            true,
+            "System report copied. It has no names, IP or MAC addresses, network names or serial numbers.",
+        );
     }
 
     /// v0.6: what the hardware checks read, in plain terms. Findings built
@@ -780,7 +825,8 @@ impl WardenApp {
                 DriverStatus::NoActionNeeded,
                 DriverStatus::Unknown,
             ];
-            let per_row = if ui.available_width() >= 560.0 { 4 } else { 2 };
+            let captions = statuses.map(|s| s.label());
+            let per_row = widgets::metric_cards_per_row(ui, &t, &captions);
             for row in statuses.chunks(per_row) {
                 ui.columns(per_row, |cols| {
                     for (col, s) in cols.iter_mut().zip(row) {
@@ -828,15 +874,24 @@ impl WardenApp {
                         1 => {
                             widgets::note(ui, &t, a.component.label());
                         }
+                        // Device and assessment wrap onto a second line
+                        // before they are cut (full text on hover).
                         2 => {
-                            table::text(ui, RichText::new(&a.device).color(t.text), &a.device);
+                            table::text_rows(ui, RichText::new(&a.device).color(t.text), "", egui::Sense::hover(), 2);
                         }
                         3 => {
                             table::text(ui, RichText::new(&ver).color(t.text), &ver);
                         }
                         4 => {
                             let first = a.reasoning.first().cloned().unwrap_or_default();
-                            table::text(ui, RichText::new(first).color(t.text_muted), &a.reasoning.join("\n\n"));
+                            let all = a.reasoning.join("\n\n");
+                            table::text_rows(
+                                ui,
+                                RichText::new(first).color(t.text_muted),
+                                &all,
+                                egui::Sense::hover(),
+                                2,
+                            );
                         }
                         _ => {
                             if let Some(url) = a.source {
@@ -852,8 +907,10 @@ impl WardenApp {
                                      Each finding is announced once.";
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let r = pill_switch(ui, &t, PillSwitch::new(notify, LABEL)).on_hover_text(HOVER);
+                // Clickable, but not a second Tab stop: the switch is the
+                // keyboard control (this label had no visible focus).
                 let l = ui
-                    .add(egui::Label::new(RichText::new(LABEL).color(t.text)).sense(egui::Sense::click()))
+                    .add(egui::Label::new(RichText::new(LABEL).color(t.text)).sense(egui::Sense::CLICK))
                     .on_hover_text(HOVER);
                 if r.clicked() || l.clicked() {
                     notify = !notify;
@@ -1354,7 +1411,7 @@ fn startup_widths(available: f32, gap: f32) -> StartupWidths {
         &[
             table::flex(1.0, 140.0),
             table::flex(1.4, 120.0),
-            Col::Fixed(112.0),
+            Col::Fixed(170.0),
             Col::Fixed(84.0),
             Col::Fixed(130.0),
             Col::Fixed(76.0),
@@ -1397,9 +1454,15 @@ fn startup_row(ui: &mut Ui, t: &Theme, e: &StartupEntry, busy: bool, w: &Startup
     let mut clicked = false;
 
     table::row(ui, &w.cols(), 26.0, |i, ui| match i {
-        // Name: one line, ellipsis, full name on hover.
+        // Name: up to two lines, then an ellipsis; full name on hover.
         0 => {
-            table::text(ui, RichText::new(&e.name).font(semibold(13.5)).color(t.text), "");
+            table::text_rows(
+                ui,
+                RichText::new(&e.name).font(semibold(13.5)).color(t.text),
+                "",
+                egui::Sense::hover(),
+                2,
+            );
         }
         // Path: middle-truncated to fit, full path (and command) on hover.
         1 => {
@@ -1454,6 +1517,9 @@ fn startup_row(ui: &mut Ui, t: &Theme, e: &StartupEntry, busy: bool, w: &Startup
             }
             if e.needs_admin {
                 widgets::tag(ui, t, "Admin").on_hover_text(crate::elevated::ASKS_HOVER);
+            }
+            if let Some(note) = crate::startup::known_note(e) {
+                widgets::tag(ui, t, "Note").on_hover_text(note);
             }
         }
         _ => {

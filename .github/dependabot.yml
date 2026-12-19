@@ -1,0 +1,20 @@
+# Opens pull requests for outdated GitHub Actions (pinned by commit SHA) and
+# Rust crates, at most weekly. Nothing merges on its own: every update goes
+# through the normal Build checks and the owner's review.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+  - package-ecosystem: cargo
+    directory: /setup
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

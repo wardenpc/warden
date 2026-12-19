@@ -1853,3 +1853,92 @@ mod tests {
         assert_eq!(s.no_data, vec![ChannelKind::GpuClock]);
     }
 }
+
+/// Property tests (security review before 1.0): any sensor log a user
+/// attaches gives a result or an error, never a panic.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn cell() -> impl Strategy<Value = String> {
+        prop_oneof![
+            3 => (0.0f64..200.0).prop_map(|v| format!("{v:.3}")),
+            1 => prop_oneof![Just("Yes"), Just("No"), Just(""), Just("13.12.2026"), Just("2026-12-13"),
+                             Just("14:03:21.123"), Just("99:99:99"), Just("1,5"), Just("\""), Just("°C")]
+                .prop_map(String::from),
+            1 => proptest::string::string_regex("[ -~]{0,8}").unwrap(),
+        ]
+    }
+
+    /// An HWiNFO-like log: Date,Time header then rows with random cells.
+    fn hwinfo() -> impl Strategy<Value = String> {
+        (
+            proptest::collection::vec("[A-Za-z ]{1,8} \\[(°C|%|MHz|W|V|Yes/No)\\]", 0..6),
+            prop_oneof![Just(","), Just(";")],
+            proptest::collection::vec(proptest::collection::vec(cell(), 0..9), 0..30),
+        )
+            .prop_map(|(names, sep, rows)| {
+                let mut s = format!("Date{sep}Time");
+                for n in names {
+                    s += &format!("{sep}\"{n}\"");
+                }
+                for row in rows {
+                    s += "\r\n";
+                    s += &row.join(sep);
+                }
+                s
+            })
+    }
+
+    /// CapFrameX JSON with random sensor entries.
+    fn capframex() -> impl Strategy<Value = String> {
+        let value = prop_oneof![
+            any::<f64>().prop_map(|v| serde_json::json!(v)),
+            "[ -~]{0,6}".prop_map(|s| serde_json::json!(s)),
+            Just(serde_json::Value::Null),
+            proptest::collection::vec(any::<i32>(), 0..5).prop_map(|v| serde_json::json!(v)),
+        ];
+        let entry = ("[A-Za-z ]{0,8}", "[A-Za-z]{0,6}", proptest::collection::vec(value, 0..8))
+            .prop_map(|(name, kind, values)| serde_json::json!({"Name": name, "Type": kind, "Values": values}));
+        (proptest::collection::vec(entry, 0..5), proptest::collection::vec(any::<f64>(), 0..8)).prop_map(
+            |(entries, time)| {
+                let mut data = serde_json::Map::new();
+                for (i, e) in entries.into_iter().enumerate() {
+                    data.insert(format!("s{i}"), e);
+                }
+                data.insert("MeasureTime".into(), serde_json::json!({"Values": time}));
+                serde_json::json!({"Runs": [{"SensorData2": data}]}).to_string()
+            },
+        )
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(256))]
+
+        #[test]
+        fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..1024)) {
+            let _ = parse_bytes(&bytes);
+        }
+
+        #[test]
+        fn damaged_hwinfo_logs_never_panic(text in hwinfo()) {
+            let _ = parse_hwinfo_csv(&text);
+            let _ = parse_bytes(text.as_bytes());
+        }
+
+        #[test]
+        fn damaged_capframex_files_never_panic(text in capframex(), run in proptest::option::of(0usize..3)) {
+            let _ = parse_capframex_json(&text, run);
+            let _ = parse_bytes(text.as_bytes());
+        }
+
+        #[test]
+        fn any_text_never_panics(text in "(?s).{0,300}") {
+            let _ = parse_hwinfo_csv(&text);
+            let _ = parse_capframex_json(&text, None);
+            let _ = split_header(&text);
+            let _ = classify_hwinfo(&text, Some(&text));
+        }
+    }
+}

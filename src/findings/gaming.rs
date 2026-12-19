@@ -54,6 +54,9 @@ pub(crate) fn evaluate(g: &GamingReadings, facts: &HwFacts) -> Vec<Finding> {
         out.extend(arrow_lake(cpu, facts.windows_build));
     }
     out.extend(defender_scans(&g.ps.defender));
+    out.extend(antivirus_off(&g.ps.defender));
+    out.extend(store_missing(&g.ps.store_package));
+    out.extend(gaming_services(&g.ps.gaming_services_package, &g.ps.gaming_services));
     out.extend(indexer_backoff(&g.indexer_backoff_policy));
     out.extend(memory_compression(&g.ps.mem_compression));
     out.extend(shader_caches(&g.shader_caches));
@@ -413,6 +416,15 @@ fn memory_integrity(r: &Result<bool, String>) -> Option<Finding> {
              October 2026; PCs where it was already turned off are left alone. Warden doesn't change it: it's a \
              security choice for you to make in Windows Security > Device security > Core isolation."
         .into();
+    if !running {
+        // Optimizer-leftover research (2026-12-18): some tools turn it off
+        // without saying so, and one anti-cheat refuses games without it.
+        f.why.push_str(
+            " Some anti-cheats need it: Riot Vanguard can refuse to start games with the error \"VAN: RESTRICTION \
+             5\" when it can't confirm Memory Integrity is running. Some optimizers turn it off without saying so.",
+        );
+        f.link = Some("https://support.riotgames.com/riot/penalties/error-van-restriction-5");
+    }
     Some(f)
 }
 
@@ -494,6 +506,164 @@ fn arrow_lake(cpu: &CpuFacts, build: Option<u32>) -> Option<Finding> {
 
 /// Windows' default scan CPU limit (percent).
 const DEFAULT_SCAN_LOAD: u32 = 50;
+
+/// 0.9.0: no antivirus is protecting the PC. Flagged only when Defender's
+/// real-time protection is off while it is the active antivirus AND
+/// Windows Security Center lists no other antivirus. Read only: Warden never
+/// changes Defender. Quiet when anything is unknown.
+fn antivirus_off(r: &Result<DefenderPrefs, String>) -> Option<Finding> {
+    let d = r.as_ref().ok()?;
+    let others = d.other_antivirus.as_ref()?;
+    if !others.is_empty() {
+        return None;
+    }
+    // Defender passive or off means another product is in charge (even if
+    // Security Center doesn't list it): quiet, to avoid a false alarm.
+    let off = d.active() == Some(true) && d.real_time == Some(false);
+    if !off {
+        return None;
+    }
+    let mut f = base("antivirus_off", Area::Windows, "No antivirus is protecting this PC", Severity::NeedsAttention);
+    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.found = "Microsoft Defender's real-time protection is off, and Windows doesn't list any other antivirus.".into();
+    f.evidence = vec![format!(
+        "RealTimeProtectionEnabled: {}. Defender running mode: {}. Other antivirus registered with Windows \
+         Security: none.",
+        d.real_time.map_or("not reported".into(), |b| b.to_string()),
+        if d.running_mode.trim().is_empty() { "not reported" } else { d.running_mode.trim() }
+    )];
+    f.why = "Without real-time protection, files you download or open aren't checked. Some optimizers and custom \
+             Windows builds turn Defender off; it doesn't make games faster in any test Warden knows of. If you \
+             turned it off for a moment yourself, Windows normally turns it back on by itself after a while."
+        .into();
+    f.todo = Some(
+        "Turn it back on in Windows Security > Virus & threat protection > Manage settings > Real-time \
+         protection. If the switch is missing or Settings says your organization manages it, a policy or a tool \
+         turned it off. Warden doesn't change Defender itself."
+            .into(),
+    );
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// Microsoft Store and Gaming Services (0.9.0)
+// ---------------------------------------------------------------------------
+
+/// Microsoft's page for a missing Store app. Microsoft documents no way to
+/// reinstall only the Store (checked 2026-12-19; `wsreset -i` appears only in
+/// community answers), so Warden points here rather than at a command.
+const STORE_MISSING_PAGE: &str = "https://support.microsoft.com/en-US/accounts-billing/can-t-find-microsoft-store-app";
+/// KB5004327: Microsoft's steps end with "open the Xbox app and select Install
+/// on the banner" to (re)install Gaming Services.
+const GAMING_SERVICES_KB: &str = "https://support.microsoft.com/help/5004327";
+const XBOX_APP_STEP: &str = "Open the Xbox app: when Gaming Services needs installing, it shows a banner with an \
+                             Install button (Microsoft gives this step in KB5004327, linked below). If a tool \
+                             removed or disabled it, that tool's own restore option is the safest way back. Warden \
+                             doesn't change it.";
+
+/// 0.9.0: the Microsoft Store isn't installed for this user. Read only;
+/// quiet when the package list couldn't be read (or Warden runs as another
+/// account, see `probe::gaming::read_ps`).
+fn store_missing(r: &Result<bool, String>) -> Option<Finding> {
+    if *r.as_ref().ok()? {
+        return None;
+    }
+    let mut f = base("store_missing", Area::Windows, "Microsoft Store isn't installed", Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.found = "The Microsoft Store app (Microsoft.WindowsStore) isn't installed for this Windows account.".into();
+    f.why = "Some Windows editions come without the Store (Windows LTSC and IoT editions), and some work or school \
+             PCs leave it out on purpose. Otherwise it was most likely removed by a debloat script or optimizer; \
+             a missing Store is one of the most common complaints about those tools, because Windows then can't \
+             install or update Store apps such as the Xbox app, Gaming Services and Xbox Game Bar. Warden's own \
+             Debloat never removes the Store."
+        .into();
+    f.todo = Some(
+        "Microsoft's page for a missing Store (linked below) lists what to check first. Microsoft doesn't document \
+         a way to reinstall only the Store; if a tool removed it, that tool's own restore option is the safest way \
+         back. Warden doesn't change it."
+            .into(),
+    );
+    f.link = Some(STORE_MISSING_PAGE);
+    Some(f)
+}
+
+/// 0.9.0: Gaming Services half there. Absent altogether is normal (it only
+/// comes with the Xbox app), so only these are flagged: the package installed
+/// with a service missing or Disabled, or the services installed without the
+/// package for this user. Quiet when either reading failed.
+fn gaming_services(
+    package: &Result<bool, String>,
+    services: &Result<Vec<(&'static str, Option<String>)>, String>,
+) -> Option<Finding> {
+    let (installed, services) = (*package.as_ref().ok()?, services.as_ref().ok()?);
+    let missing: Vec<&str> = services.iter().filter(|(_, t)| t.is_none()).map(|(n, _)| *n).collect();
+    let disabled: Vec<&str> = services
+        .iter()
+        .filter(|(_, t)| t.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("Disabled")))
+        .map(|(n, _)| *n)
+        .collect();
+    let any_service = missing.len() < services.len();
+    let list = |v: &[&str]| v.join(" and ");
+    let mut f = if installed {
+        if missing.is_empty() && disabled.is_empty() {
+            return None;
+        }
+        let mut f = base(
+            "gaming_services_broken",
+            Area::Gaming,
+            "Gaming Services is only partly working",
+            Severity::NeedsAttention,
+        );
+        let mut parts = Vec::new();
+        if !missing.is_empty() {
+            let verb = if missing.len() == 1 { "service isn't" } else { "services aren't" };
+            parts.push(format!("its {} {verb} installed", list(&missing)));
+        }
+        if !disabled.is_empty() {
+            let verb = if disabled.len() == 1 { "service is" } else { "services are" };
+            parts.push(format!("its {} {verb} set to Disabled", list(&disabled)));
+        }
+        f.found = format!("The Gaming Services app is installed, but {}.", parts.join(", and "));
+        f.why = "Gaming Services installs, updates and starts Xbox PC games (the Xbox app and Game Pass). With its \
+                 services missing or disabled, those games can fail to install, update or launch. Some optimizers \
+                 and debloat scripts disable or remove these services; Warden's own Debloat never removes Gaming \
+                 Services."
+            .into();
+        f
+    } else {
+        if !any_service {
+            return None; // Not installed at all: normal without the Xbox app.
+        }
+        let mut f = base(
+            "gaming_services_leftover",
+            Area::Gaming,
+            "Gaming Services is only partly installed",
+            Severity::Informational,
+        );
+        f.found = "Gaming Services' Windows services are installed, but the Gaming Services app isn't installed for \
+                   this Windows account."
+            .into();
+        f.why = "That usually means a debloat tool removed the app and left its services behind, so Xbox PC games \
+                 (the Xbox app and Game Pass) can't install or start for this account. If another account on this \
+                 PC uses the Xbox app, this can be normal: the services are shared by the whole PC, while the app \
+                 is installed per account."
+            .into();
+        f
+    };
+    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.evidence = vec![format!(
+        "Microsoft.GamingServices package for this account: {}. Services: {}.",
+        if installed { "installed" } else { "not installed" },
+        services
+            .iter()
+            .map(|(n, t)| format!("{n} {}", t.as_deref().map_or("not installed".to_string(), |t| t.to_string())))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )];
+    f.todo = Some(XBOX_APP_STEP.into());
+    f.link = Some(GAMING_SERVICES_KB);
+    Some(f)
+}
 
 fn defender_scans(r: &Result<DefenderPrefs, String>) -> Option<Finding> {
     const TITLE: &str = "Defender scheduled scans";

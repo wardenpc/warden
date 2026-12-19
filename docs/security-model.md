@@ -155,7 +155,8 @@ older records is refused (`backup::Backup::older_records`).
 | DNS | the adapter's static servers are exactly one of Warden's presets | automatic (DHCP) only. The record's servers are never applied; if it listed static servers, History and the notice show them so the user can re-enter them |
 | Power plan | Warden's plan is active (High performance, or a copy named like Ultimate Performance) | the recorded plan if built in or present on the PC, else Balanced; Warden's copy is then removed |
 | Per-user startup switch | it is still in the state Warden set (the opposite of the recorded original) | the original enabled state, with Warden's own bytes |
-| All-users startup switches, processor and page file corrections, game priorities | never (no safe check) | nothing; left and named, with what the user can do |
+| Game priority (IFEO `CpuPriorityClass`) | the live value is still High or Above normal and matches what that version wrote (`wrote`/`pending` in the record) | the value is removed, with the keys Warden created; otherwise left and named |
+| All-users startup switches, processor and page file corrections | never (no safe check) | nothing; left and named, with what the user can do |
 
 Machine-wide restores are one `LegacyRestore` request each to the administrator helper (`legacy::LegacyOp`:
 identifiers and the record's claimed original only, no lists). The helper refuses per-user values and
@@ -222,7 +223,7 @@ elevated save dialog is part of A2.
 
 ## Uninstall
 
-The uninstaller (elevated) no longer deletes anything itself. If the user chooses to delete Warden's data, it
+The uninstaller (elevated) deletes only one thing itself: `{app}\presentmon`, the protected PresentMon copy Warden's helper made inside its own program folder (`installer/warden.iss`, `[UninstallDelete]`), which is removed with the program files. If the user chooses to delete Warden's data, it
 runs `warden.exe --delete-data` before the program files are removed. That option:
 
 - **Protected store:** opens it with all the checks above. If it can't be trusted, nothing in it is deleted.
@@ -236,6 +237,13 @@ runs `warden.exe --delete-data` before the program files are removed. That optio
 
 Anything left is listed to the user. If `warden.exe` is missing, nothing is deleted and both folders are
 named.
+
+A silent uninstall (`UninstallSilent()`) shows no box. With changes in effect it undoes nothing, never
+reaches the data prompt (both folders are kept as they are), and logs that the changes remain. It then runs
+`warden.exe --uninstall-notice`, which writes one new file, `Warden was uninstalled - changes still in
+effect.txt`, in the per-user folder through `safe_fs::write_new_file` (never by path from Pascal, and never
+replacing anything: an existing entry at that name is left as it is). If Warden is open, a silent uninstall
+logs it and stops with nothing removed, as Cancel does.
 
 ## Verification status
 

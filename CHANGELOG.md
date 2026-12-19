@@ -1,5 +1,265 @@
 # Changelog
 
+## 0.9.0 - 2026-12-19
+
+### Added
+- **A fallback download for PCs whose antivirus blocks the setup.** Each release now also has
+  `Warden-Setup-<version>-plain.exe`: the standard Inno Setup installer that the setup program runs
+  inside it, with the same Warden, install folder and uninstaller, just without Warden's own setup
+  window. Some antivirus engines flag the setup program by machine learning, because it is an
+  unsigned program that carries a compressed installer inside it. In our tests Microsoft Defender
+  has flagged the setup program at times but not the standard installer. Use it only if your
+  antivirus blocks the setup program, and check its SHA-256 the same way.
+- **Startup apps: notes for OneDrive and Edge.** Their rows get a Note tag that explains, on hover,
+  what turning them off does: OneDrive keeps your files and only pauses syncing until you open it;
+  Edge's Startup boost is safe to turn off, and Edge has its own switch for it.
+- **Overview: one line for Windows settings away from their defaults.** When Diagnostics finds
+  settings that other optimizers or debloat tools commonly leave behind (IPv6, network throttling,
+  timer and scheduling values, update pauses, UAC, disabled core services, PATH, hosts file, Store
+  and Gaming Services), Overview shows a single line with the count and Review, which opens
+  Diagnostics with each of them expanded. It never claims which program made the change.
+- **Diagnostics: Windows folders missing from the system PATH.** When the machine-wide PATH lacks
+  System32 (Needs attention) or Windows' other own folders (Windows, Wbem, WindowsPowerShell;
+  Informational), a card names each missing folder, what stops working without it and how to add it
+  back. Tools that rewrite environment variables can drop them (LTT Labs saw this after a debloat
+  tool in November 2026). Read only.
+- **Diagnostics: hosts file blocks Microsoft service servers.** An Informational card when the hosts
+  file blocks Microsoft's update, Store, activation, sign-in or Xbox servers (a common
+  "anti-telemetry" change that can stop Windows Update, Store downloads or Game Pass working), listing
+  the names. Ordinary ad-blocking entries stay quiet. Read only.
+- **Diagnostics: IPv6 turned off or limited.** An Informational card when IPv6's
+  DisabledComponents value is set to anything other than Windows' default (0) or Microsoft's
+  recommended "Prefer IPv4 over IPv6" (0x20). Microsoft doesn't recommend turning IPv6 off; the
+  card quotes that, notes the five-second startup delay the incorrect 0xFFFFFFFF value causes, and
+  explains how to go back. Read only; Warden never changes this value.
+- **Diagnostics: Windows mouse-stutter fix not installed.** On Windows 11 24H2, 25H2 and 26H1,
+  an Informational card when the build is older than Microsoft's October 2026 update (KB5127648,
+  build x.9711), which "fixes an issue that could cause mouse input to stutter in some games". Read
+  only, from the build number; quiet on other Windows versions and once the update is installed.
+- **Diagnostics: stability check.** Warden looks at the last 14 days of hardware errors and stop
+  errors in the System event log and sorts them by how much they say: fatal hardware errors, stop
+  error 0x124, the same stop code twice and the same corrected error repeating are strong signs;
+  a single other stop error (a driver crash, say), one-off corrected errors and PCI Express
+  corrected errors are weak ones; display driver timeouts Windows recovers from (LiveKernelEvent)
+  aren't counted. One hardware error alone is shown as a lead to look into, not proof, and is
+  never marked critical; only repeated ones are. Strong signs point to the BIOS guide, because overclocks,
+  undervolts and EXPO or XMP profiles are the usual tuning behind them. Crash dumps are named by
+  file name only. Read-only, no admin needed, advice only. This replaces the separate fatal,
+  corrected and PCI Express hardware error results.
+- **Connection check: one verdict, and a "connection busy" pre-check.** The connection check on
+  Network > Connection diagnostics now also runs a short traceroute to find your ISP's first router
+  and pings it once a second, watches this PC's own traffic, and adds an IPv6 line. It ends with one
+  plain verdict: home network, busy connection, ISP, route, or looks healthy. Before the check or
+  the bufferbloat test starts, Warden samples the adapters for 3 seconds; if something is
+  downloading or uploading it says so, names likely sources it can see without administrator rights
+  (Windows Update, Delivery Optimization, BITS, the Microsoft Store install service, a Steam game
+  update) and lets you run anyway. Read-only and started by you; nothing on the PC changes.
+- **Latency monitor: Wi-Fi scan spikes.** When your internet connection runs over Wi-Fi, the
+  latency monitor now listens for the background Wi-Fi scans Windows reports and, once it has seen
+  at least 5 lag spikes, says how many came right after a scan ("6 of 7 lag spikes came right after
+  a Wi-Fi scan"), compared with what chance alone would give. Some Wi-Fi adapters pause traffic
+  while they scan; Ethernet avoids it. Read-only: Warden never starts a scan, needs no admin or
+  location access, and changes no Wi-Fi setting.
+- **Diagnostics: settings changed since Warden applied them.** Each time Warden starts, it checks
+  that the changes you applied are still in place. If Windows or something else put one back, a
+  finding lists which settings changed and the likely cause: a feature update (for example 25H2),
+  a cumulative update, a network or graphics driver update (a network driver reinstall resets the
+  adapter's settings), or a change outside Warden. Microsoft Defender's definition updates don't
+  count. Warden never changes anything back on its own: Re-apply first shows exactly what it would
+  write, and Revert still restores the values you had before Warden. The check needs no
+  administrator rights and keeps a small record of Windows and driver versions in Warden's folder.
+- **Diagnostics: wired link speed set by hand.** Warden now notes when an Ethernet adapter's Speed &
+  Duplex setting is fixed instead of Auto Negotiation, a common leftover from tweak packs that
+  gives no gaming benefit and can make the router's side fall back to half duplex. A link fixed to
+  half duplex is flagged as worth fixing. Advice only: Warden doesn't change the setting.
+- **Diagnostics: Intel I225-V and I226-V Ethernet.** When one of these carries your internet
+  connection, Warden shows Intel's known disconnect issue with the driver version and the
+  Energy-Efficient Ethernet state. Information only: it applies only if you actually see drops, and
+  then Intel's order is a driver update first, Energy-Efficient Ethernet off second.
+- **Copy system report.** System > Hardware has a button that copies a plain-text summary for bug
+  reports and help requests: Windows version, hardware models, driver versions, what Warden changed
+  and findings that need attention. It leaves out names, IP and MAC addresses, network names and
+  serial numbers.
+- **Diagnostics: network offloads turned off.** Warden notes when checksum or large-send offloads
+  on your internet adapter are off although its driver has them on by default, a common tweak-pack
+  leftover that Microsoft advises against. It lists each one with its default. Turning
+  them back on lowers CPU work per packet and won't change your ping.
+- **Investigations: driver time per processor.** Recordings now also track interrupt and DPC time on
+  each logical processor, since Windows handles most device interrupts on one or a few of them and
+  the whole-system total can hide one that drivers keep busy. When the same processor spends 10% or
+  more of its time in drivers for at least 30 seconds and a tenth of the recording, Warden names it
+  (CPU numbers as in Task Manager) and lists the usual sources: network, Wi-Fi, audio and USB
+  drivers. Advice only: driver updates, a wired comparison and LatencyMon to name the driver, never
+  interrupt-mode or affinity tweaks. Older saved recordings still open, without this check.
+- **Mouse polling rate.** Gaming & Display > Gaming configuration has a Measure button: move the
+  mouse for five seconds and Warden shows the band it reports at (125-500 Hz, about 1000 Hz, or
+  2000 Hz and up), with what that means. It only counts the mouse input Warden's own window already
+  receives, only while you measure: no driver, no hook, nothing in the background. Warden can't
+  change the rate; that's set in the mouse's own software.
+- **Diagnostics: frame cap for 360-500 Hz monitors.** For a monitor running at 360-500 Hz, Warden
+  suggests the refresh-scaled cap that NVIDIA Reflex is reported to use (about 327 FPS at 360 Hz,
+  439 at 500 Hz) for players who use G-SYNC or FreeSync. Information only: Windows doesn't say
+  whether variable refresh is on, so the advice says when it applies.
+- **Restore network offload defaults.** The offloads finding now has an Apply button (also on
+  Optimize > Tweaks > Network when it applies): it sets only the offloads listed there back to the
+  value your adapter's driver uses by default, then restarts the adapter, so the connection drops
+  for a few seconds. Warden asks first, asks you to close games, and refuses while a full-screen
+  game is in front. Revert puts back exactly the values you had. If the adapter doesn't restart
+  properly, Warden puts the previous values back and restarts it again, so nothing is left half
+  changed; the same goes for Revert, which keeps its backup so you can try again. If even putting
+  the values back fails, Warden keeps its backup and says so.
+- **Bufferbloat test: download and upload at once, and a check that the line was full.** The test
+  can add a last phase that downloads and uploads at the same time, using the same speed caps and
+  per-phase data limits. It's off by default because it roughly doubles the data a test uses
+  (about 270 MB instead of 135 MB with the default caps); the card and the confirmation show the
+  maximum before you start. Results show the
+  95th percentile ping rise next to the grade, which stays based on the median. When the load
+  reached your speed cap, hit a data limit, or the combined phase fell well short of the speeds
+  each direction reached on its own, the grade is marked as possibly understating bufferbloat
+  instead of looking certain. The fix it points to is unchanged: Smart Queue Management (SQM) on
+  your router.
+- **Names for accessibility tools.** Warden's buttons, switches, filter chips, status labels,
+  section titles and table cells now carry their names for Windows accessibility tools such as Voice
+  Access (Windows UI Automation). It's only active while such a tool asks for it. Screen readers
+  aren't tested and aren't supported yet.
+- **Keep a changed setting as it is ("Forget").** Under the details of "Settings changed since
+  Warden applied them", each changed setting has a Forget button (it asks once more). Warden then
+  stops reporting that setting until you apply it with Warden again. Nothing on your PC, in the
+  backups or in History changes: only Warden's own record of what it saw.
+- **Overview: one line when settings changed back.** When settings you applied with Warden are no
+  longer in place, Overview shows a single line saying how many, with Review to open the details
+  on Diagnostics, scrolled to them. Nothing is shown when everything is still in place.
+- **Diagnostics: settings other tools leave behind.** Warden now notices when Windows Update is
+  paused far beyond the 5 weeks Settings allows, when a policy turns automatic updates off, and
+  when User Account Control is off, set to never ask, or prompting outside the secure desktop.
+  Some optimisers and custom Windows builds change these and uninstalling them doesn't change
+  them back. Warden only reads them and explains how to undo them in Windows; it never changes
+  them itself, and it says so when a work or school PC may have them set on purpose.
+  It also notes when another tool turned off Windows' network throttling limit (NetworkThrottlingIndex);
+  that limit doesn't affect ping, and Warden stays quiet when its own Experimental setting did it.
+  Two more read-only checks: a warning when Microsoft Defender's real-time protection is off and
+  Windows lists no other antivirus, and the Memory Integrity card now says when it's off that Riot
+  Vanguard can refuse to start games without it (error VAN: RESTRICTION 5).
+  It also notes when the Microsoft Store isn't installed for your account (some Windows editions
+  and work PCs come without it), and when Gaming Services is only half there: the app installed
+  with a service missing or set to Disabled, or its services left behind without the app. Not
+  having Gaming Services at all is normal without the Xbox app, so that stays quiet. Warden's own
+  Debloat never removes either one.
+
+### Changed
+- **A lighter, cleaner look.** Cards on dark themes are filled instead of outlined (light themes
+  keep a thin outline), with slightly rounder corners. Statuses such as Applied or Informational are
+  a coloured dot and the word instead of a tinted capsule. The selected page in the sidebar is a
+  soft highlight without the bar at its edge. Overview's stat cards have small icons, and the
+  Competitive readiness score is a ring with the number inside. Text contrast is unchanged or
+  better on every theme.
+- **Live ping is off until you start it.** Warden used to start pinging `1.1.1.1` as soon as
+  Overview opened. Now it sends nothing until you press Start on DNS and latency, and it remembers
+  your choice between launches (Stop turns it off again). Overview shows "Off" until then.
+  Suggested by a Reddit reader.
+
+### New hardware support
+- **Handhelds.** Warden recognises the ROG Ally and Ally X, Legion Go and Legion Go S, and the
+  Steam Deck running Windows. The BIOS guide treats them like laptops with the maker's own BIOS
+  (no ASUS desktop board steps on an Ally), and graphics drivers point to the device maker: AMD
+  says its Adrenalin package doesn't support handhelds.
+- **Older and laptop graphics named.** GTX 900, 10 and 16, RTX 20, RX 400/500, RX Vega, Radeon
+  VII and RX 5000 cards, plus laptop GeForce and Arc chips, now get their exact chip. Arc laptop
+  chips (A370M and others) are no longer taken for built-in graphics.
+- **Graphics driver support status, from the makers.** For GeForce cards on Maxwell, Pascal or
+  Volta, an Informational finding says NVIDIA moved them to security-only updates through
+  October 2028; for RX 400/500, RX Vega and Radeon VII, that AMD lists them in a separate driver
+  package. Each cites the maker's page. A driver's age never produces a finding.
+- **Motherboards in the BIOS guide: 98, up from 85.** 13 popular boards with recovery steps from
+  their manuals, including the MSI B650 GAMING PLUS WIFI and B850 GAMING PLUS WIFI, ASUS ROG STRIX
+  B650-A, B850-A and X870-A GAMING WIFI, and Gigabyte B650 GAMING X AX and B760 GAMING X AX.
+
+### Fixed
+- **A misspelled section in the backup file no longer loses its records.** If a section name in
+  `backup.json` was changed (by a hand edit or disk damage), Warden ignored that section and the next
+  change saved the file without it, losing the original values needed to undo. Such a file is now
+  handled like any damaged backup: a copy is kept, nothing is saved over it, and Warden explains what
+  to do.
+- **Warden only loads Windows' own DLLs.** `warden.exe` and the setup window load system libraries
+  only from System32, so a DLL planted next to them (for example in Downloads) is never loaded.
+- **A window that can't open now says so.** If Windows can't provide working graphics for Warden's
+  window (a missing or updating graphics driver, Remote Desktop, no active display), Warden shows a
+  message explaining the likely cause instead of closing with no sign. Nothing on the PC is changed.
+- **Uninstalling with someone else's administrator password no longer deletes the wrong Warden data.** If
+  a standard user uninstalled Warden and typed an administrator's password, "delete my data" removed the
+  administrator's Warden folder and left the user's own. Now the uninstaller leaves the signed-in user's
+  folder in place, names it so they can delete it themselves (it may still hold records of changes in
+  effect), and puts the "changes still in effect" note there instead of in the administrator's folder.
+  When Warden runs as administrator and can't tell which account is signed in (possible under Windows'
+  Administrator Protection), it now assumes a different account: it leaves per-user settings and the
+  user's folder alone rather than risk changing the wrong account's.
+- **Bufferbloat test: curl reads no settings from your user folders.** The test runs Windows' own
+  curl. It now starts curl with Warden's clean environment and tells it to skip curl's settings file
+  (`.curlrc`). Before, if you started Warden as administrator, a settings file planted in your user
+  folders by another program could have changed where curl connected or written files.
+- **Intel 13th/14th Gen instability check: processors named without the generation.** Windows can
+  name these processors without the "13th Gen" or "14th Gen" prefix (for example "Intel(R)
+  Core(TM) i9-14900K"). The check now reads the generation from the processor number, so it also
+  covers those PCs. The affected models are unchanged: Core i7 and i9, and i5 K/KF, on desktop; i5
+  non-K, i3, mobile parts (including HX), 12th Gen and Core Ultra are still not flagged.
+- **Silent uninstall no longer waits for a click.** Uninstalling with `/VERYSILENT` or `/SILENT`
+  (for example from a deployment tool) used to stop at the "undo Warden's changes?" box when
+  changes were still in effect, and wait. Now a silent uninstall never undoes anything: Warden's
+  changes stay in effect and its data, including the backups, is kept. The uninstall log says so,
+  and a file named "Warden was uninstalled - changes still in effect.txt" in
+  `%LOCALAPPDATA%\Warden` explains how to put them back: install Warden again and choose Revert
+  everything on Overview. If Warden is open, a silent uninstall now stops without removing
+  anything (exit code 1) instead of waiting. A normal uninstall still asks, as before.
+- **Frame cap advice says plainly what it assumes.** Windows doesn't report whether G-SYNC or
+  FreeSync is on, so the advice for 360-500 Hz monitors now says up front that it assumes they
+  are, and that the cap doesn't apply if they're off.
+- **Wi-Fi details on Windows 11 24H2 and later with location off.** Windows now treats Wi-Fi
+  connection details as location information and refuses them to desktop apps while location
+  access is off, so Warden showed nothing for Wi-Fi connections. Warden now reads the signal
+  strength and band, which Windows still shares, and explains that the Wi-Fi standard and link
+  rates were hidden by Windows. If Windows hides everything, Warden says so and offers an Open
+  Settings button; leaving location off is fine. Warden still never reads your network's name or
+  your router's ID.
+- **Wi-Fi no longer reported as "half duplex".** Wi-Fi is half duplex by design, but the network
+  stability report warned about it as if it were a wired fault, and Adapter configuration showed
+  "Half". The report now only judges duplex on wired links, and the page shows "Not used by Wi-Fi".
+- **Row titles no longer drawn under their buttons.** In Competitive readiness, the session
+  checklist, Gaming configuration and Debloat, a long title next to buttons such as Open Display
+  or Details is now shortened with "…" (full text on hover) instead of running under them.
+- **Keyboard use.** Pressing Tab to a control that is scrolled out of view now scrolls the page to
+  it. The (i) help icons can be reached with Tab and show their help while focused. Setting names
+  on Recommendations, the theme previews and the accent colours show a clear focus ring. The
+  "Notify me" label on Driver health is no longer a second, invisible Tab stop.
+- **Readable text on the Light theme.** Links, accent-coloured labels and the Applied, Review and
+  danger badges were below the recommended contrast for small text (3.2 to 4.4 to 1). They are now
+  a shade darker and reach at least 4.5 to 1. Custom accent colours on Light and Paper get the
+  same treatment for text.
+- **Settings Warden can't read are kept.** A settings file that is locked by another program, too
+  large or not readable was loaded as defaults and then saved over. Warden now says it couldn't read
+  the file, won't save changes made in that session, and leaves the file as it is.
+- **A backup with the same change listed twice is treated as damaged.** Before, the second record
+  silently replaced the first. Now the file is kept as it is, a copy is made, and nothing is
+  restored from it until it is replaced or removed, like any other damaged backup.
+- **Backup notes listed twice are no longer read as "last one wins".** Warden never writes a backup
+  like this, so a repeat means the file was edited by hand or by another program. If the two copies
+  of a note disagree (for example, two different previous power plans), the backup is treated as
+  damaged, like a change listed twice. If they're identical, nothing is ambiguous: Warden uses the
+  note once and says so before your next change. This applies to both backup files and to records
+  set aside from versions before 0.7.0. The History export now shows such a file exactly as it is.
+- **Saved display modes and driver history are never lost without a copy.** A damaged file is copied
+  aside (`.corrupt-...json`) before it is replaced, and a file that couldn't be read is never
+  replaced.
+- **Clearer control outlines on the Light and Paper themes.** Text boxes, checkboxes, secondary
+  buttons, filter chips and switches that are off had outlines of only about 1.4 to 1 against the
+  page. They are now a darker shade of each theme's own grey, 3 to 1 on cards (the accessibility
+  minimum for controls); card frames and dividers are unchanged, so both themes stay light. Dark
+  themes are unchanged.
+- **Fewer cut-off labels.** Summary headings on Driver health and Diagnostics no longer end in "…"
+  (the cards go two by two when needed), device names, assessments, startup app names and
+  recommendation reasons wrap onto a second line, and a few other labels and subtitles were
+  shortened or given room. Drop-down arrows point down while closed, Profiles switches are laid out
+  like the ones in Tweaks, and side-by-side adapter details line up.
+
 ## 0.8.4 - 2026-12-17
 
 ### New hardware support

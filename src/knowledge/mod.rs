@@ -12,6 +12,8 @@ pub mod board;
 pub mod catalogue;
 pub mod chipset;
 pub mod gpu;
+pub mod gpu_support;
+pub mod handheld;
 pub mod http;
 pub mod rules;
 pub mod sig;

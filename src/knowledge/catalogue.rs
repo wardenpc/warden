@@ -57,7 +57,21 @@ pub struct Index {
     pub version: u64,
     /// "YYYY-MM-DD".
     pub generated: String,
+    /// "YYYY-MM-DD", signed with the rest (optional). A downloaded index past
+    /// this date is refused, so a replayed old index can't pass as current
+    /// (a "freeze"), and a cached one past it is named as stale.
+    #[serde(default)]
+    pub expires: Option<String>,
     pub shards: Vec<ShardRef>,
+}
+
+/// "YYYY-MM-DD" with digits only (compared as text, which sorts by date).
+pub fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
 /// Shard file names: lowercase letters, digits, '-' and '_', ending ".json".
@@ -77,6 +91,11 @@ impl Index {
         }
         if i.shards.is_empty() {
             return Err("index lists no shards".into());
+        }
+        if let Some(e) = &i.expires {
+            if !is_date(e) || (is_date(&i.generated) && e.as_str() < i.generated.as_str()) {
+                return Err(format!("bad expiry date {e:?}"));
+            }
         }
         let mut seen = HashSet::new();
         for s in &i.shards {
@@ -639,7 +658,7 @@ fn empty() -> Catalogue {
         boards: Vec::new(),
         oem_keys: Vec::new(),
         skipped: 0,
-        index: Index { schema: SCHEMA, version: 0, generated: String::new(), shards: Vec::new() },
+        index: Index { schema: SCHEMA, version: 0, generated: String::new(), expires: None, shards: Vec::new() },
         files: BTreeMap::new(),
     }
 }
@@ -713,6 +732,7 @@ mod tests {
             schema: SCHEMA,
             version: 7,
             generated: "2026-12-14".into(),
+            expires: None,
             shards: vec![ShardRef {
                 name: "a.json".into(),
                 size: bytes.len() as u64,
@@ -807,5 +827,107 @@ mod tests {
         assert_eq!(Index::parse(legacy.as_bytes()).unwrap().shards[0].remote_path(), "shards/a.json");
         // The built-in index has no paths and still reads.
         assert!(Index::parse(BUILT_IN_INDEX).unwrap().shards.iter().all(|s| s.path.is_none()));
+    }
+}
+
+/// Property tests (security review before 1.0): any index or shard bytes give
+/// a catalogue or an error, never a panic, and an accepted index always meets
+/// the checks.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn index_json(names: &[String], hashes: &[String], version: u64) -> serde_json::Value {
+        let shards: Vec<_> = names
+            .iter()
+            .zip(hashes)
+            .map(|(n, h)| serde_json::json!({"name": n, "size": 1, "sha256": h, "path": content_path(h)}))
+            .collect();
+        serde_json::json!({"schema": SCHEMA, "version": version, "generated": "2026-12-14",
+                           "expires": "2027-03-01", "shards": shards})
+    }
+
+    fn valid_index() -> impl Strategy<Value = (Vec<String>, Vec<String>, u64)> {
+        (
+            proptest::collection::btree_set("[a-z0-9_-]{1,20}\\.json", 1..4),
+            proptest::collection::vec("[0-9a-f]{64}", 4),
+            any::<u64>(),
+        )
+            .prop_map(|(names, hashes, v)| {
+                let names: Vec<String> = names.into_iter().collect();
+                let n = names.len();
+                (names, hashes[..n].to_vec(), v)
+            })
+    }
+
+    /// An accepted index meets every check `Index::parse` documents.
+    fn meets_checks(i: &Index) -> bool {
+        i.schema == SCHEMA
+            && !i.shards.is_empty()
+            && i.shards.iter().all(|s| {
+                valid_shard_name(&s.name)
+                    && s.sha256.len() == 64
+                    && s.sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && s.path.as_ref().is_none_or(|p| *p == content_path(&s.sha256))
+            })
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(256))]
+
+        #[test]
+        fn random_bytes_are_not_an_index(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+            if let Ok(i) = Index::parse(&bytes) {
+                prop_assert!(meets_checks(&i));
+            }
+        }
+
+        /// A valid index with one byte changed or cut short: refused, or still
+        /// meets every check.
+        #[test]
+        fn a_damaged_index_is_refused_or_still_valid(
+            (names, hashes, v) in valid_index(),
+            at in any::<proptest::sample::Index>(),
+            byte in any::<u8>(),
+            cut in any::<bool>(),
+        ) {
+            let mut b = serde_json::to_vec(&index_json(&names, &hashes, v)).unwrap();
+            let i = at.index(b.len());
+            if cut { b.truncate(i) } else { b[i] = byte }
+            if let Ok(i) = Index::parse(&b) {
+                prop_assert!(meets_checks(&i));
+            }
+        }
+
+        #[test]
+        fn a_valid_index_round_trips((names, hashes, v) in valid_index()) {
+            let i = Index::parse(&serde_json::to_vec(&index_json(&names, &hashes, v)).unwrap()).unwrap();
+            prop_assert_eq!(i.version, v);
+            prop_assert_eq!(i.shards.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), names);
+            prop_assert_eq!(i.shards.iter().map(|s| s.sha256.clone()).collect::<Vec<_>>(), hashes);
+        }
+
+        /// Shard bytes that match their index entry but hold anything: a
+        /// catalogue or an error, never a panic.
+        #[test]
+        fn any_shard_content_gives_a_catalogue_or_an_error(shard in prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..512),
+            "(?s)\\{\"settings\":\\[.{0,200}".prop_map(String::into_bytes),
+        ]) {
+            let index = Index {
+                schema: SCHEMA,
+                version: 1,
+                generated: "2026-12-14".into(),
+                expires: None,
+                shards: vec![ShardRef {
+                    name: "a.json".into(),
+                    size: shard.len() as u64,
+                    sha256: super::super::sig::sha256_hex(&shard).unwrap(),
+                    path: None,
+                }],
+            };
+            let _ = Catalogue::from_parts(index, [("a.json".to_string(), shard)].into(), Origin::BuiltIn);
+        }
     }
 }

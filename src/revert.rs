@@ -14,8 +14,12 @@ pub const FLAG_DELETE_DATA: &str = "--delete-data";
 /// Run the clean migration from Warden versions before 0.7.0 without the
 /// window (Windows Sandbox tests; the window runs it at every start).
 pub const FLAG_MIGRATE: &str = "--migrate-older";
+/// Uninstaller (elevated, silent uninstall with changes in effect): leave a
+/// notice in the kept per-user folder that the changes are still in effect.
+pub const FLAG_KEPT_NOTICE: &str = "--uninstall-notice";
 /// Every option the installer runs (the app must not be open for any of them).
-pub const CLI_FLAGS: [&str; 5] = [FLAG_CHECK, FLAG_REVERT, FLAG_INIT_STORE, FLAG_DELETE_DATA, FLAG_MIGRATE];
+pub const CLI_FLAGS: [&str; 6] =
+    [FLAG_CHECK, FLAG_REVERT, FLAG_INIT_STORE, FLAG_DELETE_DATA, FLAG_MIGRATE, FLAG_KEPT_NOTICE];
 
 /// Exit codes for the command-line options.
 pub const EXIT_NOTHING: i32 = 0;
@@ -214,6 +218,16 @@ fn delete_all_data() -> (bool, Vec<String>) {
             notes.push(format!("{} was left as it is: {e}", store.display()));
         }
     }
+    if crate::util::runs_as_other_account() {
+        // Threat model B2: a standard user typed an administrator's password.
+        // This process's per-user folder is the administrator's, not theirs,
+        // and the signed-in user's folder may hold the records of changes
+        // still in effect that this account's check couldn't see. Neither is
+        // deleted; the user's own folder is named so they can delete it.
+        ok = false;
+        notes.push(other_account_note(crate::util::desktop_user_data_dir().as_deref()));
+        return (ok, notes);
+    }
     let user = crate::util::data_dir();
     if let Err(e) = crate::safe_fs::remove_tree(&user) {
         ok = false;
@@ -222,13 +236,76 @@ fn delete_all_data() -> (bool, Vec<String>) {
     (ok, notes)
 }
 
+/// What `--delete-data` says when it ran as another account than the one
+/// signed in, and so left the per-user Warden folder alone.
+pub fn other_account_note(desktop_dir: Option<&std::path::Path>) -> String {
+    let which = match desktop_dir {
+        Some(d) => format!("Your Warden folder ({}) was kept", d.display()),
+        None => "Your Warden folder (in your account's AppData\\Local\\Warden) was kept".into(),
+    };
+    format!(
+        "{which}: the uninstaller ran as a different account (an administrator's), so it can't safely tell \
+         whether that folder still holds records of changes in effect. You can delete the folder yourself."
+    )
+}
+
 /// Whether an elevated start sets up the protected store first: a normal
 /// start, `--init-store` and `--migrate-older` do. The uninstaller's options
 /// don't: uninstalling must not leave a new folder behind (found in the
 /// Sandbox run). A revert that saves still sets it up through the normal save
 /// path when it needs to.
 pub fn sets_up_store_at_start(args: &[String]) -> bool {
-    !args.iter().any(|a| a == FLAG_CHECK || a == FLAG_REVERT || a == FLAG_DELETE_DATA)
+    !args.iter().any(|a| a == FLAG_CHECK || a == FLAG_REVERT || a == FLAG_DELETE_DATA || a == FLAG_KEPT_NOTICE)
+}
+
+/// Name of the notice a silent uninstall leaves in the per-user folder.
+pub const KEPT_NOTICE_FILE: &str = "Warden was uninstalled - changes still in effect.txt";
+
+/// What the notice says. The uninstaller only knows that changes are in
+/// effect (`--uninstall-check`), not which, so it stays general.
+pub fn kept_notice_text() -> String {
+    let records = format!(
+        "Warden's records of these changes were kept, in this folder and in {}. They are what lets Warden put \
+         the changes back, so don't delete them until it has.",
+        crate::protected::store_dir().display()
+    );
+    [
+        "Warden was uninstalled without asking (a silent uninstall), so it did not undo its changes.",
+        "",
+        "Some changes Warden made to Windows (for example tweaks, DNS, game priorities or startup apps) are still \
+         in effect. They stay in effect until they are undone.",
+        "",
+        &records,
+        "",
+        "To put the changes back: install Warden again, open it, and choose Revert everything on the Overview \
+         page (or Restore all active in History).",
+        "",
+    ]
+    .join("\r\n")
+}
+
+/// `--uninstall-notice`: write the notice as a new file in the per-user
+/// folder, through `safe_fs` (elevated, in a folder other programs can write
+/// to). Never replaces or changes anything: a notice already there from an
+/// earlier uninstall is left as it is.
+fn write_kept_notice() -> i32 {
+    // Run as another account (threat model B2), the notice goes to the
+    // signed-in user's folder (checked, from Windows' profile list), and only
+    // if that folder already exists: it is never created here.
+    let dir = if crate::util::runs_as_other_account() {
+        match crate::util::desktop_user_data_dir() {
+            Some(d) if d.is_dir() => d,
+            _ => return EXIT_NOTHING,
+        }
+    } else {
+        crate::util::data_dir()
+    };
+    let path = dir.join(KEPT_NOTICE_FILE);
+    match crate::safe_fs::write_new_file(&path, kept_notice_text().as_bytes()) {
+        Ok(()) => EXIT_NOTHING,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => EXIT_NOTHING,
+        Err(_) => EXIT_REVERT_ERRORS,
+    }
 }
 
 /// Runs a hidden installer option if one was passed. Returns the exit code, or
@@ -273,6 +350,9 @@ pub fn run_cli(args: &[String]) -> Option<i32> {
             Err(_) => EXIT_REVERT_ERRORS,
         });
     }
+    if args.iter().any(|a| a == FLAG_KEPT_NOTICE) {
+        return Some(write_kept_notice());
+    }
     if args.iter().any(|a| a == FLAG_DELETE_DATA) {
         let (ok, notes) = delete_all_data();
         let _ = write_fresh(&result_path(), notes.join("\r\n").as_bytes());
@@ -286,12 +366,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn other_account_delete_names_the_users_folder_and_keeps_it() {
+        let n = other_account_note(Some(std::path::Path::new(r"C:\Users\kid\AppData\Local\Warden")));
+        assert!(n.contains(r"C:\Users\kid\AppData\Local\Warden") && n.contains("was kept"));
+        assert!(other_account_note(None).contains("AppData\\Local\\Warden"));
+        assert!(other_account_note(None).contains("delete the folder yourself"));
+    }
+
+    #[test]
     fn only_a_normal_start_or_init_store_sets_up_the_store_eagerly() {
         let a = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert!(sets_up_store_at_start(&a(&["warden.exe"])));
         assert!(sets_up_store_at_start(&a(&["warden.exe", FLAG_INIT_STORE])));
         assert!(sets_up_store_at_start(&a(&["warden.exe", FLAG_MIGRATE])));
-        for f in [FLAG_CHECK, FLAG_REVERT, FLAG_DELETE_DATA] {
+        for f in [FLAG_CHECK, FLAG_REVERT, FLAG_DELETE_DATA, FLAG_KEPT_NOTICE] {
             assert!(!sets_up_store_at_start(&a(&["warden.exe", f])), "{f}");
         }
     }
@@ -320,6 +408,7 @@ mod tests {
             "uninstaller deletes data via {FLAG_DELETE_DATA}"
         );
         assert!(iss.contains(&format!("'{FLAG_INIT_STORE}'")), "installer runs {FLAG_INIT_STORE}");
+        assert!(iss.contains(&format!("Exec(Exe, '{FLAG_KEPT_NOTICE}'")), "silent uninstall runs {FLAG_KEPT_NOTICE}");
         assert!(iss.contains(&format!("EXIT_DATA_KEPT = {EXIT_DATA_KEPT};")));
         // The elevated uninstaller never deletes files itself (no link checks in Pascal).
         for unsafe_call in ["DelTree(", "DeleteFile(ProtectedDir", "RemoveDir("] {
@@ -328,6 +417,30 @@ mod tests {
         let file = result_path().file_name().unwrap().to_string_lossy().into_owned();
         assert!(iss.contains(&format!("'{file}'")), "uninstaller reads the summary from {file}");
         assert!(iss.contains("Code = EXIT_HAS_CHANGES") || iss.contains("Code <> EXIT_HAS_CHANGES"));
+    }
+
+    /// Silent uninstall with changes in effect: the notice is a new file that
+    /// says the changes remain and how to put them back. A notice already
+    /// there is never changed, and nothing else in the folder is touched.
+    #[test]
+    fn the_silent_uninstall_notice_is_new_and_never_replaces_anything() {
+        let _d = crate::util::scratch_data_dir("kept-notice");
+        let dir = crate::util::data_dir();
+        std::fs::write(dir.join("backup.json"), b"{}").unwrap();
+        let path = dir.join(KEPT_NOTICE_FILE);
+
+        assert_eq!(run_cli(&[String::from("warden.exe"), FLAG_KEPT_NOTICE.into()]), Some(EXIT_NOTHING));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("still in effect") && text.contains("install Warden again"), "{text}");
+        assert!(text.contains("Revert everything") && text.contains("\r\n"), "{text}");
+        assert_eq!(std::fs::read(dir.join("backup.json")).unwrap(), b"{}", "other files untouched");
+
+        std::fs::write(&path, b"earlier notice").unwrap();
+        assert_eq!(write_kept_notice(), EXIT_NOTHING);
+        assert_eq!(std::fs::read(&path).unwrap(), b"earlier notice", "never replaced");
+        let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, [KEPT_NOTICE_FILE, "backup.json"], "no temp files left");
     }
 
     #[test]

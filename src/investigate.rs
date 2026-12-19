@@ -2,8 +2,8 @@
 //! recording of system-wide counters at 1 Hz, and the analysis of it.
 //!
 //! Everything sampled is system-wide, through PDH counters that need no admin:
-//! processor utility, frequency and performance limit, DPC and interrupt time,
-//! available and committed memory, hard faults, disk latency and queue, and
+//! processor utility, frequency and performance limit, DPC and interrupt time
+//! (in total and on the busiest logical processor), available and committed memory, hard faults, disk latency and queue, and
 //! dedicated GPU memory per adapter. Nothing identifies programs: the GPU
 //! engine utilisation counters are deliberately not used, because Windows
 //! records them per process (each instance names a process id).
@@ -40,6 +40,13 @@ pub struct Sample {
     pub disk_queue: Option<f32>,
     /// Highest dedicated GPU memory use across adapters, MB.
     pub gpu_mb: Option<f32>,
+    /// The logical processor that spent the most time in drivers (DPC + interrupt) this second,
+    /// numbered from 0 like Task Manager's per-CPU graphs. None in reports saved before 0.9.0.
+    #[serde(default)]
+    pub busiest_core: Option<u16>,
+    /// That processor's DPC + interrupt time, percent of that one processor.
+    #[serde(default)]
+    pub busiest_core_pct: Option<f32>,
 }
 
 /// What the analysis needs to know about the PC.
@@ -344,6 +351,117 @@ fn video_memory(r: &Report) -> Option<Finding> {
     Some(f)
 }
 
+/// One logical processor counts as tied up by drivers when its DPC + interrupt time is at or
+/// above this share of that processor. Windows handles most device interrupts on one or a few
+/// processors (often CPU 0), so the whole-system total can look low while one processor is busy:
+/// one processor at 20% on a 16-thread CPU is only about 1% of the total. A healthy desktop
+/// sits at a few percent on its busiest processor, so 10% is well clear of normal noise. (Per
+/// processor and per second, Windows reports these in coarse steps of about 1.5%, so a single
+/// second of 6-8% shows up even on an idle PC; the seconds rule below absorbs that.)
+const CORE_DRIVER_PCT: f32 = 10.0;
+/// ...and only when it held on the same processor for at least this many seconds in total and
+/// for at least a tenth of the recording, so a burst during a download, a device being plugged
+/// in or a game loading doesn't count.
+const CORE_DRIVER_SECS: u32 = 30;
+
+/// Busiest logical processor for driver time, from the per-instance DPC and interrupt values of
+/// `\Processor Information(*)`. Instances are named "group,number"; the totals ("_Total",
+/// "0,_Total") are skipped. Processors are numbered across groups in order, as Task Manager does.
+/// Returns the processor's index and its DPC + interrupt percent. Pure, so it's tested.
+fn busiest_core(dpc: &[(String, f32)], interrupt: &[(String, f32)]) -> Option<(u16, f32)> {
+    let parse = |name: &str| -> Option<(u16, u16)> {
+        let (g, n) = name.split_once(',')?;
+        Some((g.trim().parse().ok()?, n.trim().parse().ok()?))
+    };
+    let mut cores: Vec<((u16, u16), f32)> = dpc
+        .iter()
+        .filter_map(|(name, d)| {
+            let id = parse(name)?;
+            // Both counters are needed for an instance; half a reading would understate it.
+            let i = interrupt.iter().find(|(n, _)| n == name)?.1;
+            Some((id, d + i))
+        })
+        .collect();
+    cores.sort_by_key(|(id, _)| *id);
+    cores
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, v))| v.is_finite())
+        .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+        .map(|(i, (_, v))| (i as u16, v.clamp(0.0, 100.0)))
+}
+
+/// One logical processor kept busy by drivers. None when the recording has no per-processor
+/// readings (reports saved by older versions); the total is judged in `driver_time` either way.
+fn core_driver_time(r: &Report) -> Option<Finding> {
+    let s = &r.samples;
+    let measured = s.iter().filter(|x| x.busiest_core_pct.is_some()).count() as u32;
+    if measured == 0 {
+        return None;
+    }
+    // Seconds at or over the line, per processor. Only the busiest processor of each second is
+    // recorded, so a second where two processors were both high counts once; that can only
+    // undercount, which keeps the finding conservative.
+    let mut per_core: Vec<(u16, u32)> = Vec::new();
+    for x in s {
+        if let (Some(c), Some(p)) = (x.busiest_core, x.busiest_core_pct) {
+            if p >= CORE_DRIVER_PCT {
+                match per_core.iter_mut().find(|(k, _)| *k == c) {
+                    Some((_, n)) => *n += 1,
+                    None => per_core.push((c, 1)),
+                }
+            }
+        }
+    }
+    let worst = per_core.iter().max_by_key(|(_, n)| *n).copied();
+    if let Some((core, high)) = worst.filter(|(_, n)| *n >= CORE_DRIVER_SECS && n * 10 >= measured) {
+        let (_, longest) =
+            spans(s, |x| x.busiest_core == Some(core) && x.busiest_core_pct.is_some_and(|p| p >= CORE_DRIVER_PCT));
+        let core_peak = max(s.iter().filter(|x| x.busiest_core == Some(core)).filter_map(|x| x.busiest_core_pct))
+            .unwrap_or(CORE_DRIVER_PCT);
+        let mut f =
+            base("core_driver_time", Area::Drivers, "One processor busy with drivers", Severity::PotentialImprovement);
+        f.confidence = Some((Confidence::Likely, MEASURED));
+        f.found = format!(
+            "CPU {core} spent {CORE_DRIVER_PCT:.0}% or more of its time in drivers (DPC and interrupt time) for {} \
+             of {} (longest {}).",
+            secs(high),
+            secs(measured),
+            secs(longest)
+        );
+        f.evidence = vec![
+            format!("Peak on CPU {core}: {core_peak:.0}% of that processor."),
+            "CPU numbers count from 0, as in Task Manager's per-processor graphs.".into(),
+        ];
+        f.why = "Windows handles device interrupts on one or a few processors. When drivers keep one of them busy, \
+                 a game thread that lands there waits, which can show as stutter or audio crackle even while total \
+                 processor use looks low. Common sources are network and Wi-Fi, audio and USB drivers. Warden \
+                 measures the time per processor, not which driver used it."
+            .into();
+        f.todo = Some(
+            "Update network, Wi-Fi, audio and chipset drivers from the maker's site. On Wi-Fi, compare with a wired \
+             connection, and try unplugging USB devices you don't need. LatencyMon names the driver if you want to \
+             dig in. Changing interrupt modes or processor affinity isn't recommended: those tweaks rarely help \
+             and can stop a device working."
+                .into(),
+        );
+        f.validation = Some(RERUN.into());
+        return Some(f);
+    }
+    let mut f = base("core_driver_time", Area::Drivers, "Driver time per processor", Severity::Healthy);
+    f.confidence = Some((Confidence::Likely, MEASURED));
+    f.found = "No single processor was kept busy by drivers.".into();
+    let peak = s.iter().filter_map(|x| x.busiest_core.zip(x.busiest_core_pct)).max_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((c, p)) = peak {
+        f.evidence = vec![format!("Highest second: CPU {c} at {p:.1}% of that processor.")];
+    }
+    f.why = format!(
+        "Drivers never held one processor at {CORE_DRIVER_PCT:.0}% or more for long: the driver time per processor \
+         stayed below the limit."
+    );
+    Some(f)
+}
+
 /// Findings from a report, most severe first.
 pub fn analyse(r: &Report) -> Vec<Finding> {
     if r.samples.len() < 30 {
@@ -354,6 +472,7 @@ pub fn analyse(r: &Report) -> Vec<Finding> {
         return vec![f];
     }
     let mut out = vec![cpu_limit(r), driver_time(r), memory_pressure(r), storage_stalls(r)];
+    out.extend(core_driver_time(r));
     out.extend(video_memory(r));
     out.sort_by_key(|f| f.severity);
     out
@@ -387,7 +506,12 @@ struct Pdh {
     counters: Vec<(&'static str, isize)>,
 }
 
-const COUNTERS: [&str; 12] = [
+/// Per-processor driver time. Looked up by exact path, since the shorter "% DPC Time" names
+/// would also match the `_Total` counters.
+const CORE_DPC: &str = r"\Processor Information(*)\% DPC Time";
+const CORE_INTERRUPT: &str = r"\Processor Information(*)\% Interrupt Time";
+
+const COUNTERS: [&str; 14] = [
     r"\Processor Information(_Total)\% Processor Utility",
     r"\Processor Information(_Total)\% of Maximum Frequency",
     r"\Processor Information(_Total)\% Performance Limit",
@@ -400,6 +524,8 @@ const COUNTERS: [&str; 12] = [
     r"\PhysicalDisk(_Total)\Avg. Disk sec/Transfer",
     r"\PhysicalDisk(_Total)\Current Disk Queue Length",
     r"\GPU Adapter Memory(*)\Dedicated Usage",
+    CORE_DPC,
+    CORE_INTERRUPT,
 ];
 
 impl Pdh {
@@ -437,6 +563,11 @@ impl Pdh {
 
     /// Highest value across the instances of a wildcard counter.
     fn max_of_array(h: isize) -> Option<f32> {
+        max(Self::array(h).into_iter().map(|(_, v)| v))
+    }
+
+    /// Every instance of a wildcard counter with its name. Instances PDH marks invalid are left out.
+    fn array(h: isize) -> Vec<(String, f32)> {
         use windows_sys::Win32::System::Performance::{
             PdhGetFormattedCounterArrayW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
         };
@@ -445,20 +576,30 @@ impl Pdh {
         let st =
             unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) };
         if st as u32 != PDH_MORE_DATA || size == 0 {
-            return None;
+            return Vec::new();
         }
         let mut buf = vec![0u8; size as usize];
         let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
         // SAFETY: buffer of `size` bytes as PDH asked.
         if unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, items) } != 0 {
-            return None;
+            return Vec::new();
         }
+        let name = |p: *const u16| -> String {
+            if p.is_null() {
+                return String::new();
+            }
+            // SAFETY: PDH points szName at a NUL-terminated string inside `buf`, which is alive here.
+            let units: Vec<u16> =
+                (0..).map(|i| unsafe { std::ptr::read_unaligned(p.add(i)) }).take_while(|&u| u != 0).collect();
+            String::from_utf16_lossy(&units)
+        };
         // SAFETY: PDH wrote `count` items at the start of the buffer; read unaligned to be safe.
         (0..count as usize)
             .map(|i| unsafe { std::ptr::read_unaligned(items.add(i)) })
             .filter(|it| it.FmtValue.CStatus == 0)
-            .map(|it| unsafe { it.FmtValue.Anonymous.doubleValue } as f32)
-            .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))))
+            .map(|it| (name(it.szName), unsafe { it.FmtValue.Anonymous.doubleValue } as f32))
+            .filter(|(_, v)| v.is_finite())
+            .collect()
     }
 
     fn sample(&self, t: u32) -> Sample {
@@ -467,6 +608,10 @@ impl Pdh {
         unsafe { PdhCollectQueryData(self.query) };
         let get = |name: &str| self.counters.iter().find(|(c, _)| c.ends_with(name)).map(|(_, h)| *h);
         let v = |name: &str| get(name).and_then(Self::value);
+        let exact = |path: &str| -> Vec<(String, f32)> {
+            self.counters.iter().find(|(c, _)| *c == path).map(|(_, h)| Self::array(*h)).unwrap_or_default()
+        };
+        let core = busiest_core(&exact(CORE_DPC), &exact(CORE_INTERRUPT));
         let cap = match (v(r"\% of Maximum Frequency"), v(r"\% Performance Limit")) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -484,6 +629,8 @@ impl Pdh {
             disk_ms: v(r"\Avg. Disk sec/Transfer").map(|s| s * 1000.0),
             disk_queue: v(r"\Current Disk Queue Length"),
             gpu_mb: get(r"\Dedicated Usage").and_then(Self::max_of_array).map(|b| b / (1024.0 * 1024.0)),
+            busiest_core: core.map(|(c, _)| c),
+            busiest_core_pct: core.map(|(_, p)| p),
         }
     }
 }
@@ -589,13 +736,37 @@ fn path() -> Option<std::path::PathBuf> {
 }
 
 pub fn load() -> Vec<Report> {
-    path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    path().and_then(|p| load_from(&p).ok()).unwrap_or_default()
 }
 
-/// Save a finished report, keeping the newest few.
+/// The saved reports in `p`. Missing: none. Err: the file exists but can't
+/// be read or parsed (it is never saved over without a copy kept).
+fn load_from(p: &std::path::Path) -> Result<Vec<Report>, String> {
+    let bytes = match crate::safe_fs::read_data_file(p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    serde_json::from_slice(bytes).map_err(|e| e.to_string())
+}
+
+/// Save a finished report, keeping the newest few. Saved reports that can't
+/// be read are copied aside first (`investigations.corrupt-*.json`); one
+/// that exists but can't be opened (locked) is never replaced.
 pub fn save(r: &Report) -> Result<(), String> {
     let p = path().ok_or("no data folder")?;
-    let mut all = load();
+    let mut all = match load_from(&p) {
+        Ok(all) => all,
+        Err(_) if p.is_file() => match crate::safe_fs::read_data_file(&p) {
+            Ok(bytes) => {
+                crate::backup::preserve_damaged_once(&p, &bytes);
+                Vec::new()
+            }
+            Err(e) => return Err(format!("The saved investigations couldn't be read ({e}), so they weren't replaced")),
+        },
+        Err(e) => return Err(format!("The saved investigations couldn't be read ({e}), so they weren't replaced")),
+    };
     all.retain(|x| x.started != r.started);
     all.insert(0, r.clone());
     all.truncate(KEEP);
@@ -625,6 +796,8 @@ mod tests {
                 disk_ms: Some(1.0),
                 disk_queue: Some(0.0),
                 gpu_mb: Some(3000.0),
+                busiest_core: Some(0),
+                busiest_core_pct: Some(2.0),
             })
             .collect()
     }
@@ -647,7 +820,7 @@ mod tests {
     fn quiet_session_is_healthy_but_says_it_couldnt_test_load() {
         let f = analyse(&report(quiet(300)));
         assert_eq!(find(&f, "inv:cpu_limit").severity, Severity::Informational, "too little load to judge");
-        for k in ["inv:driver_time", "inv:memory", "inv:disk", "inv:vram"] {
+        for k in ["inv:driver_time", "inv:core_driver_time", "inv:memory", "inv:disk", "inv:vram"] {
             assert_eq!(find(&f, k).severity, Severity::Healthy, "{k}");
         }
     }
@@ -766,5 +939,76 @@ mod tests {
         assert!(rep.samples.len() >= 2 && rep.stopped_early);
         let s = rep.samples.last().unwrap();
         assert!(s.cpu.is_some() && s.avail_mb.is_some() && s.dpc.is_some());
+        assert!(s.busiest_core.is_some() && s.busiest_core_pct.is_some(), "per-processor driver time");
+    }
+
+    fn named(v: &[(&str, f32)]) -> Vec<(String, f32)> {
+        v.iter().map(|(n, x)| (n.to_string(), *x)).collect()
+    }
+
+    #[test]
+    fn busiest_core_sums_dpc_and_interrupt_and_skips_totals() {
+        let dpc = named(&[("_Total", 3.0), ("0,_Total", 3.0), ("0,0", 4.0), ("0,1", 1.0), ("0,2", 6.0)]);
+        let int = named(&[("_Total", 2.0), ("0,_Total", 2.0), ("0,0", 9.0), ("0,1", 0.5), ("0,2", 1.0)]);
+        assert_eq!(busiest_core(&dpc, &int), Some((0, 13.0)));
+        // Numbered across processor groups in order, like Task Manager: group 1's first is CPU 2 here.
+        let dpc = named(&[("1,0", 20.0), ("0,1", 1.0), ("0,0", 1.0), ("1,1", 0.0)]);
+        let int = named(&[("1,0", 5.0), ("0,1", 0.0), ("0,0", 0.0), ("1,1", 0.0)]);
+        assert_eq!(busiest_core(&dpc, &int), Some((2, 25.0)));
+        // An instance with only one of the two readings is left out; nothing at all is None.
+        assert_eq!(busiest_core(&named(&[("0,0", 50.0)]), &[]), None);
+        assert_eq!(busiest_core(&[], &[]), None);
+    }
+
+    fn with_core(mut s: Vec<Sample>, range: std::ops::Range<usize>, core: u16, pct: f32) -> Vec<Sample> {
+        for x in &mut s[range] {
+            x.busiest_core = Some(core);
+            x.busiest_core_pct = Some(pct);
+        }
+        s
+    }
+
+    #[test]
+    fn one_processor_held_by_drivers_is_named() {
+        // CPU 4 at 18% for 60 of 300 s: well over both lines.
+        let f = analyse(&report(with_core(quiet(300), 100..160, 4, 18.0)));
+        let c = find(&f, "inv:core_driver_time");
+        assert_eq!(c.severity, Severity::PotentialImprovement);
+        assert!(c.found.contains("CPU 4") && c.found.contains("for 60 s of 5 min"), "{}", c.found);
+        assert!(c.evidence[0].contains("18%"));
+        // Advice only, and the interrupt-mode and affinity myths are steered away from, not suggested.
+        let todo = c.todo.as_deref().unwrap();
+        assert!(todo.contains("isn't recommended"));
+        assert!(!todo.to_lowercase().contains("msi"));
+    }
+
+    #[test]
+    fn short_or_rare_driver_bursts_dont_count() {
+        // 29 s: just under the seconds line.
+        let f = analyse(&report(with_core(quiet(300), 0..29, 0, 40.0)));
+        assert_eq!(find(&f, "inv:core_driver_time").severity, Severity::Healthy);
+        // 40 s in a 600 s recording: under a tenth of it.
+        let f = analyse(&report(with_core(quiet(600), 0..40, 0, 40.0)));
+        assert_eq!(find(&f, "inv:core_driver_time").severity, Severity::Healthy);
+        // 25 s on each of two processors: neither held one processor long enough.
+        let s = with_core(with_core(quiet(300), 0..25, 1, 12.0), 25..50, 2, 12.0);
+        assert_eq!(find(&analyse(&report(s)), "inv:core_driver_time").severity, Severity::Healthy);
+        // Just under the percent line for the whole recording: healthy.
+        let f = analyse(&report(with_core(quiet(300), 0..300, 0, 9.9)));
+        let c = find(&f, "inv:core_driver_time");
+        assert_eq!(c.severity, Severity::Healthy);
+        assert!(c.evidence[0].contains("CPU 0 at 9.9%"), "{:?}", c.evidence);
+    }
+
+    #[test]
+    fn older_reports_without_per_processor_readings_make_no_claim() {
+        let s: Vec<Sample> =
+            quiet(300).into_iter().map(|x| Sample { busiest_core: None, busiest_core_pct: None, ..x }).collect();
+        assert!(analyse(&report(s)).iter().all(|f| f.key != "inv:core_driver_time"));
+        // A report saved before 0.9.0 still loads.
+        let old = r#"{"t":0,"cpu":1.0,"cpu_cap":null,"freq_mhz":null,"dpc":null,"interrupt":null,"avail_mb":null,
+            "commit_pct":null,"pages_in":null,"disk_ms":null,"disk_queue":null,"gpu_mb":null}"#;
+        let s: Sample = serde_json::from_str(old).unwrap();
+        assert_eq!(s.busiest_core, None);
     }
 }

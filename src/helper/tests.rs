@@ -57,6 +57,22 @@ fn tweaks_outside_the_catalogue_or_per_user_are_refused() {
     }
 }
 
+/// PresentMon staging: malformed paths are refused by the request check, and
+/// an unelevated helper (as in these tests) refuses before reading anything.
+/// Bad paths, untested builds and changed files are refused by
+/// `pmtrust` itself (its own tests and the Sandbox run).
+#[test]
+fn presentmon_staging_requests_are_checked() {
+    for bad in [String::new(), "C:\\x\u{0}.exe".into(), "C:\\x\n.exe".into(), format!("C:\\{}", "x".repeat(1100))] {
+        let e = refused(Request::StagePresentMon { source: bad.clone() });
+        assert!(e.contains("malformed"), "{bad:?}: {e}");
+    }
+    if !crate::util::is_admin() {
+        let e = refused(Request::StagePresentMon { source: r"C:\x\PresentMon-2.6.1-x64.exe".into() });
+        assert!(e.contains("administrator rights"), "{e}");
+    }
+}
+
 /// The clean migration's request: per-user values and malformed fields are
 /// refused before anything runs; a value outside the catalogue is left alone
 /// (answered, never written).
@@ -352,6 +368,7 @@ fn requests_round_trip_as_json() {
         },
         Request::LegacyRestore { op: crate::legacy::LegacyOp::PowerPlan { created: None, previous: Some("x".into()) } },
         Request::LegacyRestore { op: crate::legacy::LegacyOp::DnsToAutomatic { guid: "{x}".into() } },
+        Request::StagePresentMon { source: r"C:\Users\x\Downloads\PresentMon-2.6.1-x64.exe".into() },
     ];
     for req in all {
         let json = serde_json::to_vec(&Envelope { v: PROTOCOL, req: req.clone() }).unwrap();
@@ -578,7 +595,10 @@ fn a_refused_folder_makes_the_migration_find_nothing() {
     assert_eq!(crate::legacy::quarantine(&p), Ok(()));
 }
 
-/// The `e2e-window` feature never reaches a release or installer build.
+/// The test-only features (`e2e-window`, `test-instance`) never reach a
+/// release or installer build: the build scripts pass no features and neither
+/// is a default feature. `test-instance` turns on staged hardware and
+/// test-only helper requests.
 #[test]
 fn release_builds_never_enable_the_e2e_window() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -587,9 +607,149 @@ fn release_builds_never_enable_the_e2e_window() {
     }
     for f in ["installer/build-setup.ps1", "installer/build-installer.ps1"] {
         let s = std::fs::read_to_string(root.join(f)).unwrap();
-        assert!(!s.contains("--features") && !s.contains("e2e-window"), "{f} enables a feature");
+        for bad in ["--features", "-F ", "--all-features", "e2e-window", "test-instance"] {
+            assert!(!s.contains(bad), "{f} enables a feature ({bad})");
+        }
+    }
+    let wf = std::fs::read_to_string(root.join(".github/workflows/build.yml")).unwrap();
+    for bad in ["--features", "--all-features", "e2e-window", "test-instance"] {
+        assert!(!wf.contains(bad), "build.yml enables a feature ({bad})");
     }
     let cargo = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
     let default = cargo.lines().find(|l| l.trim_start().starts_with("default")).unwrap_or("");
-    assert!(!default.contains("e2e-window"), "default features: {default}");
+    for feature in ["e2e-window", "test-instance"] {
+        assert!(!default.contains(feature), "default features: {default}");
+    }
+}
+
+/// Property tests (security review before 1.0): no message the window or a
+/// stranger could send makes the helper panic or act, and every request and
+/// reply round-trips as JSON.
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// A request the helper refuses (a tweak outside the catalogue).
+    const REFUSED: &[u8] = br#"{"v":1,"req":{"ApplyTweak":{"id":"made_up"}}}"#;
+
+    fn text() -> impl Strategy<Value = String> {
+        proptest::string::string_regex("(?s).{0,40}").unwrap()
+    }
+
+    fn request() -> impl Strategy<Value = Request> {
+        prop_oneof![
+            text().prop_map(|id| Request::ApplyTweak { id }),
+            text().prop_map(|id| Request::RevertTweak { id }),
+            text().prop_map(|preset| Request::SetDnsPreset { preset }),
+            Just(Request::RestoreDns),
+            (text(), any::<bool>()).prop_map(|(exe, high)| Request::SetGamePriority { exe, high }),
+            text().prop_map(|exe| Request::RemoveGamePriority { exe }),
+            (text(), any::<bool>()).prop_map(|(exe, cleanup)| Request::ForgetGamePriority { exe, cleanup }),
+            (text(), any::<bool>()).prop_map(|(id, enabled)| Request::SetStartup { id, enabled }),
+            text().prop_map(|id| Request::RestoreStartup { id }),
+            prop_oneof![Just(Job::CheckStore), Just(Job::VerifyFiles), Just(Job::RepairFiles)]
+                .prop_map(|job| Request::Repair { job }),
+            text().prop_map(|description| Request::CreateRestorePoint { description }),
+            (text(), text(), any::<Option<u32>>()).prop_map(|(path, name, d)| Request::LegacyRestore {
+                op: crate::legacy::LegacyOp::Registry {
+                    id: "hags".into(),
+                    root: "HKLM".into(),
+                    path,
+                    name,
+                    original: d.map(crate::backup::RegValue::Dword),
+                },
+            }),
+            text().prop_map(|source| Request::StagePresentMon { source }),
+        ]
+    }
+
+    fn kind() -> impl Strategy<Value = ChangeKind> {
+        prop_oneof![
+            Just(ChangeKind::Tweak),
+            Just(ChangeKind::Dns),
+            Just(ChangeKind::GamePriority),
+            Just(ChangeKind::Startup)
+        ]
+    }
+
+    fn event() -> impl Strategy<Value = HistoryEvent> {
+        prop_oneof![
+            (kind(), text(), text(), text(), any::<(bool, bool)>()).prop_map(
+                |(kind, target_id, name, v, (admin, restorable))| {
+                    HistoryEvent::Applied {
+                        kind,
+                        target_id,
+                        name,
+                        description: v.clone(),
+                        original: v.clone(),
+                        new_value: v,
+                        admin,
+                        restorable,
+                    }
+                }
+            ),
+            (kind(), text(), proptest::option::of(text())).prop_map(|(kind, target_id, e)| HistoryEvent::Restore {
+                kind,
+                target_id,
+                result: e.map_or(Ok(()), Err),
+            }),
+            (kind(), text(), text(), text()).prop_map(|(kind, target_id, name, note)| HistoryEvent::Note {
+                kind,
+                target_id,
+                name,
+                note
+            }),
+        ]
+    }
+
+    fn answered_without_acting(raw: &[u8]) -> bool {
+        with_sealed(|| {
+            let r = handle_raw(raw, &mut State::default(), &mut NoRun);
+            r.result.is_err() && r.history.is_empty() && r.repair.is_none()
+        })
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(256))]
+
+        /// Random bytes are refused with an error and change nothing.
+        #[test]
+        fn random_bytes_are_refused(raw in proptest::collection::vec(any::<u8>(), 0..512)) {
+            prop_assert!(answered_without_acting(&raw));
+        }
+
+        /// A refused request cut short anywhere, or with one byte changed,
+        /// is still refused and changes nothing.
+        #[test]
+        fn a_damaged_request_is_refused(at in 0..REFUSED.len(), byte in any::<u8>(), cut in any::<bool>()) {
+            let raw = if cut { REFUSED[..at].to_vec() } else {
+                let mut r = REFUSED.to_vec();
+                r[at] = byte;
+                r
+            };
+            prop_assert!(answered_without_acting(&raw));
+        }
+
+        /// The window reads replies leniently: random bytes are an error, never a panic.
+        #[test]
+        fn random_bytes_are_not_a_reply(raw in proptest::collection::vec(any::<u8>(), 0..512)) {
+            prop_assert!(serde_json::from_slice::<Reply>(&raw).is_err());
+        }
+
+        #[test]
+        fn requests_round_trip(req in request()) {
+            let json = serde_json::to_vec(&Envelope { v: PROTOCOL, req: req.clone() }).unwrap();
+            prop_assert_eq!(serde_json::from_slice::<Envelope>(&json).unwrap(), Envelope { v: PROTOCOL, req });
+        }
+
+        #[test]
+        fn replies_round_trip(
+            result in proptest::result::maybe_ok(text(), text()),
+            history in proptest::collection::vec(event(), 0..4),
+        ) {
+            let reply = Reply { result, history, repair: None };
+            let json = serde_json::to_vec(&reply).unwrap();
+            prop_assert_eq!(serde_json::from_slice::<Reply>(&json).unwrap(), reply);
+        }
+    }
 }

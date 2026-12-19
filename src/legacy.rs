@@ -639,6 +639,9 @@ pub(crate) struct LegacyFile {
     /// When the records were first set aside (unix seconds).
     pub set_aside_at: u64,
     pub tweaks: BTreeMap<String, Vec<RegEntry>>,
+    /// A key twice with different values makes the file damaged (kept as it
+    /// is, a copy made), never "last one wins" (owner, 2026-12-17).
+    #[serde(deserialize_with = "crate::backup::unique_extras_sorted")]
     pub extras: BTreeMap<String, String>,
     pub game_priorities: Vec<String>,
     pub priority: crate::priority::Book,
@@ -734,7 +737,13 @@ fn load_legacy(path: &Path) -> Result<Option<LegacyFile>, String> {
     if crate::backup::file_version(&text).is_some_and(|v| v > LEGACY_VERSION as u64) {
         return Err(format!("{} was written by a newer version of Warden, so it was left as it is", path.display()));
     }
-    serde_json::from_str(&text).map(Some).map_err(|_| {
+    // Not valid UTF-8: damaged like unparsable JSON. Read lossily, its records
+    // would be saved back altered.
+    let parsed = match std::str::from_utf8(&bytes) {
+        Ok(_) => serde_json::from_str(&text).map_err(|_| ()),
+        Err(_) => Err(()),
+    };
+    parsed.map(Some).map_err(|_| {
         crate::backup::preserve_damaged_once(path, &bytes);
         format!(
             "Warden's copy of the records of an older version ({}) is damaged, so it was left as it is. A copy \
@@ -938,6 +947,9 @@ fn legacy_has_records(path: &Path) -> bool {
         Ok(b) => b,
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
     };
+    if std::str::from_utf8(&bytes).is_err() {
+        return true;
+    }
     let text = crate::backup::strip_bom(String::from_utf8_lossy(&bytes).into_owned());
     if crate::backup::file_version(&text).is_some_and(|v| v > LEGACY_VERSION as u64) {
         return true;
@@ -1909,3 +1921,6 @@ pub(crate) fn screen_moved_records(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod adversarial_tests;

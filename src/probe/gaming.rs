@@ -10,7 +10,9 @@
 //!   effective power mode through `PowerRegisterForEffectivePowerModeNotifications`).
 //! - One constant PowerShell script: AMD's V-Cache driver service state, the
 //!   Xbox Game Bar package, Defender's scan preferences and the memory
-//!   compression state.
+//!   compression state; 0.9.0 adds whether the Microsoft Store and Gaming
+//!   Services packages are installed for this user and the start type of
+//!   Gaming Services' two services (by name, from the service manager).
 //! - Folder sizes of the graphics shader caches (sizes only; no file is opened).
 //!
 //! Nothing here looks at a game or any other program's process: the only
@@ -38,6 +40,11 @@ pub struct DefenderPrefs {
     pub antivirus_enabled: Option<bool>,
     pub scan_only_if_idle: Option<bool>,
     pub scan_avg_cpu_load: Option<u32>,
+    /// RealTimeProtectionEnabled (0.9.0).
+    pub real_time: Option<bool>,
+    /// Other antivirus products Windows Security Center lists (names, Defender
+    /// excluded; 0.9.0). None when it couldn't be read.
+    pub other_antivirus: Option<Vec<String>>,
 }
 
 impl DefenderPrefs {
@@ -70,7 +77,21 @@ pub struct PsReadings {
     /// 0.8.4: Memory Integrity (HVCI) is running now, from Win32_DeviceGuard
     /// `SecurityServicesRunning` (2 = HVCI). Readable without admin.
     pub memory_integrity: Result<bool, String>,
+    /// 0.9.0: the Microsoft Store package (Microsoft.WindowsStore) is
+    /// installed for the account Warden runs as. Err when Warden runs as
+    /// another account than the one signed in (it would describe that account).
+    pub store_package: Result<bool, String>,
+    /// 0.9.0: the Gaming Services package (Microsoft.GamingServices) is
+    /// installed for this account. Err as for `store_package`.
+    pub gaming_services_package: Result<bool, String>,
+    /// 0.9.0: start type of each of `GAMING_SERVICES` ("Automatic",
+    /// "Manual", "Disabled", ...), None when the service isn't installed.
+    pub gaming_services: Result<Vec<(&'static str, Option<String>)>, String>,
 }
+
+/// Gaming Services' two Windows services (machine-wide, installed with the
+/// Microsoft.GamingServices package; both Automatic on a working PC).
+pub const GAMING_SERVICES: [&str; 2] = ["GamingServices", "GamingServicesNet"];
 
 /// The active power plan and its processor parking minimum (plugged in).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -341,8 +362,12 @@ try {
   $o.avOn = [bool]$m.AntivirusEnabled
   $q = Get-MpPreference
   $o.idleOnly = $q.ScanOnlyIfIdleEnabled
+  $o.rtp = [bool]$m.RealTimeProtectionEnabled
   $o.cpuLoad = $q.ScanAvgCPULoadFactor
 } catch { $o.defErr = $_.Exception.Message }
+try {
+  $o.avOther = ((@(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop) | Where-Object { [string]$_.displayName -notmatch 'Defender' } | ForEach-Object { [string]$_.displayName }) -join '|')
+} catch {}
 try {
   $o.mc = [bool](Get-MMAgent).MemoryCompression
 } catch {
@@ -353,18 +378,49 @@ try {
   $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName 'Win32_DeviceGuard'
   $o.hvci = [bool](@($dg.SecurityServicesRunning) -contains 2)
 } catch { $o.hvciErr = $_.Exception.Message }
+try {
+  $o.store = [bool](@(Get-AppxPackage -Name 'Microsoft.WindowsStore').Count -gt 0)
+} catch { $o.storeErr = $_.Exception.Message }
+try {
+  $o.gsPkg = [bool](@(Get-AppxPackage -Name 'Microsoft.GamingServices').Count -gt 0)
+} catch { $o.gsPkgErr = $_.Exception.Message }
+try {
+  $g = @()
+  foreach ($n in @('GamingServices', 'GamingServicesNet')) {
+    try {
+      $x = Get-Service -Name $n -ErrorAction Stop
+      $g += ($n + '=' + [string]$x.StartType)
+    } catch {
+      if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { $g += ($n + '=') } else { throw }
+    }
+  }
+  $o.gsSvc = ($g -join '|')
+} catch { $o.gsSvcErr = $_.Exception.Message }
 [pscustomobject]$o | ConvertTo-Json -Compress
 "#;
 
 fn read_ps() -> PsReadings {
     match crate::util::powershell_timeout(SCRIPT, std::time::Duration::from_secs(30)) {
-        Ok(out) => parse_ps(&out),
+        Ok(out) => {
+            let mut r = parse_ps(&out);
+            if crate::util::runs_as_other_account() {
+                // Get-AppxPackage would list the administrator's apps, not
+                // the signed-in user's: not a reading of this user.
+                let e = "Warden runs as another account than the one signed in.".to_string();
+                r.store_package = Err(e.clone());
+                r.gaming_services_package = Err(e);
+            }
+            r
+        }
         Err(e) => PsReadings {
             vcache_service: Err(e.clone()),
             game_bar: Err(e.clone()),
             defender: Err(e.clone()),
             mem_compression: Err(e.clone()),
-            memory_integrity: Err(e),
+            memory_integrity: Err(e.clone()),
+            store_package: Err(e.clone()),
+            gaming_services_package: Err(e.clone()),
+            gaming_services: Err(e),
         },
     }
 }
@@ -380,7 +436,10 @@ pub fn parse_ps(out: &str) -> PsReadings {
                 game_bar: Err(e.clone()),
                 defender: Err(e.clone()),
                 mem_compression: Err(e.clone()),
-                memory_integrity: Err(e),
+                memory_integrity: Err(e.clone()),
+                store_package: Err(e.clone()),
+                gaming_services_package: Err(e.clone()),
+                gaming_services: Err(e),
             };
         }
     };
@@ -407,6 +466,9 @@ pub fn parse_ps(out: &str) -> PsReadings {
             antivirus_enabled: b("avOn"),
             scan_only_if_idle: b("idleOnly"),
             scan_avg_cpu_load: v.get("cpuLoad").and_then(Value::as_u64).map(|x| x as u32),
+            real_time: b("rtp"),
+            other_antivirus: s("avOther")
+                .map(|x| x.split('|').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()),
         })
     };
     let mem_compression = match (b("mc"), b("mcProc")) {
@@ -418,7 +480,39 @@ pub fn parse_ps(out: &str) -> PsReadings {
         Some(on) => Ok(on),
         None => Err(err("hvciErr", "The Memory Integrity state")),
     };
-    PsReadings { vcache_service, game_bar, defender, mem_compression, memory_integrity }
+    let store_package = b("store").ok_or_else(|| err("storeErr", "The Microsoft Store package"));
+    let gaming_services_package = b("gsPkg").ok_or_else(|| err("gsPkgErr", "The Gaming Services package"));
+    let gaming_services = match s("gsSvc") {
+        Some(list) => parse_gaming_services(&list),
+        None => Err(err("gsSvcErr", "The Gaming Services services")),
+    };
+    PsReadings {
+        vcache_service,
+        game_bar,
+        defender,
+        mem_compression,
+        memory_integrity,
+        store_package,
+        gaming_services_package,
+        gaming_services,
+    }
+}
+
+/// "GamingServices=Automatic|GamingServicesNet=": one entry per name in
+/// `GAMING_SERVICES`, an empty start type meaning not installed. A name
+/// missing from the list is an error, never "not installed".
+fn parse_gaming_services(list: &str) -> Result<Vec<(&'static str, Option<String>)>, String> {
+    let mut out = Vec::new();
+    for name in GAMING_SERVICES {
+        let start = list
+            .split('|')
+            .filter_map(|e| e.split_once('='))
+            .find(|(n, _)| n.trim().eq_ignore_ascii_case(name))
+            .map(|(_, t)| t.trim())
+            .ok_or_else(|| format!("The {name} service wasn't reported"))?;
+        out.push((name, (!start.is_empty()).then(|| start.to_string())));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -511,6 +605,9 @@ pub fn all_failed(why: &str) -> GamingReadings {
             defender: Err(e()),
             mem_compression: Err(e()),
             memory_integrity: Err(e()),
+            store_package: Err(e()),
+            gaming_services_package: Err(e()),
+            gaming_services: Err(e()),
         },
         shader_caches: Err(e()),
     }
@@ -523,8 +620,13 @@ mod tests {
     #[test]
     fn parses_a_full_answer() {
         let r = parse_ps(
-            r#"{"svc":"Running","gamebar":"7.326.11042.0","amMode":"Normal","avOn":true,"idleOnly":true,"cpuLoad":50,"mcErr":"Access is denied.","mcProc":true,"hvci":true}"#,
+            r#"{"svc":"Running","gamebar":"7.326.11042.0","amMode":"Normal","avOn":true,"idleOnly":true,"cpuLoad":50,"rtp":false,"avOther":"Norton 360| |Avast","mcErr":"Access is denied.","mcProc":true,"hvci":true}"#,
         );
+        let d0 = r.defender.clone().unwrap();
+        assert_eq!(d0.real_time, Some(false));
+        assert_eq!(d0.other_antivirus, Some(vec!["Norton 360".to_string(), "Avast".to_string()]));
+        assert_eq!(parse_ps(r#"{"amMode":"Normal","avOther":""}"#).defender.unwrap().other_antivirus, Some(vec![]));
+        assert_eq!(parse_ps(r#"{"amMode":"Normal"}"#).defender.unwrap().other_antivirus, None);
         assert_eq!(r.memory_integrity, Ok(true));
         assert_eq!(r.vcache_service, Ok(ServiceState::Running));
         assert_eq!(r.game_bar, Ok(Some("7.326.11042.0".into())));
@@ -549,6 +651,27 @@ mod tests {
         assert_eq!(parse_ps(r#"{"hvci":false}"#).memory_integrity, Ok(false));
         let r = parse_ps("not json");
         assert!(r.vcache_service.is_err() && r.game_bar.is_err());
+    }
+
+    #[test]
+    fn store_and_gaming_services_readings() {
+        let r = parse_ps(r#"{"store":true,"gsPkg":false,"gsSvc":"GamingServices=Automatic|GamingServicesNet="}"#);
+        assert_eq!(r.store_package, Ok(true));
+        assert_eq!(r.gaming_services_package, Ok(false));
+        assert_eq!(
+            r.gaming_services,
+            Ok(vec![("GamingServices", Some("Automatic".into())), ("GamingServicesNet", None)])
+        );
+        let r = parse_ps(r#"{"storeErr":"Access denied","gsPkgErr":"x","gsSvcErr":"RPC unavailable"}"#);
+        assert_eq!(r.store_package, Err("Access denied".into()));
+        assert!(r.gaming_services_package.is_err());
+        assert_eq!(r.gaming_services, Err("RPC unavailable".into()));
+        let r = parse_ps("{}");
+        assert!(r.store_package.is_err() && r.gaming_services_package.is_err() && r.gaming_services.is_err());
+        // A service missing from the list is unknown, not "not installed".
+        assert!(parse_ps(r#"{"gsSvc":"GamingServices=Automatic"}"#).gaming_services.is_err());
+        assert!(parse_ps(r#"{"gsSvc":""}"#).gaming_services.is_err());
+        assert!(parse_ps("not json").store_package.is_err());
     }
 
     #[test]

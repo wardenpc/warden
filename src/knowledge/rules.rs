@@ -68,7 +68,14 @@ pub fn vendor_from_id(id: &str) -> Option<BoardVendor> {
 
 pub fn arch_id(a: Arch) -> &'static str {
     match a {
+        Arch::Polaris => "polaris",
+        Arch::Vega => "vega",
+        Arch::Rdna1 => "rdna1",
         Arch::Rdna2 => "rdna2",
+        Arch::Maxwell => "maxwell",
+        Arch::Pascal => "pascal",
+        Arch::Volta => "volta",
+        Arch::Turing => "turing",
         Arch::Rdna3 => "rdna3",
         Arch::Rdna4 => "rdna4",
         Arch::Ampere => "ampere",

@@ -267,6 +267,9 @@ mod tests {
         if crate::util::is_admin() {
             return;
         }
+        // The game priority requests refresh the side copy of the priority
+        // records (priority-ledger.json): never in the real data folder.
+        let _d = crate::util::scratch_data_dir("elevated-requests");
         sent();
         assert!(apply_tweak("hags").is_err());
         assert!(revert_tweak("hags").is_err());

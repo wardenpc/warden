@@ -15,6 +15,7 @@
 //!
 //! Messages: a 4-byte little-endian length, then that many bytes (JSON),
 //! at most [`MAX_MESSAGE`].
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
@@ -58,18 +59,26 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 fn last_error() -> u32 {
-    // SAFETY: no preconditions.
+    // SAFETY: GetLastError takes no arguments and only reads this thread's
+    // last-error value; it has no preconditions.
     unsafe { GetLastError() }
 }
 
 /// An owned kernel handle.
 pub struct Owned(pub HANDLE);
-// SAFETY: kernel handles may be used from any thread.
+// SAFETY: a kernel handle is a process-wide table index, not tied to the
+// thread that opened it: Win32 lets any thread of the process use or close it.
+// `Owned` holds no Rust references, and it is the handle's only owner (each
+// constructor passes a handle it has just opened and hands over), so moving
+// it to another thread can't create a second closer.
 unsafe impl Send for Owned {}
 impl Drop for Owned {
     fn drop(&mut self) {
         if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
-            // SAFETY: a handle this module owns.
+            // SAFETY: the null and INVALID_HANDLE_VALUE sentinels are skipped
+            // above. Otherwise `self.0` is a handle this value exclusively
+            // owns (see `unsafe impl Send` above) and nothing else closes it,
+            // so CloseHandle runs exactly once, here, on a still-open handle.
             unsafe { CloseHandle(self.0) };
         }
     }
@@ -79,8 +88,13 @@ impl Drop for Owned {
 pub fn random_token() -> Result<String, String> {
     use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
     let mut b = [0u8; 16];
-    // SAFETY: valid buffer; null algorithm with SYSTEM_PREFERRED_RNG is documented.
-    let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    // SAFETY: `b` is a live, writable 16-byte stack buffer and the length
+    // passed is its own length, so BCryptGenRandom writes only inside it. A
+    // null algorithm handle is what BCryptGenRandom documents for
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG.
+    let st = unsafe {
+        BCryptGenRandom(std::ptr::null_mut(), b.as_mut_ptr(), b.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+    };
     if st < 0 {
         return Err("Windows' random number generator is unavailable".into());
     }
@@ -114,7 +128,10 @@ impl Server {
         use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
         let s = wide(sddl);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: valid NUL-terminated string; sd is freed below.
+        // SAFETY: `s` is a NUL-terminated UTF-16 string that lives across the
+        // call and `sd` is a valid out pointer; the size out pointer may be
+        // null (ConvertStringSecurityDescriptorToSecurityDescriptorW). On
+        // success the API LocalAlloc's the descriptor; it is freed below.
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 s.as_ptr(),
@@ -132,29 +149,47 @@ impl Server {
             bInheritHandle: 0,
         };
         let n = wide(name);
-        // SAFETY: valid name and attributes. One instance, local clients only.
+        // SAFETY: `n` is a NUL-terminated name that outlives the call; `sa` is
+        // a fully initialised SECURITY_ATTRIBUTES whose nLength is its size,
+        // and its descriptor `sd` was just built and is freed only after this
+        // call (CreateNamedPipeW copies it into the pipe object). The result
+        // is checked against INVALID_HANDLE_VALUE below.
         let pipe = unsafe { CreateNamedPipeW(n.as_ptr(), OPEN_MODE, PIPE_MODE, 1, 64 * 1024, 64 * 1024, 0, &sa) };
         let err = last_error();
-        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        // SAFETY: `sd` is non-null (the conversion succeeded above) and was
+        // LocalAlloc'd by ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        // whose contract is that the caller frees it with LocalFree. It is
+        // freed once, and `sa` (which points to it) is not used afterwards.
         unsafe { windows_sys::Win32::Foundation::LocalFree(sd) };
         if pipe == INVALID_HANDLE_VALUE {
             return Err(format!("couldn't create the helper's pipe (error {err})"));
         }
-        // SAFETY: manual-reset event, unnamed.
+        // Owned from here, so an error below doesn't leak the pipe handle.
+        let pipe = Owned(pipe);
+        // SAFETY: CreateEventW accepts null for both the security attributes
+        // and the name (default security, unnamed); the other arguments are
+        // plain flags. The result is null-checked below.
         let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         if event.is_null() {
             return Err(format!("couldn't create an event (error {})", last_error()));
         }
-        Ok(Server { pipe: Owned(pipe), event: Owned(event) })
+        Ok(Server { pipe, event: Owned(event) })
     }
 
     /// Wait (up to `timeout_ms`) for one client to connect, giving up early if
     /// `peer` (the helper's process handle) exits. Returns the client's
     /// process id as Windows reports it.
     pub fn accept(&self, peer: HANDLE, timeout_ms: u32) -> Result<u32, String> {
+        // SAFETY: OVERLAPPED is a plain C struct (integers, a union of
+        // integers and a pointer, a HANDLE) for which all-zero bytes is a
+        // valid value and the documented initial state.
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = self.event.0;
-        // SAFETY: valid pipe and OVERLAPPED that outlives the operation (waited below).
+        // SAFETY: `self.pipe` is the open overlapped pipe this Server owns and
+        // `ov.hEvent` is its manual-reset event, as ConnectNamedPipe requires
+        // for overlapped use. `ov` stays on this frame until the operation is
+        // over: if it goes pending, `wait` returns only after it completed or
+        // was cancelled and waited for.
         let ok = unsafe { ConnectNamedPipe(self.pipe.0, &mut ov) };
         if ok == 0 {
             match last_error() {
@@ -164,7 +199,8 @@ impl Server {
             }
         }
         let mut pid = 0u32;
-        // SAFETY: connected pipe.
+        // SAFETY: `self.pipe` is an open pipe handle this Server owns and `pid`
+        // is a valid u32 out pointer for GetNamedPipeClientProcessId.
         if unsafe { GetNamedPipeClientProcessId(self.pipe.0, &mut pid) } == 0 {
             return Err(format!("couldn't identify the helper (error {})", last_error()));
         }
@@ -176,11 +212,21 @@ impl Server {
     fn wait(&self, ov: &mut OVERLAPPED, peer: HANDLE, timeout_ms: u32) -> Result<u32, String> {
         let handles = [self.event.0, peer];
         let count = if peer.is_null() { 1 } else { 2 };
-        // SAFETY: valid handles.
+        // SAFETY: `handles` is a live 2-element array and `count` is 1 or 2,
+        // so WaitForMultipleObjects reads only initialised entries, and a null
+        // `peer` is never passed (count is 1 then). `self.event` is owned by
+        // this Server; `peer` is a process handle the caller keeps open across
+        // the call (client.rs: the helper's handle, held in its Session). A
+        // bad handle makes the wait fail (an error below); no memory is
+        // touched.
         let w = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, timeout_ms) };
         if w != WAIT_OBJECT_0 {
-            // SAFETY: cancel our own pending I/O, then wait for it to finish
-            // so the OVERLAPPED is no longer in use.
+            // SAFETY: `ov` is the OVERLAPPED of the operation still pending
+            // on `self.pipe`, which this Server owns. CancelIoEx cancels it
+            // (or finds it already done); GetOverlappedResult with bWait =
+            // TRUE then blocks until the kernel is finished with `ov` and the
+            // caller's buffer, so neither is used after we return. `n` is a
+            // valid out pointer.
             unsafe {
                 CancelIoEx(self.pipe.0, ov);
                 let mut n = 0u32;
@@ -193,7 +239,9 @@ impl Server {
             });
         }
         let mut n = 0u32;
-        // SAFETY: the operation completed.
+        // SAFETY: `ov` is the OVERLAPPED of an operation on `self.pipe` whose
+        // event has just been signalled (it completed); with bWait = FALSE,
+        // GetOverlappedResult only reads its status. `n` is a valid out pointer.
         if unsafe { GetOverlappedResult(self.pipe.0, ov, &mut n, 0) } == 0 {
             return Err(io_error(last_error()));
         }
@@ -201,10 +249,18 @@ impl Server {
     }
 
     fn io(&self, write: bool, buf: &mut [u8], peer: HANDLE) -> Result<usize, String> {
+        // SAFETY: as in `accept`, all-zero is a valid OVERLAPPED.
         let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
         ov.hEvent = self.event.0;
         let mut n = 0u32;
-        // SAFETY: valid buffer and OVERLAPPED, both outliving the wait below.
+        // SAFETY: `buf` is a live slice borrowed for all of `io` and the length
+        // passed is its own length (frames and reads are at most
+        // MAX_MESSAGE + 4 bytes, so the u32 cast doesn't truncate), so
+        // ReadFile/WriteFile stay inside it. `ov`, carrying this Server's
+        // event, is on this frame. If the call goes pending, `wait` returns
+        // only once it completed or was cancelled and waited for, so the
+        // kernel never touches `buf` or `ov` after `io` returns. `n` is a
+        // valid out pointer.
         let ok = unsafe {
             if write {
                 WriteFile(self.pipe.0, buf.as_ptr(), buf.len() as u32, &mut n, &mut ov)
@@ -264,7 +320,10 @@ impl Client {
     /// pipe's owner can learn who connected but never act as the helper.
     pub fn connect(name: &str) -> Result<Client, String> {
         let n = wide(name);
-        // SAFETY: valid name; synchronous handle.
+        // SAFETY: `n` is a NUL-terminated name that outlives the call; null
+        // security attributes and template are allowed by CreateFileW. No
+        // FILE_FLAG_OVERLAPPED, so the handle is synchronous (Client::io
+        // relies on that). The result is checked against INVALID_HANDLE_VALUE.
         let h = unsafe {
             CreateFileW(
                 n.as_ptr(),
@@ -285,7 +344,8 @@ impl Client {
     /// The process id that created the pipe.
     pub fn server_pid(&self) -> Result<u32, String> {
         let mut pid = 0u32;
-        // SAFETY: open pipe handle.
+        // SAFETY: `self.pipe` is an open pipe handle this Client owns and `pid`
+        // is a valid u32 out pointer for GetNamedPipeServerProcessId.
         if unsafe { GetNamedPipeServerProcessId(self.pipe.0, &mut pid) } == 0 {
             return Err(format!("couldn't identify the window (error {})", last_error()));
         }
@@ -294,7 +354,12 @@ impl Client {
 
     fn io(&self, write: bool, buf: &mut [u8]) -> Result<usize, String> {
         let mut n = 0u32;
-        // SAFETY: valid buffer, synchronous handle.
+        // SAFETY: `buf` is a live slice and the length passed is its own
+        // length (at most MAX_MESSAGE + 4, no truncation), so ReadFile and
+        // WriteFile stay inside it. The handle was opened without
+        // FILE_FLAG_OVERLAPPED, so a null OVERLAPPED is what the API requires
+        // and the call completes before returning: the kernel keeps no
+        // pointer to `buf`. `n` is a valid out pointer.
         let ok = unsafe {
             if write {
                 WriteFile(self.pipe.0, buf.as_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut())
@@ -323,7 +388,9 @@ impl Client {
         while sent < framed.len() {
             sent += self.io(true, &mut framed[sent..])?;
         }
-        // SAFETY: open handle; waits until the window has read it.
+        // SAFETY: `self.pipe` is the open pipe handle this Client owns;
+        // FlushFileBuffers takes no pointers (it waits until the window has
+        // read everything written).
         unsafe { FlushFileBuffers(self.pipe.0) };
         Ok(())
     }
@@ -452,7 +519,9 @@ mod tests {
     /// Windows error on failure.
     fn raw_create(name: &str, open_mode: u32, max_instances: u32) -> Result<Owned, u32> {
         let n = wide(name);
-        // SAFETY: valid name; default security.
+        // SAFETY: `n` is a NUL-terminated name that outlives the call; null
+        // SECURITY_ATTRIBUTES means default security for CreateNamedPipeW. The
+        // result is checked against INVALID_HANDLE_VALUE before it is owned.
         let h = unsafe {
             CreateNamedPipeW(n.as_ptr(), open_mode, PIPE_MODE, max_instances, 4096, 4096, 0, std::ptr::null())
         };
@@ -511,8 +580,14 @@ mod tests {
         // Windows lets the server impersonate only after it has read from the pipe.
         assert_eq!(server.round_trip(b"x", std::ptr::null_mut()).unwrap(), b"x");
         let mut level = -1i32;
-        // SAFETY: connected pipe; the thread's impersonation is reverted
-        // before anything else runs on it; the token handle is closed by Owned.
+        // SAFETY: `server.pipe` is a connected pipe this test owns and has
+        // read from (ImpersonateNamedPipeClient's precondition). The thread
+        // token is opened and RevertToSelf runs before any other code on this
+        // thread. GetCurrentThread's pseudo-handle needs no closing; `tok` is
+        // a valid out pointer, and the opened token is owned and closed by
+        // `Owned`. GetTokenInformation gets `level`'s address and exact size
+        // (TokenImpersonationLevel is a 4-byte SECURITY_IMPERSONATION_LEVEL);
+        // `len` is a valid out pointer.
         let r = unsafe {
             if ImpersonateNamedPipeClient(server.pipe.0) == 0 {
                 Err(format!("impersonate: error {}", last_error()))
@@ -530,7 +605,7 @@ mod tests {
                         tok.0,
                         TokenImpersonationLevel,
                         &mut level as *mut i32 as *mut core::ffi::c_void,
-                        4,
+                        std::mem::size_of_val(&level) as u32,
                         &mut len,
                     );
                     if ok == 0 {
@@ -562,7 +637,10 @@ mod tests {
         let open_for_write_dac = |name: &str| -> Result<Owned, u32> {
             use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
             let n = wide(name);
-            // SAFETY: valid name.
+            // SAFETY: `n` is a NUL-terminated name that outlives the call;
+            // null security attributes and template are allowed by
+            // CreateFileW. The result is checked against INVALID_HANDLE_VALUE
+            // before it is owned.
             let h = unsafe {
                 CreateFileW(
                     n.as_ptr(),
@@ -740,5 +818,79 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(server.accept(std::ptr::null_mut(), 200).unwrap_err().contains("in time"));
         assert!(t.elapsed() < std::time::Duration::from_secs(3));
+    }
+}
+
+/// Property tests (security review before 1.0): framing never panics, never
+/// delivers a cut-off or oversized frame, and round-trips every message.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// A reader over fixed bytes, at most `chunk` bytes per call, then end of stream.
+    fn reader(bytes: Vec<u8>, chunk: usize) -> impl FnMut(&mut [u8]) -> Result<usize, String> {
+        let mut pos = 0;
+        move |buf| {
+            let n = buf.len().min(bytes.len() - pos).min(chunk);
+            buf[..n].copy_from_slice(&bytes[pos..pos + n]);
+            pos += n;
+            Ok(n)
+        }
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(256))]
+
+        /// Random bytes: a message comes back only when the length prefix is
+        /// within the limit and that many bytes follow; it is exactly those bytes.
+        #[test]
+        fn random_bytes_are_framed_exactly_or_refused(
+            bytes in proptest::collection::vec(any::<u8>(), 0..300),
+            chunk in 1usize..64,
+        ) {
+            let r = read_message(reader(bytes.clone(), chunk));
+            let len = (bytes.len() >= 4).then(|| u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize);
+            match len {
+                Some(len) if len <= MAX_MESSAGE && bytes.len() >= 4 + len => {
+                    prop_assert_eq!(r.unwrap(), &bytes[4..4 + len]);
+                }
+                _ => prop_assert!(r.is_err()),
+            }
+        }
+
+        /// Any length prefix with a short body: oversized prefixes are refused
+        /// before allocating, the rest are refused as cut off.
+        #[test]
+        fn any_length_prefix_with_a_short_body_is_refused(
+            len in any::<u32>(),
+            body in proptest::collection::vec(any::<u8>(), 0..64),
+        ) {
+            prop_assume!(len as usize > body.len());
+            let mut bytes = len.to_le_bytes().to_vec();
+            bytes.extend_from_slice(&body);
+            let e = read_message(reader(bytes, usize::MAX)).unwrap_err();
+            if len as usize > MAX_MESSAGE {
+                prop_assert_eq!(e, "message too large");
+            } else {
+                prop_assert_eq!(e, CLOSED);
+            }
+        }
+
+        /// frame → read_message gives the message back, in any chunking, and
+        /// reads exactly one frame when several follow.
+        #[test]
+        fn frames_round_trip(
+            a in proptest::collection::vec(any::<u8>(), 0..2048),
+            b in proptest::collection::vec(any::<u8>(), 0..64),
+            chunk in 1usize..512,
+        ) {
+            let mut both = frame(&a).unwrap();
+            both.extend(frame(&b).unwrap());
+            let mut r = reader(both, chunk);
+            prop_assert_eq!(read_message(&mut r).unwrap(), a);
+            prop_assert_eq!(read_message(&mut r).unwrap(), b);
+            prop_assert_eq!(read_message(&mut r).unwrap_err(), CLOSED);
+        }
     }
 }

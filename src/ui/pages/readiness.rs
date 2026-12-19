@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{vec2, Align, Color32, CornerRadius, Layout, RichText, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, RichText, Sense, Stroke, Ui};
 
 use super::super::theme::{semibold, tokens, Theme};
 use super::super::widgets::{self, card, card_title, header_row, secondary_button, small_button, status_badge, Tone};
@@ -270,6 +270,9 @@ impl WardenApp {
     /// Navigated to Overview (refresh the inputs that need I/O).
     pub(in crate::ui) fn readiness_enter(&mut self) {
         self.ready.requested = true;
+        if crate::ui::READS_OFF {
+            return;
+        }
         // Entering the page or Re-check may re-sort the rows; until then a
         // finished check stays where it was.
         self.ready.held.clear();
@@ -393,7 +396,7 @@ impl WardenApp {
         self.confirm_generic(GenericConfirm {
             title: format!("Apply {name}"),
             lines,
-            note: None,
+            note: tweaks::drops_connection(id).then(|| tweaks::LINK_DROP_NOTE.to_string()),
             confirm_label: "Apply".into(),
             danger: false,
             busy_label: format!("Applying {name}"),
@@ -405,6 +408,33 @@ impl WardenApp {
                     (true, format!("Applied and verified: {name}{suffix}"))
                 }
                 Ok(()) => (false, format!("{name}: Windows does not report the setting as applied afterwards")),
+                Err(e) => (false, format!("{name}: {e}")),
+            }),
+        });
+    }
+
+    /// Revert after a confirmation, for changes that restart a network
+    /// adapter (`tweaks::drops_connection`). Done when Warden's backup is gone.
+    pub(in crate::ui) fn confirm_revert_tweak(&mut self, id: &'static str) {
+        let Some(tw) = self.tweaks.iter().find(|tw| tw.id == id).cloned() else {
+            self.toast(false, "Unknown tweak");
+            return;
+        };
+        let name = tw.name;
+        self.confirm_generic(GenericConfirm {
+            title: format!("Revert {name}"),
+            lines: vec![
+                format!("Revert: {name}"),
+                "Warden writes back the exact values you had before its change.".into(),
+            ],
+            note: tweaks::drops_connection(id).then(|| tweaks::LINK_DROP_NOTE.to_string()),
+            confirm_label: "Revert".into(),
+            danger: false,
+            busy_label: format!("Reverting {name}"),
+            after: After { tweaks: true, then: Some(WardenApp::history_reload_if_loaded), ..Default::default() },
+            action: Box::new(move || match crate::elevated::revert_tweak(id) {
+                Ok(()) if !tweaks::has_backup(id) => (true, format!("Reverted: {name}")),
+                Ok(()) => (false, format!("{name}: some values are still waiting to be restored")),
                 Err(e) => (false, format!("{name}: {e}")),
             }),
         });
@@ -442,59 +472,84 @@ fn score_color(t: &Theme, score: u8) -> Color32 {
 fn score_block(ui: &mut Ui, t: &Theme, report: &Report) {
     let score = report.score;
     let attention = report.checks.iter().filter(|c| c.verdict == Verdict::NeedsAttention).count();
-    // Score, its qualifier and the attention count on one baseline row.
+    // A provisional score is drawn muted and always labelled, never as a clean result.
+    let color = match score {
+        Some(v) if !report.provisional => score_color(t, v),
+        _ => t.text_muted,
+    };
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        match score {
-            Some(v) => {
-                // A provisional score is drawn muted and always labelled, never as a clean result.
-                let color = if report.provisional { t.text_muted } else { score_color(t, v) };
-                ui.label(RichText::new(v.to_string()).font(semibold(tokens::SCORE)).color(color));
-                ui.label(RichText::new("/ 100").size(tokens::TITLE).color(t.text_muted));
-                if report.provisional {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        score_ring(ui, t, score, color);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                match score {
+                    Some(_) => {
+                        ui.label(RichText::new("out of 100").size(tokens::TITLE).color(t.text_muted));
+                    }
+                    None => {
+                        ui.label(RichText::new(report.score_text()).color(t.text_muted));
+                    }
+                }
+                if score.is_some() && report.provisional {
                     // Deliberately an outline, so it never reads as a "Needs attention" verdict.
                     widgets::outline_badge(ui, "Provisional", t.warning).on_hover_text(
                         "A required check is still running, not checked yet or could not be verified. \
                              It earns no points until it finishes and passes, so the score can't be 100 yet.",
                     );
                 }
-            }
-            None => {
-                ui.label(RichText::new("n/a").font(semibold(tokens::SCORE)).color(t.text_muted));
-                ui.label(RichText::new(report.score_text()).color(t.text_muted));
-            }
-        }
-        if attention > 0 {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                widgets::note(
-                    ui,
-                    t,
-                    format!(
-                        "{attention} check{} need{} attention",
-                        s(attention),
-                        if attention == 1 { "s" } else { "" }
-                    ),
-                );
             });
-        }
+            if attention > 0 {
+                let text = format!(
+                    "{attention} check{} need{} attention",
+                    s(attention),
+                    if attention == 1 { "s" } else { "" }
+                );
+                ui.label(RichText::new(text).color(t.warning));
+            }
+            let mut note = report.coverage_text();
+            if report.provisional {
+                note.push_str(&format!(" ({}, no points until verified)", report.unverified_text()));
+            }
+            note.push_str(". This scores configuration, not expected FPS.");
+            widgets::note(ui, t, note);
+        });
     });
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(3), t.border);
+}
+
+/// The score as a ring: a full track, an arc for the score from the top,
+/// clockwise, and the number in the middle ("n/a" without a score).
+fn score_ring(ui: &mut Ui, t: &Theme, score: Option<u8>, color: Color32) {
+    const SIZE: f32 = 64.0;
+    const WIDTH: f32 = 5.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::hover());
+    let name = match score {
+        Some(v) => format!("Score {v} out of 100"),
+        None => "No score yet".to_owned(),
+    };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &name));
+    let p = ui.painter();
+    let c = rect.center();
+    let r = SIZE / 2.0 - WIDTH / 2.0 - 1.0;
+    p.circle_stroke(c, r, Stroke::new(WIDTH, t.border));
     if let Some(v) = score {
-        let mut fill = rect;
-        fill.set_width(rect.width() * (v.min(100) as f32 / 100.0));
-        if fill.width() > 0.0 {
-            let color = if report.provisional { t.text_muted } else { score_color(t, v) };
-            painter.rect_filled(fill, CornerRadius::same(3), color);
+        let frac = v.min(100) as f32 / 100.0;
+        if frac > 0.0 {
+            let steps = ((frac * 72.0).ceil() as usize).max(2);
+            let points: Vec<_> = (0..=steps)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * i as f32 / steps as f32;
+                    pos2(c.x + r * a.cos(), c.y + r * a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(points, Stroke::new(WIDTH, color)));
         }
     }
-    let mut note = report.coverage_text();
-    if report.provisional {
-        note.push_str(&format!(" ({}, no points until verified)", report.unverified_text()));
-    }
-    note.push_str(". This scores configuration, not expected FPS.");
-    widgets::note(ui, t, note);
+    let text = score.map_or_else(|| "n/a".to_owned(), |v| v.to_string());
+    let size = if score.is_some() { 22.0 } else { 16.0 };
+    p.text(c, Align2::CENTER_CENTER, text, semibold(size), if score.is_some() { color } else { t.text_muted });
 }
 
 /// Status label of a check. Running shows its progress ("Testing 3/20").
@@ -544,7 +599,6 @@ fn check_row(ui: &mut Ui, c: &RowCtx<'_>, check: &Check, expanded: bool, first: 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         verdict_pill(ui, t, check);
-        ui.label(RichText::new(check.name).font(semibold(tokens::BODY)).color(t.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let toggle = if expanded { "Hide" } else { "Details" };
             if ui.add(widgets::quiet_button(t, toggle)).clicked() {
@@ -574,6 +628,13 @@ fn check_row(ui: &mut Ui, c: &RowCtx<'_>, check: &Check, expanded: bool, first: 
             {
                 act = Some(UiAct::Unack(check.id));
             }
+            // The name last, in the width the buttons leave (truncated, never
+            // drawn under them).
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(check.name).font(semibold(tokens::BODY)).color(t.text)).truncate(),
+                );
+            });
         });
     });
     widgets::note(ui, t, &check.detail);
@@ -701,7 +762,6 @@ fn checklist_block(ui: &mut Ui, t: &Theme, v: &ChecklistView<'_>) -> Option<UiAc
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             outcome_badge(ui, t, r.outcome);
-            ui.label(RichText::new(r.message()).color(t.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if r.outcome != Outcome::Met {
                     if let Some(page) = page_for(r.page) {
@@ -710,6 +770,10 @@ fn checklist_block(ui: &mut Ui, t: &Theme, v: &ChecklistView<'_>) -> Option<UiAc
                         }
                     }
                 }
+                // The message last, in the width the button leaves.
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(r.message()).color(t.text)).truncate());
+                });
             });
         });
     }
@@ -738,6 +802,8 @@ pub(in crate::ui) fn page_for(id: &str) -> Option<Page> {
         "display" => Some(Page::Display),
         "hardware" => Some(Page::Hardware),
         "windows" => Some(Page::Windows),
+        "bios" => Some(Page::BiosGuide),
+        "gaming_setup" => Some(Page::GamingSetup),
         _ => None,
     }
 }

@@ -274,7 +274,34 @@ fn conn_section(r: &mut Out, conn: &Source<crate::net_check::CheckProgress>) {
         Some(ip) if ip != &p.public => format!("{} ({ip})", md(&p.public)),
         _ => md(&p.public),
     };
+    if let (Some(label), Some(s)) = (p.isp_label(), p.isp_stats()) {
+        if s.sent > 0 {
+            row(r, format!("Latency to your ISP's first router ({}, once a second)", md(&label)), &s);
+        }
+    } else if p.route_done && p.router.is_some() {
+        r.bullet(
+            "ISP's first router: not found in the short traceroute, so the ISP can't be told apart from the route.",
+        );
+    }
     row(r, format!("Latency to {target} (ICMP)"), &p.public_stats());
+    if let Some(tr) = p.traffic_summary() {
+        r.bullet(format!("This PC's own traffic during the check: {}.", tr.text()));
+    }
+    if let Some(pre) = &p.pre {
+        match pre.rate {
+            Some(rate) if pre.busy() => r.bullet(format!(
+                "Busy pre-check: this PC was downloading about {} and uploading about {}; the check was started \
+                 anyway.",
+                crate::net_busy::fmt_mbps(rate.down_mbps),
+                crate::net_busy::fmt_mbps(rate.up_mbps)
+            )),
+            Some(_) => r.bullet("Busy pre-check: the connection was quiet before the check."),
+            None => {}
+        }
+    }
+    if let Some(line) = p.ipv6_line().filter(|_| !matches!(p.ipv6, crate::net_check::Ipv6State::NotChecked)) {
+        r.bullet(md(&line));
+    }
     match p.wifi {
         Some(true) => r.bullet("The route to your router uses Wi-Fi."),
         Some(false) => r.bullet("The route to your router is wired."),
@@ -299,8 +326,8 @@ fn ping_section(r: &mut Out, ping: Option<&PingInput>) {
         r.unavailable(
             &Source::<()>::NotRun,
             "latency monitor",
-            "the latency monitor has no samples in this session. It runs while Overview or DNS and latency is open and \
-             Warden's window is visible.",
+            "the latency monitor has no samples in this session. It runs after you press Start on DNS and latency, \
+             while Overview or that page is open and Warden's window is visible.",
         );
         return;
     };
@@ -393,8 +420,13 @@ fn bloat_section(r: &mut Out, bloat: &Source<BloatInput>) {
     }
     r.line("| Phase | Median | 95th percentile | Jitter | No reply | Throughput |");
     r.line("|---|---|---|---|---|---|");
-    let phases: [(&str, Option<&PhaseResult>); 3] =
-        [("Idle", p.idle.as_ref()), ("Download", p.download.as_ref()), ("Upload", p.upload.as_ref())];
+    let phases: [(&str, Option<&PhaseResult>); 4] = [
+        ("Idle", p.idle.as_ref()),
+        ("Download", p.download.as_ref()),
+        ("Upload", p.upload.as_ref()),
+        ("Download + upload", p.both.as_ref()),
+    ];
+    let mbps = |v: Option<f64>| v.filter(|v| v.is_finite()).map(|v| format!("{v:.1} Mbps"));
     for (i, (name, ph)) in phases.into_iter().enumerate() {
         match ph {
             Some(x) => r.line(format!(
@@ -404,11 +436,18 @@ fn bloat_section(r: &mut Out, bloat: &Source<BloatInput>) {
                 if x.median_ms.is_some() { format!("{:.1} ms", x.jitter_ms) } else { "n/a".into() },
                 x.loss_pct,
                 // Idle generates no load: no throughput (as on Connection diagnostics).
-                x.throughput_mbps
-                    .filter(|v| i > 0 && v.is_finite())
-                    .map(|v| format!("{v:.1} Mbps"))
-                    .unwrap_or("n/a".into())
+                match i {
+                    0 => "n/a".to_string(),
+                    3 => format!(
+                        "{} down, {} up",
+                        mbps(x.throughput_mbps).unwrap_or("n/a".into()),
+                        mbps(x.upload_mbps).unwrap_or("n/a".into())
+                    ),
+                    _ => mbps(x.throughput_mbps).unwrap_or("n/a".into()),
+                }
             )),
+            // The combined phase is optional: older runs and runs with it off skip the row.
+            None if i == 3 => {}
             None => r.line(format!("| {name} | not measured | n/a | n/a | n/a | n/a |")),
         }
     }
@@ -421,6 +460,16 @@ fn bloat_section(r: &mut Out, bloat: &Source<BloatInput>) {
         )),
         (Some(g), None) => r.line(format!("Bufferbloat grade: {}.", md(g))),
         _ => r.line("No bufferbloat grade could be computed from this run."),
+    }
+    if p.grade.is_some() {
+        if let Some(a) = p.added_p95_ms {
+            r.line(format!("95th percentile ping rose by about {} under load.", ms(a)));
+        }
+        if p.may_understate {
+            r.line(
+                "The line may not have been fully loaded, so this grade may understate bufferbloat (see the notes).",
+            );
+        }
     }
     for n in &p.notes {
         r.bullet(format!("Test note: {}", md(n)));
@@ -456,7 +505,8 @@ fn local_section(r: &mut Out, input: &ReportInput) {
                             }
                         }
                     }
-                    if a.duplex.as_deref().is_some_and(|d| d.trim().eq_ignore_ascii_case("half")) {
+                    // Wi-Fi is half duplex by design: only a wired half-duplex link is a problem.
+                    if !is_wifi(a) && a.duplex.as_deref().is_some_and(|d| d.trim().eq_ignore_ascii_case("half")) {
                         findings.push(format!(
                             "{name} reports half duplex, which can cause collisions and slowdowns. This usually \
                              points to a cable, port or negotiation problem."
@@ -851,6 +901,7 @@ mod tests {
             loss_pct: 0.0,
             samples: 40,
             throughput_mbps: Some(90.0),
+            upload_mbps: None,
         }
     }
 
@@ -954,7 +1005,9 @@ mod tests {
         assert!(text.contains("## Connection check: your router and a public endpoint (ICMP)"), "{text}");
         assert!(text.contains("Latency to your router 192.168.1.1 (ICMP): typical 1.1 ms"), "{text}");
         assert!(text.contains("Latency to 1.1.1.1 (ICMP): typical 14 ms"), "{text}");
-        assert!(text.contains("What it points to: Steady to your router and beyond it during the check."));
+        assert!(
+            text.contains("What it points to: Looks healthy: steady to your router and beyond it during the check.")
+        );
         assert!(text.contains("The route to your router is wired."));
         assert_no_game_claims(&text);
         let failed = build(&ReportInput {
@@ -970,6 +1023,26 @@ mod tests {
             build(&ReportInput { conn: Source::Done(crate::net_check::fixture(120, None, 14.0, 0)), ..empty() });
         assert!(no_router.contains("Router: no router on the route"), "{no_router}");
         assert!(no_router.contains("didn't answer ping"), "{no_router}");
+    }
+
+    #[test]
+    fn hostnames_never_reach_the_report() {
+        const NAME: &str = "cpe-1-2-3.town.isp.example";
+        let named = |ttl, addr: &str| Hop { hostname: Some(NAME.into()), ..hop(ttl, addr, &[Some(5.0)], false) };
+        let mut conn = crate::net_check::fixture(120, Some(1.0), 14.0, 0);
+        conn.public_samples = crate::net_check::fixture(120, Some(1.0), 40.0, 0).public_samples;
+        conn.isp_hop = Some((2, "100.64.0.1".into()));
+        conn.isp_samples = conn.public_samples.clone();
+        conn.route = vec![named(1, "192.168.1.1"), named(2, "100.64.0.1")];
+        assert!(conn.isp_label_on_screen().unwrap().contains(NAME), "the screen still shows it");
+        let hops = vec![named(1, "192.168.1.1"), named(2, "100.64.0.1"), hop(3, "1.1.1.1", &[Some(9.0)], true)];
+        let text = build(&ReportInput {
+            conn: Source::Done(conn),
+            trace: Source::Done(TraceProgress { target: "1.1.1.1".into(), hops, finished: true, ..Default::default() }),
+            ..empty()
+        });
+        assert!(text.contains("Latency to your ISP's first router (hop 2, 100.64.0.1, once a second)"), "{text}");
+        assert!(!text.contains("isp.example") && !text.contains("cpe-1-2-3"), "{text}");
     }
 
     #[test]
@@ -1015,6 +1088,9 @@ mod tests {
         assert!(text.contains("| Download | 250 ms | 255 ms | 2.0 ms | 0% | 90.0 Mbps |"));
         assert!(text.contains("labelled \"latency to \\<endpoint\\> (ICMP)\""));
         assert!(text.contains("Bufferbloat grade: D (latency rose by about 238 ms while the connection was busy)."));
+        // No combined phase in this run: no row for it, no p95 or caveat line without data.
+        assert!(!text.contains("| Download + upload |"));
+        assert!(!text.contains("95th percentile ping rose") && !text.contains("may understate"));
         // Local network: Wi-Fi, first-hop jitter, bufferbloat.
         let local = section(&text, "## Signs of local-network problems");
         assert!(local.contains("Your active connection uses Wi-Fi (Intel(R) Wi-Fi 6 AX201)."));
@@ -1166,6 +1242,16 @@ mod tests {
         let text = build(&ReportInput { adapters: Source::Done(vec![wired]), ..empty() });
         assert!(text.contains("Ethernet reports a link speed of 10 Mbps."));
         assert!(text.contains("Ethernet reports half duplex"));
+        // Wi-Fi reports half duplex by design: never flagged.
+        let wifi = AdapterInfo {
+            name: "Wi-Fi".into(),
+            status: "Up".into(),
+            media: Some("Wi-Fi".into()),
+            duplex: Some("Half".into()),
+            ..Default::default()
+        };
+        let text = build(&ReportInput { adapters: Source::Done(vec![wifi]), ..empty() });
+        assert!(!text.contains("half duplex"), "{text}");
         let text = build(&ReportInput { adapters: Source::Done(vec![]), ..empty() });
         assert!(text.contains("No active network adapter was identified."));
         assert!(text.contains("No signs of local-network problems in the data collected."));
@@ -1192,5 +1278,22 @@ mod tests {
         let text = build(&i);
         assert!(!text.lines().any(|l| l.starts_with("## Fake")));
         assert!(text.contains("latency to evil\\|host \\#\\# Fake heading (ICMP)"));
+    }
+
+    #[test]
+    fn bloat_combined_phase_p95_and_caveat() {
+        let mut i = full();
+        if let Source::Done(b) = &mut i.bloat {
+            let mut both = phase(300.0);
+            both.throughput_mbps = Some(40.0);
+            both.upload_mbps = Some(8.5);
+            b.progress.both = Some(both);
+            b.progress.added_p95_ms = Some(288.0);
+            b.progress.may_understate = true;
+        }
+        let text = build(&i);
+        assert!(text.contains("| Download + upload | 300 ms | 305 ms | 2.0 ms | 0% | 40.0 Mbps down, 8.5 Mbps up |"));
+        assert!(text.contains("95th percentile ping rose by about 288 ms under load."));
+        assert!(text.contains("may understate bufferbloat"));
     }
 }

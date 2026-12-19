@@ -97,16 +97,16 @@ impl WardenApp {
                 "Runs of the same game over time, split wherever the recorded setup changed. Runs are grouped by the \
                  game name you give them (or the program name in the capture); edit a run's game name to move it.",
             );
-            ComboBox::from_id_salt("scenario_pick").selected_text(format!("{name} ({} runs)", h_runs(&h))).show_ui(
-                ui,
-                |ui| {
+            ComboBox::from_id_salt("scenario_pick")
+                .icon(widgets::combo_icon)
+                .selected_text(format!("{name} ({} runs)", h_runs(&h)))
+                .show_ui(ui, |ui| {
                     for (k, n, c) in &list {
                         if ui.selectable_label(*k == chosen, format!("{n} ({c} runs)")).clicked() {
                             self.scenariop.chosen = Some(k.clone());
                         }
                     }
-                },
-            );
+                });
             if let Some(i) = h.regression {
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {

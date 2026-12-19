@@ -712,6 +712,122 @@
       "_note": "No Flashback in the manual (v1.1, August 2018). 3-pin jumper; the cap positions are shown only in the manual's diagram.",
       "clear_cmos": "CLRMOS1 jumper (3-pin): switch off and unplug the PC, wait 15 seconds, then short pin 2 and pin 3 for 5 seconds. The manual's diagram shows the Default and Clear CMOS cap positions (manual PDF p.25, printed p.19). Don't clear it right after a BIOS update: boot once and shut down first.",
       "manual_url": "https://download.asrock.com/Manual/Z390%20Pro4.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "B650 GAMING PLUS WIFI",
+      "match_models": ["B650 GAMING PLUS WIFI"],
+      "clear_cmos": "JBAT1 jumper: switch off and unplug the PC, short the pins with a jumper cap for 5-10 seconds, then remove the cap (manual PDF p.43, printed p.41).",
+      "safe_boot": "JOCFS1 Safe Boot jumper: starts with default settings and a lower PCIe mode (manual PDF p.42, printed p.40).",
+      "flashback": "Flash BIOS button and port on the back panel: rename the BIOS file MSI.ROM in the root of a USB drive and connect the CPU and ATX power cables; no processor or memory needed (manual PDF p.54, printed p.52).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/B650GAMINGPLUSWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "PRO B650-S WIFI",
+      "match_models": ["PRO B650-S WIFI"],
+      "clear_cmos": "JBAT1 jumper: switch off and unplug the PC, short the pins with a jumper cap for 5-10 seconds, then remove the cap (manual PDF p.43, printed p.41).",
+      "safe_boot": "JOCFS1 Safe Boot jumper: starts with default settings and a lower PCIe mode (manual PDF p.42, printed p.40).",
+      "flashback": "Flash BIOS button and port on the back panel: rename the BIOS file MSI.ROM in the root of a USB drive and connect the CPU and ATX power cables; no processor or memory needed (manual PDF p.54, printed p.52).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/PROB650-SWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "MAG B650M MORTAR WIFI",
+      "match_models": ["MAG B650M MORTAR WIFI"],
+      "clear_cmos": "JBAT1 jumper: switch off and unplug the PC, short the pins with a jumper cap for 5-10 seconds, then remove the cap (manual PDF p.41, printed p.39).",
+      "safe_boot": "JOC_FS1 Safe Boot jumper: starts with default settings and a lower PCIe mode (manual PDF p.39, printed p.37).",
+      "flashback": "Flash BIOS button and port on the back panel: rename the BIOS file MSI.ROM in the root of a USB drive and connect the CPU and ATX power cables; no processor or memory needed (manual PDF p.53, printed p.51).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/MAGB650MMORTARWIFI.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "B850 GAMING PLUS WIFI",
+      "match_models": ["B850 GAMING PLUS WIFI"],
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off, press and hold it for 5-10 seconds (manual p.23); or the JBAT1 jumper (p.46).",
+      "safe_boot": "JOCFS1 Safe Boot jumper: starts with default settings and a lower PCIe mode (manual p.42).",
+      "flashback": "Flash BIOS button and port on the back panel: rename the BIOS file MSI.ROM in the root of a USB drive and connect the CPU and ATX power cables; no processor or memory needed (manual p.61).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/B850GAMINGPLUSWIFI_English.pdf"
+    },
+    {
+      "vendor": "msi",
+      "model": "B760 GAMING PLUS WIFI",
+      "match_models": ["B760 GAMING PLUS WIFI"],
+      "_note": "No Safe Boot jumper and no Flash BIOS button; the manual lists only the jumper and M-FLASH from inside the BIOS.",
+      "clear_cmos": "JBAT1 jumper: switch off and unplug the PC, short the pins with a jumper cap for 5-10 seconds, then remove the cap (manual PDF p.42, printed p.40).",
+      "manual_url": "https://download-2.msi.com/archive/mnu_exe/mb/B760GAMINGPLUSWIFI.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX B650-A GAMING WIFI",
+      "match_models": ["ROG STRIX B650-A GAMING WIFI"],
+      "_note": "E20268, First Edition; the only English edition ASUS lists. Later V2/V3 editions exist only in other languages.",
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short pins 1 and 2 with a metal object or jumper cap for 5-10 seconds (manual PDF p.28, printed p.1-16). Don't leave a jumper cap on it: the PC won't start.",
+      "flashback": "BIOS FlashBack button: put the BIOS file on a USB drive in the FlashBack port, renamed SB650A.CAP or with BIOSRenamer.exe from the BIOS download; shut down and hold the button 3 seconds until the light blinks 3 times (manual PDF p.55, printed p.2-19).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/ROG%20STRIX%20B650-A%20GAMING%20WIFI/E20268_ROG_STRIX_B650-A_GAMING_WIFI_UM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "TUF GAMING B650M-PLUS WIFI",
+      "match_models": ["TUF GAMING B650M-PLUS WIFI"],
+      "_note": "E20197, First Edition, August 2022.",
+      "clear_cmos": "CLRTC header: with the PC off and unplugged, short the two pins with a metal object such as a screwdriver (manual PDF p.14, printed p.1-4).",
+      "flashback": "BIOS FlashBack button: put the BIOS file on a USB drive in the FlashBack port, renamed TG650MPW.CAP or with BIOSRenamer.exe from the BIOS download; shut down and hold the button 3 seconds until the light blinks 3 times (manual PDF p.18, printed p.1-8).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/TUF_GAMING_B650M-PLUS_WIFI/E20197_TUF_GAMING_B650M-PLUS_WIFI_UM_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX X870-A GAMING WIFI",
+      "match_models": ["ROG STRIX X870-A GAMING WIFI"],
+      "_note": "E26407, Revised Edition V3.",
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off and unplugged, press it (manual p.52). Don't press it or short the CLRTC header while a BIOS update is running (p.51).",
+      "flashback": "BIOS FlashBack button: rename the BIOS file A5570.cap, or use BIOSRenamer; with the 24-pin cable connected and the power supply switched on, press the button for 3 seconds until the light blinks three times. The PC doesn't need to be switched on (manual p.12, p.51).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ROG_STRIX_X870-A_GAMING_WIFI/E26407_ROG_STRIX_X870-A_GAMING_WIFI_EM_V3_WEB.pdf"
+    },
+    {
+      "vendor": "asus",
+      "model": "ROG STRIX B850-A GAMING WIFI",
+      "match_models": ["ROG STRIX B850-A GAMING WIFI"],
+      "_note": "E26438, Revised Edition v3. The B850-A GAMING WIFI7 NEO has its own manual and is not matched.",
+      "clear_cmos": "Clear CMOS button on the back panel: with the PC off and unplugged, press it (manual p.51). Don't press it or short the CLRTC header while a BIOS update is running (p.50).",
+      "flashback": "BIOS FlashBack button: rename the BIOS file A5597.cap, or use BIOSRenamer; with the 24-pin cable connected and the power supply switched on, press the button for 3 seconds until the light blinks three times. The PC doesn't need to be switched on (manual p.12, p.50).",
+      "manual_url": "https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ROG_STRIX_B850-A_GAMING_WIFI/E26438_ROG_STRIX_B850-A_GAMING_WIFI_EM_v3_WEB.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B650 GAMING X AX and B650 GAMING X",
+      "match_models": ["B650 GAMING X AX", "B650 GAMING X"],
+      "_note": "Rev. 1502 manual, covering PCB rev. 1.0 to 1.5. The V2 boards have their own manual and are not matched.",
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, touch the two pins with a metal object such as a screwdriver for a few seconds (manual p.31).",
+      "flashback": "Q-Flash Plus button and its USB port: updates the BIOS from a USB drive with the PC off. The manual doesn't give the file name (manual p.17-18).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b650-gaming-x-series_1502_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B650 EAGLE AX and B650 EAGLE",
+      "match_models": ["B650 EAGLE AX", "B650 EAGLE"],
+      "_note": "Rev. 1202 manual.",
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, touch the two pins with a metal object such as a screwdriver for a few seconds (manual p.30).",
+      "flashback": "Q-Flash Plus button and the red Q-Flash Plus USB port: updates the BIOS from a USB drive with the PC off. The manual doesn't give the file name (manual p.16, p.18).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b650-eagle-ax_1202_e.pdf"
+    },
+    {
+      "vendor": "gigabyte",
+      "model": "B760 GAMING X AX (and DDR4 variants)",
+      "match_models": ["B760 GAMING X AX", "B760 GAMING X", "B760 GAMING X AX DDR4", "B760 GAMING X DDR4"],
+      "_note": "Rev. 1302 manual, covering all four boards. The GEN5 boards have their own manual and are not matched.",
+      "clear_cmos": "CLR_CMOS jumper: with the PC off and unplugged, touch the two pins with a metal object such as a screwdriver for a few seconds (manual p.32).",
+      "flashback": "Q-Flash Plus button and its USB port: updates the BIOS from a USB drive with the PC off. The manual doesn't give the file name (manual p.18-19).",
+      "manual_url": "https://download.gigabyte.com/FileList/Manual/mb_manual_b760-gx-series_1302_e.pdf"
+    },
+    {
+      "vendor": "asrock",
+      "model": "B650M-HDV/M.2",
+      "match_models": ["B650M-HDV/M.2"],
+      "_note": "Model string as printed in the manual; not checked against what Windows reports.",
+      "clear_cmos": "CLRCMOS1 jumper: with the PC off and unplugged, short the pins for 3 seconds, then remove the cap (manual PDF p.36, printed p.32).",
+      "flashback": "BIOS Flashback button and USB BIOS Flashback port: rename the BIOS file creative.rom in the root of a FAT32 USB drive; only the 24-pin power cable is needed, no processor. ASRock says to suspend BitLocker first (manual PDF p.45-46, printed p.41-42).",
+      "manual_url": "https://download.asrock.com/Manual/B650M-HDVM.2.pdf"
     }
   ]
 }

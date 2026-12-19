@@ -1,9 +1,9 @@
 {
   "schema": 1,
-  "version": 4,
-  "generated": "2026-12-16",
+  "version": 5,
+  "generated": "2026-12-17",
   "shards": [
-    { "name": "boards.json", "size": 50586, "sha256": "b1bdc3c8dd628dfa69c96023ad24ce5e3a4fbfccef388388eaabcd1dc726872d" },
+    { "name": "boards.json", "size": 60262, "sha256": "26e476d2653143a868eff316a5789c0ef56b9d8443b0f7c13a619890fdbb0075" },
     { "name": "menus-asrock.json", "size": 8328, "sha256": "44c097c5964348d89c05928d0e699872f1570672ba21d5e5ca31674fcae2a8f4" },
     { "name": "menus-asus.json", "size": 16645, "sha256": "26a190f21782db0bb9386932005b7143c9b2367c12f653b64ea4ede3cc1273ee" },
     { "name": "menus-biostar.json", "size": 1870, "sha256": "eaaece2856fd17958f4272b684d5aef16291dfe6f41240f0d68d6793b296ef9b" },

@@ -58,6 +58,8 @@ pub mod tokens {
     pub const R_SM: u8 = 6;
     pub const R_CONTROL: u8 = 7;
     pub const R_PANEL: u8 = 8;
+    /// Raised cards (metric cards, row groups).
+    pub const R_CARD: u8 = 10;
     pub const R_DIALOG: u8 = 12;
 
     // Motion (seconds); one easing: cubic ease-out.
@@ -171,8 +173,9 @@ pub struct Theme {
     pub text_muted: Color32,
     pub accent: Color32,
     /// The accent as a line or text colour: the accent itself unless it is
-    /// too close to the sheet (below 3:1), then nudged towards the text colour
-    /// until it is visible. Graph lines, rails, focus rings, outlines.
+    /// too close to the sheet (below 4.5:1), then nudged towards the text
+    /// colour until it reads as text. Links, accent pills, graph lines,
+    /// rails, focus rings, outlines.
     pub accent_ink: Color32,
     pub on_accent: Color32,
     pub success: Color32,
@@ -326,9 +329,11 @@ fn base(id: ThemeId) -> Base {
             text: rgb(0x14, 0x17, 0x1C),
             muted: rgb(0x58, 0x5F, 0x69),
             accent: rgb(0x1F, 0x93, 0x70),
-            success: rgb(0x1A, 0x7F, 0x52),
-            warning: rgb(0xA8, 0x62, 0x00),
-            danger: rgb(0xC8, 0x32, 0x32),
+            // A shade darker than before 0.9.0, so badge text on its own
+            // tint reaches 4.5:1 (it was 4.1 to 4.4).
+            success: rgb(0x18, 0x77, 0x4D),
+            warning: rgb(0x9B, 0x5A, 0x00),
+            danger: rgb(0xC2, 0x31, 0x31),
             info: rgb(0x23, 0x63, 0xC9),
             light: true,
         },
@@ -351,11 +356,14 @@ fn base(id: ThemeId) -> Base {
     }
 }
 
-/// `accent` moved towards `text` until it reaches 3:1 against every surface
-/// in `against` (WCAG's minimum for graphics and focus indicators).
+/// `accent` moved towards `text` until it reaches 4.5:1 against every surface
+/// in `against`. The ink is also a text colour (links, accent pills, tonal
+/// buttons), so it meets WCAG's minimum for normal text, not only the 3:1
+/// for graphics. Only light themes need the nudge: on the dark themes every
+/// preset accent already passes as it is.
 fn ink(accent: Color32, text: Color32, against: &[Color32]) -> Color32 {
     let worst = |c: Color32| against.iter().map(|b| contrast_ratio(c, *b)).fold(f64::MAX, f64::min);
-    (0..=20).map(|i| mix(accent, text, i as f32 * 0.05)).find(|c| worst(*c) >= 3.0).unwrap_or(text)
+    (0..=20).map(|i| mix(accent, text, i as f32 * 0.05)).find(|c| worst(*c) >= 4.5).unwrap_or(text)
 }
 
 impl Theme {
@@ -457,6 +465,20 @@ impl Theme {
             mix(self.bg, self.card, 0.55)
         } else {
             mix(self.bg, self.sheet_solid(), 0.35)
+        }
+    }
+
+    /// Outline of a control (inputs, checkboxes, secondary buttons, chips, the
+    /// off switch). The same as `border` except on the light themes, where
+    /// `border` (about 1.4:1 on a card) made controls hard to make out: a
+    /// darker shade in each theme's own grey, about 3:1 on a card (WCAG's
+    /// minimum for UI components) and 2.7-2.8:1 on the page background.
+    /// Card frames and hairlines keep `border`, so the themes stay light.
+    pub fn control_border(&self) -> Color32 {
+        match self.id {
+            ThemeId::Light => rgb(0x8C, 0x94, 0xA0),
+            ThemeId::Paper => rgb(0x9A, 0x90, 0x7F),
+            _ => self.border,
         }
     }
 
@@ -575,11 +597,26 @@ impl Theme {
         }
     }
 
-    /// Raised surfaces on the sheet (metric cards, row groups): the card
-    /// colour, a step up from the sheet on dark themes; on light themes white
-    /// on white, set apart by its hairline and shadow.
+    /// Raised surfaces on the sheet (metric cards, row groups). Dark themes:
+    /// a filled step between the card and elevated colours, enough to stand
+    /// apart from the sheet without an outline. Light themes: white on white,
+    /// set apart by its hairline and shadow ([`Theme::raised_stroke`]).
     pub fn raised(&self) -> Color32 {
-        self.card
+        if self.is_light {
+            self.card
+        } else {
+            mix(self.card, self.elevated, 0.7)
+        }
+    }
+
+    /// Outline of a raised surface: none on dark themes (the fill sets it
+    /// apart), the hairline on light themes (white on white needs it).
+    pub fn raised_stroke(&self) -> Stroke {
+        if self.is_light {
+            Stroke::new(1.0_f32, self.separator())
+        } else {
+            Stroke::NONE
+        }
     }
 
     /// Shadow under raised surfaces: barely there, none in Performance Mode.
@@ -795,14 +832,14 @@ pub fn apply(t: &Theme, ctx: &egui::Context) {
 
     w.inactive.bg_fill = t.elevated;
     w.inactive.weak_bg_fill = t.elevated;
-    w.inactive.bg_stroke = Stroke::new(1.0_f32, t.border);
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, t.control_border());
     w.inactive.fg_stroke = Stroke::new(1.0_f32, t.text);
     w.inactive.corner_radius = r;
     w.inactive.expansion = 0.0;
 
     w.hovered.bg_fill = hover_fill;
     w.hovered.weak_bg_fill = hover_fill;
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, mix(t.border, t.text, 0.25));
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, mix(t.control_border(), t.text, 0.25));
     w.hovered.fg_stroke = Stroke::new(1.5_f32, t.text);
     w.hovered.corner_radius = r;
     w.hovered.expansion = 0.0;
@@ -937,9 +974,63 @@ mod tests {
                     let t = Theme::build(id, a).with_glass(glass);
                     for (what, bg) in [("sheet", t.sheet_solid()), ("card", t.card), ("base", t.base())] {
                         let c = contrast_ratio(t.accent_ink, bg);
-                        assert!(c >= 3.0, "{} {a:?} glass={glass}: accent_ink/{what} {c:.2}", t.name);
+                        // Text (links, accent pills), not only a line: 4.5:1.
+                        assert!(c >= 4.5, "{} {a:?} glass={glass}: accent_ink/{what} {c:.2}", t.name);
                     }
                     assert_eq!(t.graph_primary, t.accent_ink);
+                }
+            }
+        }
+    }
+
+    /// Badge, tonal-button and danger-button labels are 12 to 13.5 pt text on
+    /// a tint of their own colour: WCAG's 4.5:1 for normal text.
+    #[test]
+    fn tinted_labels_are_readable() {
+        for id in ThemeId::ALL {
+            let t = Theme::build(id, None);
+            for (name, c) in [("success", t.success), ("warning", t.warning), ("info", t.info), ("danger", t.danger)] {
+                let k = contrast_ratio(c, t.tint(c));
+                assert!(k >= 4.5, "{}: {name} badge {k:.2}", t.name);
+            }
+            let sheet = t.sheet_solid();
+            for (what, bg) in [
+                ("tonal button", mix(sheet, t.accent, if t.is_light { 0.12 } else { 0.16 })),
+                ("accent pill", mix(sheet, t.accent, if t.is_light { 0.14 } else { 0.18 })),
+            ] {
+                let k = contrast_ratio(t.accent_ink, bg);
+                assert!(k >= 4.5, "{}: {what} {k:.2}", t.name);
+            }
+        }
+    }
+
+    /// Raised cards are filled, not outlined, on dark themes, and status
+    /// marks are a dot and the word in its own colour on them: text stays
+    /// readable on the fill, and the fill stands apart from the sheet.
+    #[test]
+    fn raised_cards_and_status_words_are_readable() {
+        for id in ThemeId::ALL {
+            for glass in [true, false] {
+                let t = Theme::build(id, None).with_glass(glass);
+                let bg = t.raised();
+                let min_text = if t.is_light { 4.5 } else { 7.0 };
+                let c = contrast_ratio(t.text, bg);
+                assert!(c >= min_text, "{} glass={glass}: text/raised {c:.2}", t.name);
+                let c = contrast_ratio(t.text_muted, bg);
+                assert!(c >= 4.5, "{} glass={glass}: muted/raised {c:.2}", t.name);
+                for (name, s) in [("success", t.success), ("warning", t.warning), ("info", t.info), ("danger", t.danger)]
+                {
+                    for (what, under) in [("raised", bg), ("sheet", t.sheet_solid())] {
+                        let k = contrast_ratio(s, under);
+                        assert!(k >= 4.5, "{} glass={glass}: {name} word on {what} {k:.2}", t.name);
+                    }
+                }
+                if t.is_light {
+                    assert_ne!(t.raised_stroke(), Stroke::NONE, "{}: white on white keeps its hairline", t.name);
+                } else {
+                    assert_eq!(t.raised_stroke(), Stroke::NONE);
+                    let k = contrast_ratio(bg, t.sheet_solid());
+                    assert!(k >= 1.08, "{} glass={glass}: raised fill vs sheet {k:.2}", t.name);
                 }
             }
         }
@@ -965,6 +1056,26 @@ mod tests {
         assert_eq!(ids.len(), ThemeId::ALL.len());
         for old in ["oled", "midnight", "forest", "amethyst", "ember", "light"] {
             assert!(ids.contains(old), "{old} must keep loading");
+        }
+    }
+
+    #[test]
+    fn light_control_outlines_are_darker_and_dark_themes_are_unchanged() {
+        for id in ThemeId::ALL {
+            let t = Theme::build(id, None);
+            if !matches!(id, ThemeId::Light | ThemeId::Paper) {
+                assert_eq!(t.control_border(), t.border, "{id:?}");
+                continue;
+            }
+            let on = |bg: Color32| contrast_ratio(t.control_border(), bg);
+            // Before 0.9.0: about 1.4 on a card. Now WCAG's 3:1 for UI
+            // components on cards and the sheet, and close to it on the page.
+            assert!(on(t.card) >= 3.0 && on(t.sheet_solid()) >= 3.0, "{id:?} {} {}", on(t.card), on(t.sheet_solid()));
+            assert!(on(t.bg) >= 2.7, "{id:?} {}", on(t.bg));
+            // Card frames keep the light border, so the themes stay light.
+            assert_ne!(t.control_border(), t.border, "{id:?}");
+            // Modest: still well short of the text colours.
+            assert!(on(t.card) < contrast_ratio(t.text_muted, t.card), "{id:?}");
         }
     }
 

@@ -205,18 +205,42 @@ fn path() -> std::path::PathBuf {
 }
 
 pub fn load() -> History {
-    let mut h: History = std::fs::read_to_string(path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&crate::backup::strip_bom(t)).ok())
-        .unwrap_or_default();
-    normalize(&mut h);
-    h
+    load_state().0
 }
 
+/// The history, and whether it may be saved over. A damaged file loads as
+/// empty after a copy of it was kept (`driver-history.corrupt-*.json`). A
+/// file that exists but couldn't be read (locked, access denied, too large)
+/// also loads as empty, but must never be replaced: it holds the versions
+/// seen so far.
+fn load_state() -> (History, bool) {
+    use crate::backup::Lenient;
+    let (mut h, writable) = match crate::backup::read_lenient::<History>(&path()) {
+        Lenient::Parsed(h) => (h, true),
+        Lenient::Missing | Lenient::Damaged { .. } => (History::default(), true),
+        Lenient::Unreadable => (History::default(), false),
+    };
+    normalize(&mut h);
+    (h, writable)
+}
+
+/// Refused, leaving the file as it is, when it exists but couldn't be read,
+/// or is damaged and no copy of it could be kept.
 fn save(h: &History) -> Result<(), String> {
     let p = path();
+    crate::backup::may_replace_lenient::<History>(&p, "driver history")?;
     let json = serde_json::to_string_pretty(h).map_err(|e| e.to_string())?;
     crate::safe_fs::replace_file(&p, json.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Note today's versions in the history and save it (when it may be saved).
+fn record_versions(items: &[Assessment], now: u64) -> History {
+    let (mut h, writable) = load_state();
+    merge(&mut h, items, now);
+    if writable {
+        let _ = save(&h);
+    }
+    h
 }
 
 // ---------------------------------------------------------------------------
@@ -290,9 +314,7 @@ fn read_store(class: &str) -> Option<Vec<Package>> {
 /// not mentioned.
 pub fn annotate(items: &mut [Assessment]) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let mut h = load();
-    merge(&mut h, items, now);
-    let _ = save(&h);
+    let h = record_versions(items, now);
     let mut stores: std::collections::HashMap<&'static str, Option<Vec<Package>>> = Default::default();
     for a in items.iter_mut() {
         if let Some((prev, cur)) = previous(&h, &device_key(a.component, &a.device)) {
@@ -470,5 +492,69 @@ mod tests {
         // Read-only listing.
         let s = read_store("Display");
         println!("{s:?}");
+    }
+
+    fn corrupt_copies(dir: &std::path::Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("driver-history.corrupt-"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect()
+    }
+
+    /// A damaged driver history is copied aside, byte for byte, before the
+    /// next read of the drivers replaces it (before, it was replaced with no
+    /// copy).
+    #[test]
+    fn damaged_driver_history_is_kept_before_it_is_replaced() {
+        let d = crate::util::scratch_data_dir("dh-damaged");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let damaged: [&[u8]; 3] = [b"{\"version\":1,\"entries\":[{\"device\":", b"{\"entries\":7}", &[0xFF, b'{', 0]];
+        for bytes in damaged {
+            std::fs::write(path(), bytes).unwrap();
+            assert!(load().entries.is_empty());
+            let h = record_versions(&[a(Component::Gpu, "RX 9070 XT", "32.0.1")], 100);
+            assert_eq!(h.entries.len(), 1);
+            assert_eq!(load().entries.len(), 1, "the new history was saved");
+        }
+        let kept = corrupt_copies(&d.0);
+        assert_eq!(kept.len(), damaged.len(), "one copy of each");
+        for b in damaged {
+            assert!(kept.iter().any(|k| k == b), "{b:?} kept exactly");
+        }
+        // Readable history is added to, never copied aside.
+        record_versions(&[a(Component::Gpu, "RX 9070 XT", "32.0.2")], 200);
+        assert_eq!(load().entries.len(), 2);
+        assert_eq!(corrupt_copies(&d.0).len(), damaged.len());
+    }
+
+    /// Driver history that exists but can't be read (locked by another
+    /// program, too large) is never replaced by a fresh one.
+    #[test]
+    fn unreadable_driver_history_is_never_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = crate::util::scratch_data_dir("dh-unreadable");
+        std::fs::create_dir_all(&d.0).unwrap();
+        record_versions(&[a(Component::Gpu, "RX 9070 XT", "32.0.1")], 100);
+        let before = std::fs::read(path()).unwrap();
+
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(path()).unwrap();
+        let (_, writable) = load_state();
+        assert!(!writable);
+        record_versions(&[a(Component::Gpu, "RX 9070 XT", "32.0.2")], 200);
+        let e = save(&History::default()).unwrap_err();
+        assert!(e.contains("couldn't read") && e.contains("left as it is"), "{e}");
+        drop(held);
+        assert_eq!(std::fs::read(path()).unwrap(), before, "untouched");
+        assert_eq!(load().entries[0].version, "32.0.1");
+
+        let f = std::fs::File::create(path()).unwrap();
+        f.set_len(crate::safe_fs::MAX_DATA_FILE_BYTES + 1).unwrap();
+        drop(f);
+        record_versions(&[a(Component::Gpu, "RX 9070 XT", "32.0.2")], 300);
+        assert!(save(&History::default()).is_err());
+        assert_eq!(std::fs::metadata(path()).unwrap().len(), crate::safe_fs::MAX_DATA_FILE_BYTES + 1, "untouched");
+        assert!(corrupt_copies(&d.0).is_empty(), "unreadable isn't damaged");
     }
 }

@@ -73,14 +73,18 @@ them are compatible with Warden's own licence, GPL-3.0-or-later.
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Warden, setup |
 | image | 0.25.10 | MIT OR Apache-2.0 | setup (build step and runtime) |
 
-These are the direct dependencies only. Together they pull in about 290
-crates (see `Cargo.lock` and `setup/Cargo.lock`). Most are under MIT and/or
+These are the direct dependencies only. Together they pull in about 370
+crates (see `Cargo.lock` and `setup/Cargo.lock`; about 145 of Warden's are
+built for Windows, the rest are only used on other platforms). Most are under MIT and/or
 Apache-2.0, but not all of them. Notable licences in the dependency tree:
 
 - **Apache-2.0 only**: `winit`, the `glutin` family (`glutin`,
   `glutin_egl_sys`, `glutin_wgl_sys`; `glutin-winit` itself is MIT), the
   `ab_glyph` family (`ab_glyph`, `ab_glyph_rasterizer`), `owned_ttf_parser`,
-  `gl_generator` and `khronos_api`.
+  `gl_generator`, `khronos_api` and `accesskit_winit` (screen reader
+  support, through eframe's `accesskit` feature; the other `accesskit` crates
+  are MIT OR Apache-2.0).
+- **Zlib**: `foldhash`.
 - **Unicode-3.0**: the ICU4X crates (`icu_collections`, `icu_locale_core`,
   `icu_normalizer`, `icu_properties`, `icu_provider` and their `_data`
   crates) and their helpers (`zerovec`, `zerofrom`, `yoke`, `tinystr`,

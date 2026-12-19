@@ -8,8 +8,12 @@
 //! - Kernel-Power 41: the PC restarted without shutting down cleanly.
 //! - WER-SystemErrorReporting 1001: a stop error (blue screen) was recorded.
 //! - volmgr 161: the crash dump couldn't be written.
-//! - WHEA-Logger 1, 17, 18, 19, 47: hardware errors reported by the processor,
-//!   PCI Express or memory.
+//! - WHEA-Logger 1, 17, 18, 19, 20, 46, 47, 48, 49: hardware errors reported
+//!   by the processor, PCI Express or memory (fatal: 1, 18, 20, 46, 48;
+//!   corrected: 17, 19, 47, 49, as the provider's own event templates say).
+//!
+//! Windows Error Reporting's LiveKernelEvent reports live in the Application
+//! log and are never read: most PCs log many of them without any crash.
 //! - Display 4101: the display driver stopped responding and recovered.
 //! - disk 7, 51, 153, stornvme 11, Ntfs 55: storage errors.
 
@@ -45,7 +49,11 @@ pub fn query() -> String {
         ("Microsoft-Windows-Kernel-Power", "41"),
         ("Microsoft-Windows-WER-SystemErrorReporting", "1001"),
         ("volmgr", "161"),
-        ("Microsoft-Windows-WHEA-Logger", "1 or EventID=17 or EventID=18 or EventID=19 or EventID=47"),
+        (
+            "Microsoft-Windows-WHEA-Logger",
+            "1 or EventID=17 or EventID=18 or EventID=19 or EventID=20 or EventID=46 or EventID=47 or EventID=48 \
+             or EventID=49",
+        ),
         ("Display", "4101"),
         ("disk", "7 or EventID=51 or EventID=153"),
         ("stornvme", "11"),
@@ -213,6 +221,10 @@ mod tests {
         let q = query();
         assert!(q.contains("Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=41)"));
         assert!(q.contains("timediff(@SystemTime) <= 2592000000"));
+        for id in [1, 17, 18, 19, 20, 46, 47, 48, 49] {
+            assert!(q.contains(&format!("EventID={id})")) || q.contains(&format!("EventID={id} ")), "WHEA {id}");
+        }
+        assert!(!q.contains("LiveKernelEvent") && !q.contains("Application"));
     }
 
     #[test]

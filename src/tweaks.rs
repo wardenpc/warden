@@ -637,6 +637,32 @@ pub fn all() -> Vec<TweakInfo> {
             downsides: "VMware advises 1500 for large UDP transfers in Windows virtual machines; if you set it \
                         for that, keep it. Needs a restart. Revert puts your earlier value back.",
         },
+        // ---- Network corrections (0.9.0) ----
+        TweakInfo {
+            id: crate::corrections::OFFLOADS,
+            name: "Restore network offload defaults",
+            description: "Sets the checksum and large-send offloads that were turned off on your internet adapter \
+                          back to the value its driver uses by default, then restarts the adapter. Only those set \
+                          to off where the driver has them on are changed. The connection drops for a few \
+                          seconds, so close any game first.",
+            impact: "CPU work per packet. Not ping",
+            category: Category::Network,
+            needs_admin: true,
+            needs_reboot: false,
+            class: TweakClass::Situational,
+            tier: Tier::Recommended,
+            applies_to: "Wired adapters carrying the internet connection where a tweak pack or guide turned \
+                         checksum or large-send offloads off. Offered only when one of them is off and the \
+                         driver's own default has it on.",
+            rationale: "A correction to the driver's defaults. Microsoft's low-latency network guidance says to \
+                        keep these static offloads on: the adapter does routine checksum and segmentation work \
+                        instead of the processor. Turning them off adds CPU work per packet and doesn't lower \
+                        ping.",
+            advantages: "Less processor work for network traffic, as the driver intends.",
+            downsides: "The adapter restarts, so the connection drops for a few seconds. Warden can only notice an \
+                        exclusive full-screen game in front, so close games first. If a VPN or other software needed them off, keep them off. \
+                        Revert puts back exactly the values you had.",
+        },
     ]
 }
 
@@ -855,14 +881,14 @@ pub(crate) fn legacy_value_rule(id: &str, root: &str, path: &str, name: &str) ->
 }
 
 /// Pure: the last part of `path` when it is a direct subkey of `parent`.
-fn child_of<'a>(path: &'a str, parent: &str) -> Option<&'a str> {
+pub(crate) fn child_of<'a>(path: &'a str, parent: &str) -> Option<&'a str> {
     let head = path.get(..parent.len())?;
     let rest = path.get(parent.len()..)?.strip_prefix('\\')?;
     (head.eq_ignore_ascii_case(parent) && !rest.is_empty() && !rest.contains('\\')).then_some(rest)
 }
 
 /// Pure: `{8-4-4-4-12}` hex, as Windows names network interface keys.
-fn is_braced_guid(s: &str) -> bool {
+pub(crate) fn is_braced_guid(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 38
         && b[0] == b'{'
@@ -1223,6 +1249,15 @@ pub fn originals_readable(id: &str) -> Result<(), String> {
         use crate::corrections::TcpIo;
         return crate::corrections::WinTcp.read().map(|_| ());
     }
+    if id == crate::corrections::OFFLOADS {
+        use crate::corrections::OffloadIo;
+        let mut io = crate::corrections::WinOffloads;
+        let Some(nic) = io.internet_adapter()? else { return Ok(()) };
+        for f in crate::corrections::offload_plan(&nic) {
+            io.read(&nic.class_path, f.keyword)?;
+        }
+        return Ok(());
+    }
     let targets = reg_targets(id).ok_or_else(|| format!("Unknown tweak '{id}'"))??;
     for tg in &targets {
         backup::read_value_exact(tg.root, &tg.path, tg.name)
@@ -1251,6 +1286,9 @@ pub fn status(id: &str) -> Status {
     }
     if id == crate::corrections::TCP_DEFAULTS {
         return crate::corrections::tcp_status(&mut crate::corrections::WinTcp);
+    }
+    if id == crate::corrections::OFFLOADS {
+        return crate::corrections::offloads_status(&mut crate::corrections::WinOffloads, &Backup::load());
     }
     if id == "hags" {
         return match backup::read_value("HKLM", HAGS_KEY, "HwSchMode") {
@@ -1461,6 +1499,13 @@ pub fn apply(id: &str) -> Result<(), String> {
         let mut b = Backup::load();
         let change = crate::corrections::tcp_apply(&mut crate::corrections::WinTcp, &mut b, |b| b.save())?;
         record_apply(&ti, change);
+        return Ok(());
+    }
+    if id == crate::corrections::OFFLOADS {
+        let mut b = Backup::load();
+        let done = crate::corrections::offloads_apply(&mut crate::corrections::WinOffloads, &mut b, |b| b.save())?;
+        let Some(done) = done else { return Ok(()) };
+        record_apply(&ti, Some((done.original, done.new_value)));
         return Ok(());
     }
     if id == crate::corrections::PAGEFILE {
@@ -1710,6 +1755,10 @@ fn revert_inner(reg: &mut impl RegIo, id: &str) -> Result<(), String> {
     if id == crate::corrections::TCP_DEFAULTS {
         let mut b = Backup::load();
         return crate::corrections::tcp_revert(&mut crate::corrections::WinTcp, &mut b, |b| b.save());
+    }
+    if id == crate::corrections::OFFLOADS {
+        let mut b = Backup::load();
+        return crate::corrections::offloads_revert(&mut crate::corrections::WinOffloads, &mut b, |b| b.save());
     }
     if id == crate::corrections::PAGEFILE {
         let mut b = Backup::load();
@@ -2368,9 +2417,80 @@ pub fn is_adapter_setting(id: &str) -> bool {
     id == "nagle_off" || id == crate::corrections::WIFI_POWER || nic_keyword(id).is_some()
 }
 
+/// Whether applying or reverting `id` restarts a network adapter (a short
+/// disconnect): the window asks first and says so.
+pub fn drops_connection(id: &str) -> bool {
+    id == crate::corrections::OFFLOADS
+}
+
+/// Shown before a change that restarts the network adapter
+/// ([`drops_connection`]). Warden only sees Windows' full-screen state, so the
+/// user closes games.
+pub const LINK_DROP_NOTE: &str = "The network adapter restarts, so the connection drops for a few seconds. Close any \
+                                  game first; Warden can only notice an exclusive full-screen game in front.";
+
 pub fn has_backup(id: &str) -> bool {
     let b = Backup::load();
     b.has(id) || (id == "power_plan" && b.extras.contains_key(EXTRA_PREV_PLAN))
+}
+
+/// What applying `id` would write on this PC now, one line per registry
+/// value that isn't Warden's value yet (`root\path\name: now X, becomes Y`).
+/// Read-only. None when the change isn't a plain list of registry values
+/// (power plan, power settings, page file, TCP defaults): a confirmation then
+/// shows the change's description. Err when the values can't be read.
+pub(crate) fn apply_preview(id: &str) -> Option<Result<Vec<String>, String>> {
+    let targets = match reg_targets(id)? {
+        Ok(t) => t,
+        Err(e) => return Some(Err(e)),
+    };
+    let current: Result<Vec<Option<RegValue>>, String> =
+        targets.iter().map(|tg| backup::read_value(tg.root, &tg.path, tg.name)).collect();
+    Some(current.map(|c| preview_lines(&targets, &c)))
+}
+
+/// Pure part of [`apply_preview`]: the targets whose current value differs.
+fn preview_lines(targets: &[RegTarget], current: &[Option<RegValue>]) -> Vec<String> {
+    targets
+        .iter()
+        .zip(current)
+        .filter(|(t, c)| c.as_ref() != Some(&t.value))
+        .map(|(t, c)| {
+            format!(
+                r"{}\{}\{}: now {}, becomes {}",
+                t.root,
+                t.path,
+                t.name,
+                backup::describe_value(c.as_ref()),
+                backup::describe_value(Some(&t.value))
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn preview_lists_only_values_that_would_change() {
+        let targets = vec![
+            t("HKCU", r"Software\Microsoft\GameBar", "AutoGameModeEnabled", RegValue::Dword(1)),
+            t("HKCU", r"Software\Microsoft\GameBar", "AllowAutoGameMode", RegValue::Dword(1)),
+        ];
+        let lines = preview_lines(&targets, &[Some(RegValue::Dword(1)), None]);
+        assert_eq!(lines, vec![r"HKCU\Software\Microsoft\GameBar\AllowAutoGameMode: now (not set), becomes 1"]);
+        let lines = preview_lines(&targets, &[Some(RegValue::Dword(0)), Some(RegValue::Dword(1))]);
+        assert_eq!(lines, vec![r"HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled: now 0, becomes 1"]);
+        assert!(preview_lines(&targets, &[Some(RegValue::Dword(1)), Some(RegValue::Dword(1))]).is_empty());
+    }
+
+    #[test]
+    fn non_registry_changes_have_no_value_list() {
+        assert!(apply_preview("power_plan").is_none());
+        assert!(apply_preview(crate::corrections::PAGEFILE).is_none());
+        assert!(apply_preview("not_a_tweak").is_none());
+    }
 }
 
 /// Test-only: raw registry values of a registry tweak's targets ("root\path\name", value).
@@ -2477,7 +2597,9 @@ mod tests {
                 "fix_tcp_defaults",
                 "fix_wifi_power",
                 "fix_priority_separation",
-                "fix_fast_send_datagram"
+                "fix_fast_send_datagram",
+                // 0.9.0 network plan: "Restore offload defaults" (Must).
+                "fix_nic_offloads"
             ]
         );
         for t in all() {
@@ -2614,6 +2736,8 @@ mod tests {
                 tweaks: &catalogue,
                 hardware: Reading::Pending,
                 investigation: None,
+                mouse: None,
+                drift: None,
             });
             let sev = f.items.iter().find(|x| x.key == "readiness:game_mode").map(|x| x.severity);
             assert_eq!(sev == Some(Severity::Healthy), on, "diagnostics, {label}");
@@ -3799,3 +3923,6 @@ mod sandbox_put_back_tests {
         assert!(failures.is_empty(), "failed: {failures:#?}");
     }
 }
+
+#[cfg(test)]
+mod adversarial_tests;

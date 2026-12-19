@@ -22,7 +22,7 @@ const INFERRED: &str = "Inferred from what Windows and the firmware report; it c
 const FIRMWARE_REPORTED: &str = "Reported by the firmware (SMBIOS) through Windows.";
 const RECHECK_HW: &str = "After the change, press Refresh on System > Hardware. The finding should move to Healthy.";
 
-pub(super) fn base_finding(
+pub(crate) fn base_finding(
     key: impl Into<String>,
     area: Area,
     title: impl Into<String>,
@@ -105,7 +105,8 @@ pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
     }
     if let Ok(ev) = &h.platform.events {
         let gpu = h.facts.gpus.first().map(|g| (g.name.as_str(), g.driver_raw.as_deref()));
-        out.extend(super::events::evaluate(ev, &h.inventory.memory_modules, &h.platform.write_caches, gpu));
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        out.extend(super::events::evaluate(ev, &h.inventory.memory_modules, &h.platform.write_caches, gpu, now));
     }
     if let Ok(links) = &h.platform.pcie {
         let vram = |name: &str| {
@@ -114,9 +115,70 @@ pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
         out.extend(pcie_links_with(links, laptop, &vram));
     }
     out.extend(h.platform.monitors.iter().filter_map(monitor_caps));
+    out.extend(h.platform.monitors.iter().filter_map(frame_cap));
     let gpus: Vec<String> = h.inventory.gpus.iter().map(|g| g.name.clone()).collect();
     out.extend(monitor_on_igpu(&h.platform.monitors, &gpus, h.facts.is_laptop() == Some(false)));
+    out.extend(gpu_support(&h.inventory.gpus));
+    out.extend(handheld(h.inventory));
     out
+}
+
+// ---------------------------------------------------------------------------
+// Graphics driver support and handhelds (0.9.0)
+// ---------------------------------------------------------------------------
+
+/// The graphics maker's published support status for the card's chip. Only
+/// from the exact PCI id and the maker's own notice: the driver's age or
+/// version never produces this finding (owner rule; tested).
+fn gpu_support(gpus: &[crate::sysinfo::GpuInfo]) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for g in gpus {
+        let Some(chip) = g.chip else { continue };
+        let Some(n) = crate::knowledge::gpu_support::notice(chip.arch) else { continue };
+        let id = g.pci.map(|(v, d, _)| format!("{v:04X}:{d:04X}")).unwrap_or_else(|| g.name.clone());
+        let mut f = base(format!("gpu_support:{id}"), Area::Drivers, n.title, Severity::Informational);
+        f.confidence = Some((
+            Confidence::Confirmed,
+            "The chip is identified from the card's PCI id; the support status is from the graphics maker's own \
+             page.",
+        ));
+        f.found = format!("{} ({}, {}).", g.name.trim(), chip.codename, chip.arch.label());
+        f.why = n.text.into();
+        f.evidence = vec![format!("Source: {} ({}).", n.url, n.dated)];
+        f.link = Some(n.url);
+        out.push(f);
+    }
+    out
+}
+
+/// A handheld gaming PC Warden recognises: where its drivers come from.
+fn handheld(inv: &crate::sysinfo::SystemInfo) -> Option<Finding> {
+    let h = crate::knowledge::handheld::identify(
+        inv.system_maker.as_deref(),
+        inv.system_model.as_deref(),
+        inv.board_maker.as_deref(),
+        inv.board_model.as_deref(),
+    )?;
+    let mut f = base("handheld", Area::Drivers, format!("Handheld: drivers from {}", h.maker), Severity::Informational);
+    f.confidence = Some((Confidence::Likely, "Recognised from the model names Windows reports."));
+    f.found = format!("Windows reports a {} {}, a handheld gaming PC.", h.maker, h.name);
+    f.why = format!(
+        "AMD says its own Adrenalin driver package doesn't support handheld gaming devices and to get device \
+         drivers from the device maker. {}'s drivers and BIOS updates for this model are the ones to use.",
+        h.maker
+    );
+    f.evidence = vec![
+        format!("Model code source: {}.", h.id_source),
+        format!("AMD: {}", crate::knowledge::handheld::AMD_HANDHELD_NOTE),
+    ];
+    let mut todo = format!("Get graphics drivers and BIOS updates from {}'s support page for this model.", h.maker);
+    if let Some(t) = h.tools {
+        todo.push(' ');
+        todo.push_str(t);
+    }
+    f.todo = Some(todo);
+    f.link = Some(h.support_url.unwrap_or(crate::knowledge::handheld::AMD_HANDHELD_NOTE));
+    Some(f)
 }
 
 // ---------------------------------------------------------------------------
@@ -332,10 +394,12 @@ const VMIN_FIXED: u32 = 0x12F;
 
 /// A 13th or 14th Gen desktop processor Intel lists as affected: Core i7 and
 /// i9, and i5 K/KF. Not affected per Intel: i5 non-K, i3, all mobile parts
-/// (including HX), 12th Gen, Core Ultra.
+/// (including HX), 12th Gen, Core Ultra. The generation comes from the
+/// processor number (13xxx, 14xxx), not a "13th Gen" prefix: Windows can name
+/// these parts without one ("Intel(R) Core(TM) i9-14900K").
 pub(crate) fn vmin_affected(model: &str) -> bool {
     let up = model.to_ascii_uppercase();
-    if !(up.contains("13TH GEN") || up.contains("14TH GEN")) {
+    if !up.contains("INTEL") {
         return false;
     }
     let Some(i) = up.find("I5-").or_else(|| up.find("I7-")).or_else(|| up.find("I9-")) else { return false };
@@ -981,6 +1045,70 @@ fn monitor_caps(m: &MonitorCaps) -> Option<Finding> {
     Some(f)
 }
 
+/// Refresh rates (Hz) where the frame-cap note applies. Below 360 Hz the
+/// usual "a few FPS under the refresh" advice (Blur Busters' tests, up to
+/// 240 Hz) holds; above 500 Hz nothing has been checked.
+const FRAME_CAP_RANGE: std::ops::RangeInclusive<u32> = 360..=500;
+
+/// The refresh-scaled cap Hz × 3600 / (Hz + 3600), rounded down: what NVIDIA
+/// Reflex is reported to choose (forum-measured, not an NVIDIA specification).
+fn refresh_scaled_cap(hz: u32) -> u32 {
+    hz * 3600 / (hz + 3600)
+}
+
+/// Said with every frame-cap suggestion: whether variable refresh is on can't
+/// be confirmed, so the advice is shown with this caveat rather than hidden.
+const VRR_UNKNOWN: &str = "Windows doesn't report whether G-SYNC or FreeSync is on, so this assumes it is; if it's \
+                           off, this cap doesn't apply.";
+
+/// A frame-cap suggestion for variable refresh on 360-500 Hz monitors.
+/// Informational: Windows has no reliable per-monitor VRR reading, so the
+/// advice is shown with an explicit caveat (VRR_UNKNOWN) that it assumes
+/// G-SYNC or FreeSync is on.
+fn frame_cap(m: &MonitorCaps) -> Option<Finding> {
+    let now = m.refresh_hz?;
+    let hz = now.round() as u32;
+    if !FRAME_CAP_RANGE.contains(&hz) {
+        return None;
+    }
+    let cap = refresh_scaled_cap(hz);
+    let mut f = base(
+        format!("frame_cap:{}", m.label),
+        Area::Display,
+        format!("Frame cap for variable refresh: {}", m.label),
+        Severity::Informational,
+    );
+    f.confidence = Some((
+        Confidence::Likely,
+        "The refresh rate is read from Windows. The cap comes from community measurements of what NVIDIA Reflex \
+         chooses, not from an official specification.",
+    ));
+    f.found = format!(
+        "This monitor runs at {hz} Hz. With G-SYNC or FreeSync (variable refresh), a frame cap of about {cap} FPS \
+         keeps frames inside the variable-refresh range. {VRR_UNKNOWN}"
+    );
+    f.evidence = vec![
+        format!("Current refresh rate: {now:.2} Hz."),
+        format!("{hz} × 3600 / ({hz} + 3600) = {cap} FPS (rounded down)."),
+    ];
+    f.why = "Variable refresh only works while the frame rate stays below the refresh rate. The usual advice, a \
+             cap a few FPS below the refresh, comes from tests up to 240 Hz. At 360 Hz and above, frame times \
+             vary more than those few FPS allow, so frames can still reach the top of the range, where V-Sync \
+             delay or tearing returns. A refresh-scaled cap leaves more room."
+        .into();
+    f.todo = Some(format!(
+        "Optional: if you use variable refresh, set a cap of about {cap} FPS, in the game's own limiter where it \
+         has one (otherwise in the graphics driver). Games with NVIDIA Reflex are reported to set a similar cap by \
+         themselves when G-SYNC and V-Sync are on. Without variable refresh, this doesn't apply."
+    ));
+    f.tradeoffs = Some(
+        "The highest frame rate drops a little below the refresh rate; in exchange, frames stay in the \
+         variable-refresh range."
+            .into(),
+    );
+    Some(f)
+}
+
 // ---------------------------------------------------------------------------
 // Monitor on the motherboard's output while a graphics card is installed
 // ---------------------------------------------------------------------------
@@ -1002,13 +1130,9 @@ pub(crate) fn gpu_kind(name: &str) -> GpuKind {
         return GpuKind::Discrete;
     }
     if has("intel") {
-        // Arc discrete cards carry a model number (A380, A770, B580); Arc and
-        // other graphics built into Core processors don't.
-        let arc_model = n.split_whitespace().any(|w| {
-            let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-            w.len() >= 4 && matches!(w.as_bytes()[0], b'a' | b'b') && w[1..].chars().all(|c| c.is_ascii_digit())
-        });
-        if has("arc") && arc_model {
+        // Discrete Arc carries a model number (A380, A770, B580, A370M); Arc
+        // and other graphics built into Core processors don't.
+        if has("arc") && crate::knowledge::gpu::intel_arc_model_number(name) {
             return GpuKind::Discrete;
         }
         if has("uhd") || has("iris") || has("hd graphics") || n.trim_end().ends_with("graphics") {
@@ -1144,12 +1268,201 @@ fn speed_text(bps: u64) -> String {
 }
 
 /// NDIS standardized *SpeedDuplex values other than 0 (auto).
-fn forced_speed(nics: &[crate::hw::NicFacts], description: &str) -> Option<String> {
+/// The hand-set Speed & Duplex label, and whether it is half duplex. None when
+/// it is automatic or at the driver's own default.
+fn forced_speed(nics: &[crate::hw::NicFacts], description: &str) -> Option<(String, bool)> {
     let nic = nics.iter().find(|n| n.description.eq_ignore_ascii_case(description))?;
     let p = nic.props.iter().find(|p| p.keyword.eq_ignore_ascii_case("*SpeedDuplex"))?;
-    let v = p.value.as_deref().filter(|v| *v != "0")?;
+    let v = p.value.as_deref().map(str::trim).filter(|v| *v != "0")?;
+    if p.default.as_deref().map(str::trim) == Some(v) {
+        return None;
+    }
     let label = p.options.iter().find(|(val, _)| val == v).map(|(_, l)| l.clone()).unwrap_or_else(|| v.to_string());
-    Some(label)
+    if label.to_ascii_lowercase().contains("auto") {
+        return None;
+    }
+    // Standard NDIS values: 1, 3 and 5 are 10 Mbps, 100 Mbps and 1 Gbps half duplex.
+    // Decided by value, not the label, which is translated.
+    let half = matches!(v, "1" | "3" | "5");
+    Some((label, half))
+}
+
+/// A wired link at a normal speed whose Speed & Duplex is fixed by hand
+/// (often left by tweak packs). Advice only: Warden doesn't change it, since
+/// a change drops the link for a few seconds.
+fn speed_fixed(l: &NetLink, setting: &str, half: bool) -> Finding {
+    let mut f = base(
+        format!("net_speed_fixed:{}", l.description),
+        Area::Network,
+        if half { "Wired link fixed to half duplex" } else { "Wired link speed set by hand" },
+        if half { Severity::PotentialImprovement } else { Severity::Informational },
+    );
+    f.confidence = Some((Confidence::Confirmed, "Read from the adapter's driver settings."));
+    f.found = format!(
+        "{}'s Speed & Duplex setting is fixed at \"{setting}\" instead of Auto Negotiation. It's connected at {}.",
+        l.description,
+        speed_text(l.speed_bps)
+    );
+    f.why = if half {
+        "Half duplex means the link can't send and receive at the same time, which slows it down and causes \
+         collisions. Modern networks always run full duplex."
+            .into()
+    } else {
+        "A fixed speed gives no gaming benefit. When one end of the cable is fixed at 10 or 100 Mbps, the \
+         router's side can fall back to half duplex, which causes slowdowns and errors. Auto Negotiation is what network makers \
+         recommend."
+            .into()
+    };
+    f.todo = Some(
+        "Optional: in Device Manager, open the adapter's Properties > Advanced, set Speed & Duplex to Auto \
+         Negotiation and press OK. The connection drops for a few seconds while it reconnects, so don't do it \
+         during a game."
+            .into(),
+    );
+    f.validation = Some(RECHECK_HW.into());
+    f
+}
+
+const MS_NIC_TUNING: &str =
+    "https://learn.microsoft.com/en-us/windows-server/networking/technologies/network-subsystem/net-sub-performance-tuning-nics";
+
+/// Offloads switched off by hand on the internet link's adapter, where the
+/// driver's own default has them on (`corrections::offload_plan`, the same
+/// list the correction changes). Apply sets them back to those defaults.
+fn offloads_off(l: &NetLink, nics: &[crate::hw::NicFacts]) -> Option<Finding> {
+    let nic = nics.iter().find(|n| n.description.eq_ignore_ascii_case(&l.description))?;
+    let name = |p: &crate::hw::NicProp, v: &str| {
+        p.options.iter().find(|(val, _)| val == v).map(|(_, l)| l.clone()).unwrap_or_else(|| v.to_string())
+    };
+    let off: Vec<String> = crate::corrections::offload_plan(nic)
+        .iter()
+        .filter_map(|f| nic.prop(f.keyword).map(|p| (p, f)))
+        .map(|(p, f)| {
+            let label = p.label.clone().unwrap_or_else(|| p.keyword.trim_start_matches('*').to_string());
+            format!("{label}: {} (driver default: {}).", name(p, "0"), name(p, &f.default))
+        })
+        .collect();
+    if off.is_empty() {
+        return None;
+    }
+    let mut f = base(
+        format!("net_offloads_off:{}", l.description),
+        Area::Network,
+        "Network offloads turned off",
+        Severity::Informational,
+    );
+    f.confidence = Some((Confidence::Confirmed, "Read from the adapter's driver settings."));
+    f.found = format!(
+        "{} has {} offload setting{} turned off that its driver normally leaves on.",
+        l.description,
+        off.len(),
+        if off.len() == 1 { "" } else { "s" }
+    );
+    f.evidence = off;
+    f.why = "Offloads let the network adapter do routine packet work instead of the CPU. Some tweak guides turn \
+             them off, but Microsoft's low-latency advice is to keep them on. Turning them back on lowers CPU work \
+             per packet; it won't change your ping."
+        .into();
+    f.todo = Some(
+        "Optional: Apply sets each item listed above back to its driver default and restarts the adapter. The \
+         connection drops for a few seconds, so close any game first. If a VPN or other software needed them \
+         off, leave them as they are."
+            .into(),
+    );
+    f.fix = Some(Fix::Tweak(crate::corrections::OFFLOADS));
+    f.reversibility = Some("Revert on Optimize > Tweaks puts back exactly the values you had.".into());
+    f.link = Some(MS_NIC_TUNING);
+    f.validation = Some(RECHECK_HW.into());
+    Some(f)
+}
+
+/// Intel's support article on I225-V disconnects (EEE off in the working setup).
+const INTEL_I225_LINK: &str =
+    "https://www.intel.com/content/www/us/en/support/articles/000091005/ethernet-products/gigabit-ethernet-controllers-up-to-2-5gbe.html";
+
+/// Intel I225-V / I226-V on the wired internet link: a known-issue note.
+/// Information only, never a button: Intel's first fix is a driver update,
+/// and the EEE switch is an Advanced, admin tweak for people who see drops.
+fn intel_i22x(l: &NetLink, nics: &[crate::hw::NicFacts]) -> Option<Finding> {
+    let d = l.description.to_ascii_lowercase();
+    if !(d.contains("i225") || d.contains("i226")) {
+        return None;
+    }
+    let nic = nics.iter().find(|n| n.description.eq_ignore_ascii_case(&l.description));
+    let mut f =
+        base("net_intel_i22x", Area::Network, "Intel 2.5G Ethernet: known disconnect issue", Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, "The adapter model is read from Windows; the issue is Intel's own."));
+    f.found = format!(
+        "{} is an Intel I225 or I226 adapter. Some of these have had random disconnects and short stalls, which \
+         Intel addresses with driver updates.",
+        l.description
+    );
+    let mut ev = Vec::new();
+    if let Some(v) = nic.and_then(|n| n.driver_version.as_deref()) {
+        ev.push(format!("Driver version: {v}."));
+    }
+    let eee = nic.and_then(|n| n.prop("*EEE")).and_then(|p| p.effective().map(str::to_string));
+    match eee.as_deref() {
+        Some("0") => ev.push("Energy-Efficient Ethernet is already off on this adapter.".into()),
+        Some(_) => ev.push("Energy-Efficient Ethernet is on (the driver's usual setting).".into()),
+        None => {}
+    }
+    f.evidence = ev;
+    f.why = "If your connection is stable, there's nothing to do: many of these adapters never have the problem. \
+             It matters only if games disconnect or stall for a few seconds now and then."
+        .into();
+    f.todo = Some(if eee.as_deref() == Some("0") {
+        "Only if you see drops: install the latest driver from Intel's site (or your motherboard maker's).".into()
+    } else {
+        "Only if you see drops: first install the latest driver from Intel's site (or your motherboard maker's). If \
+         drops continue, Intel's suggested workaround is turning off Energy-Efficient Ethernet (Optimize > Tweaks > \
+         Disable Energy-Efficient Ethernet, which Warden can undo)."
+            .into()
+    });
+    f.link = Some(INTEL_I225_LINK);
+    Some(f)
+}
+
+/// Why Wi-Fi details can be missing on Windows 11 24H2 and later.
+const WIFI_HIDDEN_NOTE: &str = "Windows hid the Wi-Fi standard and link rates because location access is off \
+                                for desktop apps (or Location services is off).";
+const WIFI_LOCATION_PATH: &str = "Optional: in Settings > Privacy & security > Location, turn on Location services \
+                                  and \"Let desktop apps access your location\". This applies to all desktop apps, and leaving it off is fine.";
+/// The Settings page for location access (opened only when the user clicks).
+pub const LOCATION_SETTINGS: &str = "ms-settings:privacy-location";
+
+/// The connected Wi-Fi link's details were all withheld by Windows.
+fn wifi_details_hidden(w: &crate::probe::net::Wifi) -> Finding {
+    let mut f = base("net_wifi", Area::Network, "Wi-Fi details hidden by Windows", Severity::Informational);
+    f.confidence = Some((
+        Confidence::Likely,
+        "Windows' Wi-Fi service refused the request with \"access denied\", which it does while location access \
+         is off for desktop apps.",
+    ));
+    f.found = "The internet connection runs over Wi-Fi, but Windows hid its signal and speed from Warden.".into();
+    let mut ev = vec![
+        "Since Windows 11 24H2, Windows treats Wi-Fi connection details as location information and only shares \
+         them with desktop apps while location access is on for them."
+            .into(),
+        "Warden only reads the signal strength, Wi-Fi standard and link speed. It never reads or keeps your \
+         network's name or your router's ID."
+            .into(),
+    ];
+    if let Some(b) = w.band() {
+        ev.push(format!("Band: {b}."));
+    }
+    f.evidence = ev;
+    f.why = "Without the signal strength, Warden can't tell whether a weak Wi-Fi signal is behind lag spikes. \
+             Everything else in Warden works the same."
+        .into();
+    f.todo = Some(
+        "Nothing is required: leaving location off is fine. If you want these details, turn on Location services and \"Let \
+         desktop apps access your location\" in Settings > Privacy & security > Location, then press Refresh. These settings \
+         apply to all desktop apps, not just Warden, so you can turn them off again afterwards."
+            .into(),
+    );
+    f.fix = Some(Fix::Settings(LOCATION_SETTINGS));
+    f
 }
 
 fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
@@ -1205,7 +1518,7 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
                              bursts. Latency in games changes very little."
                         .into();
                     match forced_speed(nics, &l.description) {
-                        Some(s) => {
+                        Some((s, _)) => {
                             f.evidence.push(format!("The adapter's Speed & Duplex setting is fixed at \"{s}\"."));
                             f.todo = Some(
                                 "Set Speed & Duplex back to Auto Negotiation (Network > Adapter configuration shows \
@@ -1226,26 +1539,57 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
                     f.validation = Some(RECHECK_HW.into());
                     out.push(f);
                 }
-                _ if mbps > 0 => fine.push(format!("{} connected at {}", l.description, speed_text(l.speed_bps))),
+                _ if mbps > 0 => {
+                    fine.push(format!("{} connected at {}", l.description, speed_text(l.speed_bps)));
+                    if let Some((s, half)) = forced_speed(nics, &l.description) {
+                        out.push(speed_fixed(l, &s, half));
+                    }
+                }
                 _ => {}
             }
+            if let Some(f) = intel_i22x(l, nics) {
+                out.push(f);
+            }
+            if let Some(f) = offloads_off(l, nics) {
+                out.push(f);
+            }
         } else if let Some(w) = &l.wifi {
-            let mut ev = vec![format!("Signal {}%, link {} Mbps down / {} Mbps up.", w.signal, w.rx_mbps, w.tx_mbps)];
+            let Some(signal) = w.signal else {
+                // Windows held back everything Warden reads (24H2+, location off).
+                if w.location_blocked {
+                    out.push(wifi_details_hidden(w));
+                }
+                continue;
+            };
+            let mut ev = vec![format!("Signal {signal}%.")];
+            if let (Some(rx), Some(tx)) = (w.rx_mbps, w.tx_mbps) {
+                ev.push(format!("Link {rx} Mbps down / {tx} Mbps up."));
+            }
             if let Some(s) = w.standard {
                 ev.push(format!("Standard: {s}."));
             }
             if let Some(b) = w.band() {
                 ev.push(format!("Band: {b}."));
             }
-            let weak = w.signal < 50;
+            if w.location_blocked {
+                ev.push(format!("{WIFI_HIDDEN_NOTE} {WIFI_LOCATION_PATH}"));
+            }
+            let weak = signal < 50;
             let mut f = base(
                 "net_wifi",
                 Area::Network,
                 if weak { "Weak Wi-Fi signal" } else { "Gaming over Wi-Fi" },
                 if weak { Severity::NeedsAttention } else { Severity::Informational },
             );
-            f.confidence = Some((Confidence::Confirmed, "Reported by Windows' Wi-Fi service."));
-            f.found = format!("The internet connection runs over Wi-Fi, with {}% signal.", w.signal);
+            f.confidence = Some((
+                Confidence::Confirmed,
+                if w.location_blocked {
+                    "Worked out from the signal strength (RSSI) Windows' Wi-Fi service reports, the way Windows does."
+                } else {
+                    "Reported by Windows' Wi-Fi service."
+                },
+            ));
+            f.found = format!("The internet connection runs over Wi-Fi, with {signal}% signal.");
             f.why = if weak {
                 "A weak signal means lower rates and more resent packets, which shows as lag spikes. Walls, \
                  distance and interference all weaken it."
@@ -1686,6 +2030,10 @@ mod tests {
             "13th Gen Intel(R) Core(TM) i7-13700",
             "14th Gen Intel(R) Core(TM) i5-14600K",
             "13th Gen Intel(R) Core(TM) i9-13900T",
+            // Named without the generation prefix (as the BIOS guide reads them).
+            "Intel(R) Core(TM) i9-14900K",
+            "Intel(R) Core(TM) i7-14700F",
+            "Intel(R) Core(TM) i5-14600KF",
         ] {
             assert!(vmin_affected(m), "{m}");
         }
@@ -1697,6 +2045,10 @@ mod tests {
             "Intel(R) Core(TM) Ultra 9 285K",
             "AMD Ryzen 7 9800X3D 8-Core Processor",
             "13th Gen Intel(R) Core(TM) i3-13100",
+            "Intel(R) Core(TM) i5-14400F",
+            "Intel(R) Core(TM) i9-14900HX",
+            "Intel(R) Core(TM) i9-12900K",
+            "AMD Ryzen 9 7950X 16-Core Processor",
         ] {
             assert!(!vmin_affected(m), "{m}");
         }
@@ -1719,6 +2071,7 @@ mod tests {
             connection: Some(conn.into()),
             resolution: Some(res),
             native: Some((1920, 1080)),
+            refresh_hz: offered.last().copied(),
             offered: offered.to_vec(),
             bits_per_color: Some(8),
             edid: crate::probe::edid::parse(&crate::probe::edid::fixtures::aw2524hf()),
@@ -1749,6 +2102,9 @@ mod tests {
             ("NVIDIA GeForce RTX 4070", Discrete),
             ("Intel(R) Arc(TM) A770 Graphics", Discrete),
             ("Intel(R) Arc(TM) B580 Graphics", Discrete),
+            ("Intel(R) Arc(TM) A370M Graphics", Discrete),
+            ("Intel(R) Arc(TM) Pro A40/A50 Graphics", Discrete),
+            ("Intel(R) Arc(TM) 140V GPU (16GB)", Unknown),
             ("Intel(R) UHD Graphics 770", Integrated),
             ("Intel(R) Iris(R) Xe Graphics", Integrated),
             ("Intel(R) Arc(TM) Graphics", Integrated),
@@ -1860,10 +2216,45 @@ mod tests {
             }],
             ..Default::default()
         };
-        let forced = network(&[nl("Realtek PCIe GbE Family Controller", 100)], &[nic]);
+        let forced = network(&[nl("Realtek PCIe GbE Family Controller", 100)], std::slice::from_ref(&nic));
         assert!(forced[0].evidence[0].contains("100 Mbps Full Duplex"));
+        assert_eq!(forced.len(), 1, "the slow-link finding already names the setting: {forced:#?}");
+        // Fixed by hand on a link at full speed: information, advice only (Warden changes nothing).
+        let mut fixed_nic = nic.clone();
+        fixed_nic.props[0].value = Some("6".into());
+        fixed_nic.props[0].options.push(("6".into(), "1.0 Gbps Full Duplex".into()));
+        let fixed = network(&[nl("Realtek PCIe GbE Family Controller", 1000)], &[fixed_nic.clone()]);
+        let f = fixed.iter().find(|f| f.title == "Wired link speed set by hand").unwrap();
+        assert_eq!(f.severity, Severity::Informational);
+        assert!(f.fix.is_none() && f.todo.as_deref().unwrap().contains("Auto Negotiation"));
+        assert!(f.found.contains("1.0 Gbps Full Duplex"));
+        assert!(fixed.iter().any(|f| f.severity == Severity::Healthy), "the link itself is still fine");
+        // Fixed to half duplex: worth fixing.
+        fixed_nic.props[0].value = Some("3".into());
+        fixed_nic.props[0].options.push(("3".into(), "100 Mbps Half Duplex".into()));
+        let half = network(&[nl("Realtek PCIe GbE Family Controller", 1000)], &[fixed_nic.clone()]);
+        assert!(half
+            .iter()
+            .any(|f| f.title == "Wired link fixed to half duplex" && f.severity == Severity::PotentialImprovement));
+        // Translated label (German driver): still half duplex, decided by the value.
+        let mut german = fixed_nic.clone();
+        german.props[0].options =
+            vec![("0".into(), "Automatisch".into()), ("3".into(), "100 Mbit/s Halbduplex".into())];
+        let de = network(&[nl("Realtek PCIe GbE Family Controller", 1000)], &[german]);
+        assert!(de.iter().any(|f| f.title == "Wired link fixed to half duplex"), "{de:#?}");
+        // The driver's own default isn't "set by hand".
+        let mut default_nic = fixed_nic;
+        default_nic.props[0].default = Some("3".into());
+        let d = network(&[nl("Realtek PCIe GbE Family Controller", 1000)], &[default_nic]);
+        assert!(!d.iter().any(|f| f.key.starts_with("hw:net_speed_fixed")), "{d:#?}");
+        // Auto Negotiation set explicitly ("0"): nothing extra.
+        let mut auto_nic = nic;
+        auto_nic.props[0].value = Some("0".into());
+        assert_eq!(network(&[nl("Realtek PCIe GbE Family Controller", 1000)], &[auto_nic]).len(), 1);
         // 1 Gbps on a 2.5GbE adapter is a router limit, not a problem.
-        assert_eq!(network(&[nl("Intel(R) Ethernet Controller I226-V", 1000)], &[])[0].severity, Severity::Healthy);
+        let i226 = network(&[nl("Intel(R) Ethernet Controller I226-V", 1000)], &[]);
+        assert!(i226.iter().any(|f| f.severity == Severity::Healthy));
+        assert!(i226.iter().all(|f| matches!(f.severity, Severity::Healthy | Severity::Informational)), "{i226:#?}");
         // Unknown rating: nothing judged.
         assert_eq!(network(&[nl("USB Ethernet", 100)], &[])[0].severity, Severity::Healthy);
         // Errors.
@@ -1873,12 +2264,39 @@ mod tests {
         // Wi-Fi.
         let mut w = nl("Wi-Fi 6E", 0);
         w.wireless = true;
-        w.wifi = Some(crate::probe::net::Wifi { signal: 35, channel: Some(6), ..Default::default() });
+        w.wifi = Some(crate::probe::net::Wifi { signal: Some(35), channel: Some(6), ..Default::default() });
         let wf = network(&[w.clone()], &[]);
         assert_eq!(wf[0].severity, Severity::NeedsAttention);
         assert!(wf[0].evidence.iter().any(|e| e.contains("2.4 GHz")));
-        w.wifi.as_mut().unwrap().signal = 90;
+        w.wifi.as_mut().unwrap().signal = Some(90);
         assert_eq!(network(&[w], &[])[0].severity, Severity::Informational);
+    }
+
+    #[test]
+    fn wifi_with_location_off() {
+        use crate::probe::net::Wifi;
+        let mut w = nl("RZ616 Wi-Fi 6E 160MHz", 0);
+        w.wireless = true;
+        // Windows withheld everything (24H2+, location off): an explanation, never a problem.
+        w.wifi = Some(Wifi { location_blocked: true, channel: Some(36), ..Default::default() });
+        let f = network(&[w.clone()], &[]);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].title, "Wi-Fi details hidden by Windows");
+        assert_eq!(f[0].severity, Severity::Informational);
+        assert_eq!(f[0].fix, Some(Fix::Settings(LOCATION_SETTINGS)));
+        assert!(f[0].evidence.iter().any(|e| e.contains("never reads or keeps")));
+        assert!(f[0].evidence.iter().any(|e| e.contains("5 GHz")));
+        assert!(f[0].todo.as_deref().unwrap().contains("Nothing is required"));
+        // Signal recovered from RSSI: the normal judgement, plus a note on what's missing; no Settings button.
+        w.wifi = Some(Wifi { location_blocked: true, signal: Some(30), ..Default::default() });
+        let f = network(&[w.clone()], &[]);
+        assert_eq!(f[0].title, "Weak Wi-Fi signal");
+        assert_eq!(f[0].fix, None);
+        assert!(f[0].evidence.iter().any(|e| e.contains("location access is off")));
+        assert!(!f[0].evidence.iter().any(|e| e.contains("Link ")), "no rates were read");
+        // A Wi-Fi link that isn't the internet route stays silent either way.
+        w.primary = false;
+        assert!(network(&[w], &[]).iter().all(|f| f.key != "hw:net_wifi" && !f.title.contains("Wi-Fi")));
     }
 
     #[test]
@@ -1905,6 +2323,34 @@ mod tests {
         let mut bad = caps("DisplayPort", (1920, 1080), &[60.0]);
         bad.edid = Err("the stored EDID belongs to a different monitor".into());
         assert!(monitor_caps(&bad).is_none());
+    }
+
+    #[test]
+    fn frame_cap_is_refresh_scaled_at_360_to_500_hz() {
+        assert_eq!(refresh_scaled_cap(360), 327);
+        assert_eq!(refresh_scaled_cap(480), 423);
+        assert_eq!(refresh_scaled_cap(500), 439);
+        let at = |hz: Option<f64>| {
+            let mut m = caps("DisplayPort", (1920, 1080), &[60.0, 500.0]);
+            m.refresh_hz = hz;
+            frame_cap(&m)
+        };
+        let f = at(Some(499.99)).unwrap();
+        assert_eq!(f.severity, Severity::Informational);
+        assert!(f.found.contains("500 Hz") && f.found.contains("about 439 FPS"), "{}", f.found);
+        // VRR status can't be confirmed: the advice is still shown, with the caveat up front.
+        assert!(
+            f.found.contains("Windows doesn't report whether G-SYNC or FreeSync is on, so this assumes it is")
+                && f.found.contains("if it's off, this cap doesn't apply"),
+            "{}",
+            f.found
+        );
+        assert!(f.todo.unwrap().starts_with("Optional"));
+        assert_eq!(at(Some(359.97)).unwrap().evidence[1], "360 × 3600 / (360 + 3600) = 327 FPS (rounded down).");
+        // Outside 360-500 Hz, or the current rate unknown: nothing said.
+        for hz in [Some(240.0), Some(345.0), Some(540.0), None] {
+            assert!(at(hz).is_none(), "{hz:?}");
+        }
     }
 
     fn link(kind: LinkKind, attach: Attach, cur: u32, max: u32) -> PcieLink {
@@ -2034,6 +2480,60 @@ mod tests {
         assert_eq!(find(&low, "space:E:").severity, Severity::NeedsAttention, "system drive under 20 GB");
     }
 
+    fn card(name: &str, vendor: u16, device: u16, driver_date: &str) -> crate::sysinfo::GpuInfo {
+        crate::sysinfo::GpuInfo {
+            name: name.into(),
+            driver_version: Some("31.0.15.1694".into()),
+            driver_date: Some(driver_date.into()),
+            chip: crate::knowledge::gpu::lookup(vendor, device),
+            pci: Some((vendor, device, None)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn gpu_support_comes_from_the_makers_notice_never_from_driver_age() {
+        let gtx = |date| gpu_support(&[card("NVIDIA GeForce GTX 1080", 0x10DE, 0x1B80, date)]);
+        let (old, new) = (gtx("2016-05-27"), gtx("2026-12-01"));
+        assert_eq!(old.len(), 1);
+        assert_eq!(old, new, "the driver's date changes nothing");
+        assert_eq!(old[0].severity, Severity::Informational);
+        assert_eq!(old[0].key, "hw:gpu_support:10DE:1B80");
+        assert!(old[0].link.is_some_and(|l| l.starts_with("https://www.nvidia.com/")));
+        let rx = gpu_support(&[card("Radeon RX 580 Series", 0x1002, 0x67DF, "2017-01-01")]);
+        assert!(rx[0].link.is_some_and(|l| l.starts_with("https://www.amd.com/")));
+        // Driver age alone never makes a finding: a very old driver on a card
+        // whose maker published nothing, and a card Warden doesn't know.
+        for g in [
+            card("NVIDIA GeForce RTX 4090", 0x10DE, 0x2684, "2010-01-01"),
+            card("NVIDIA GeForce RTX 2080", 0x10DE, 0x1E87, "2012-01-01"),
+            card("AMD Radeon RX 5700 XT", 0x1002, 0x731F, "2012-01-01"),
+            card("NVIDIA GeForce GTX 780", 0x10DE, 0x1004, "2013-05-23"),
+            crate::sysinfo::GpuInfo {
+                name: "Some GPU".into(),
+                driver_date: Some("2001-01-01".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(gpu_support(std::slice::from_ref(&g)).is_empty(), "{}", g.name);
+        }
+    }
+
+    #[test]
+    fn handhelds_point_to_the_device_makers_drivers() {
+        let mut inv = crate::sysinfo::SystemInfo::default();
+        assert!(handheld(&inv).is_none());
+        inv.system_maker = Some("ASUSTeK COMPUTER INC.".into());
+        inv.board_maker = Some("ASUSTeK COMPUTER INC.".into());
+        inv.board_model = Some("RC72LA".into());
+        let f = handheld(&inv).unwrap();
+        assert_eq!(f.severity, Severity::Informational);
+        assert!(f.found.contains("ROG Ally X"), "{}", f.found);
+        assert_eq!(f.link, Some("https://www.asus.com/us/supportonly/rc72la/helpdesk_bios/"));
+        inv.board_model = Some("ROG STRIX B650E-F GAMING WIFI".into());
+        assert!(handheld(&inv).is_none(), "a desktop ASUS board is not a handheld");
+    }
+
     #[test]
     fn whole_evaluation_on_this_pcs_readings() {
         let platform = Platform {
@@ -2080,12 +2580,20 @@ mod tests {
             system_responsiveness: e(),
             global_timer_resolution: e(),
             fast_send_datagram: e(),
+            network_throttling: e(),
+            network_throttling_by_warden: false,
             disabled_services: e(),
             restore_events: e(),
             restore_points: e(),
             checks: Default::default(),
             read_at: 0,
             boot_options: e(),
+            update_hold: e(),
+            uac: e(),
+            os_build: None,
+            ipv6_disabled: e(),
+            system_path: e(),
+            hosts: e(),
         };
         let monitor = MonitorCaps {
             label: "Display 1".into(),
@@ -2093,6 +2601,7 @@ mod tests {
             connection: None,
             resolution: None,
             native: None,
+            refresh_hz: None,
             offered: vec![],
             bits_per_color: None,
             edid: e(),
@@ -2117,5 +2626,109 @@ mod tests {
         let f = evaluate(&Hardware { platform: &platform, inventory: &inv, facts: &facts });
         assert!(f.iter().all(|f| !f.severity.needs_action()), "{f:#?}");
         assert!(f.iter().all(|f| f.severity != Severity::Healthy), "nothing unread is called healthy: {f:#?}");
+    }
+}
+
+#[cfg(test)]
+mod intel_i22x_tests {
+    use super::*;
+
+    fn link(desc: &str) -> NetLink {
+        NetLink {
+            description: desc.into(),
+            connected: true,
+            primary: true,
+            speed_bps: 2_500_000_000,
+            packets: 1,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn known_issue_note_only_for_i225_i226() {
+        let f = network(&[link("Intel(R) Ethernet Controller I226-V")], &[]);
+        let i = f.iter().find(|f| f.title.starts_with("Intel 2.5G")).unwrap();
+        assert_eq!(i.severity, Severity::Informational);
+        assert!(i.fix.is_none(), "information only, never an Apply button");
+        assert!(i.todo.as_deref().unwrap().starts_with("Only if you see drops"));
+        assert!(f.iter().any(|f| f.severity == Severity::Healthy), "the link itself is still fine");
+        // EEE already off and the driver version shown.
+        let nic = crate::hw::NicFacts {
+            description: "Intel(R) Ethernet Controller (3) I225-V".into(),
+            driver_version: Some("2.1.4.3".into()),
+            props: vec![crate::hw::NicProp { keyword: "*EEE".into(), value: Some("0".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let f = network(&[link("Intel(R) Ethernet Controller (3) I225-V")], &[nic]);
+        let i = f.iter().find(|f| f.title.starts_with("Intel 2.5G")).unwrap();
+        assert!(i.evidence.iter().any(|e| e.contains("2.1.4.3")));
+        assert!(i.evidence.iter().any(|e| e.contains("already off")));
+        assert!(!i.todo.as_deref().unwrap().contains("Energy-Efficient"));
+        // Other adapters, and an I226 that isn't the internet link: nothing.
+        assert!(network(&[link("Realtek Gaming 2.5GbE Family Controller")], &[])
+            .iter()
+            .all(|f| !f.title.starts_with("Intel 2.5G")));
+        let mut side = link("Intel(R) Ethernet Controller I226-V");
+        side.primary = false;
+        assert!(network(&[side], &[]).iter().all(|f| !f.title.starts_with("Intel 2.5G")));
+    }
+}
+
+#[cfg(test)]
+mod offload_tests {
+    use super::*;
+    use crate::hw::{NicFacts, NicProp};
+
+    fn prop(k: &str, value: Option<&str>, default: &str) -> NicProp {
+        NicProp {
+            keyword: k.into(),
+            label: Some(format!("{} label", k.trim_start_matches('*'))),
+            value: value.map(Into::into),
+            default: Some(default.into()),
+            options: vec![
+                ("0".into(), "Disabled".into()),
+                ("3".into(), "Rx & Tx Enabled".into()),
+                ("1".into(), "Enabled".into()),
+            ],
+        }
+    }
+
+    fn run(props: Vec<NicProp>) -> Vec<Finding> {
+        let l = NetLink {
+            description: "Realtek PCIe GbE Family Controller".into(),
+            connected: true,
+            primary: true,
+            speed_bps: 1_000_000_000,
+            packets: 1,
+            ..Default::default()
+        };
+        let nic = NicFacts { description: l.description.clone(), props, ..Default::default() };
+        network(&[l], &[nic])
+    }
+
+    #[test]
+    fn only_offloads_turned_off_against_the_driver_default() {
+        let f = run(vec![
+            prop("*TCPChecksumOffloadIPv4", Some("0"), "3"),
+            prop("*LsoV2IPv4", Some("0"), "1"),
+            prop("*UDPChecksumOffloadIPv4", Some("3"), "3"),
+        ]);
+        let o = f.iter().find(|f| f.title == "Network offloads turned off").unwrap();
+        assert_eq!(o.evidence.len(), 2, "{:?}", o.evidence);
+        assert!(o.evidence[0].contains("Disabled (driver default: Rx & Tx Enabled)"));
+        assert!(o.why.contains("won't change your ping"));
+        assert_eq!(o.fix, Some(Fix::Tweak(crate::corrections::OFFLOADS)), "Apply runs the correction");
+        assert!(o.todo.as_deref().unwrap().contains("close any game first"));
+        // A default that doesn't turn the offload on, or isn't one of the
+        // driver's choices: not flagged (the correction couldn't set it).
+        assert!(run(vec![prop("*LsoV2IPv4", Some("0"), "7")]).iter().all(|f| f.title != "Network offloads turned off"));
+        assert!(run(vec![prop("*LsoV2IPv4", Some("0"), "2")]).iter().all(|f| f.title != "Network offloads turned off"));
+        // Driver default off, or never set (driver default in effect): nothing.
+        assert!(run(vec![prop("*LsoV2IPv4", Some("0"), "0")]).iter().all(|f| f.title != "Network offloads turned off"));
+        assert!(run(vec![prop("*LsoV2IPv4", None, "1")]).iter().all(|f| f.title != "Network offloads turned off"));
+        // Other keywords are ignored.
+        assert!(run(vec![prop("*JumboPacket", Some("0"), "1514")])
+            .iter()
+            .all(|f| f.title != "Network offloads turned off"));
     }
 }

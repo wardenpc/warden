@@ -6,6 +6,10 @@
 #![windows_subsystem = "windows"]
 
 mod assets;
+/// DLL search-order hardening shared with the app: setup is usually started
+/// from Downloads, the classic DLL-planting spot.
+#[path = "../../src/dll_hardening.rs"]
+mod dll_hardening;
 mod install;
 /// Warden's own palette and painted surfaces, shared with the app so setup
 /// looks like the same product (only part of each is used here).
@@ -35,6 +39,8 @@ const DESIGN_SIZE: [f32; 2] = [960.0, 640.0];
 const MIN_SIZE: [f32; 2] = [640.0, 440.0];
 
 fn main() {
+    // First: System32 only for DLLs loaded by name (see dll_hardening).
+    let _ = dll_hardening::harden();
     set_dpi_awareness();
     if !claim_single_instance() {
         message_box("Warden Setup is already open.");

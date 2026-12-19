@@ -228,6 +228,7 @@ impl WardenApp {
         let samples = self.ping.samples();
         let stats = self.ping.stats();
         let error = self.ping.error();
+        let scan_spikes = self.ping.scan_spikes();
 
         let mut set_target: Option<String> = None;
         let mut toggle = false;
@@ -241,7 +242,7 @@ impl WardenApp {
                     if running {
                         widgets::dot_pill(ui, &t, "live", t.success);
                     } else if user_stopped {
-                        widgets::dot_pill(ui, &t, "stopped", t.text_muted);
+                        widgets::dot_pill(ui, &t, "off", t.text_muted);
                     }
                 },
                 |ui| {
@@ -255,15 +256,16 @@ impl WardenApp {
                 ui,
                 &t,
                 "ICMP echo (ping) to the selected endpoint (a DNS provider by default). This is not your latency to a \
-                 game server, and endpoints and routers may rate-limit or deprioritise ICMP. Runs only while Overview or \
-                 this page is open and Warden's window is visible.",
+                 game server, and endpoints and routers may rate-limit or deprioritise ICMP. Off until you press Start; \
+                 then it runs only while Overview or this page is open and Warden's window is visible, and Warden \
+                 remembers your choice.",
             );
 
             ui.horizontal_wrapped(|ui| {
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.ping_input)
                         .hint_text("Host or IP")
-                        .desired_width(200.0)
+                        .desired_width(160.0)
                         .margin(Margin::symmetric(8, 6)),
                 );
                 let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -287,6 +289,9 @@ impl WardenApp {
             );
             graph.unit = "ms";
             graph.min_y_max = 23.0;
+            if !running {
+                graph.empty_text = "Off. Press Start to measure.";
+            }
             graph.caption = Some(format!("last {GRAPH_SLOTS} samples"));
             line_graph(ui, &t, &graph);
 
@@ -318,6 +323,7 @@ impl WardenApp {
                     ],
                 );
             }
+            super::scanspike::scan_spike_note(ui, &t, scan_spikes.as_ref(), running);
         });
 
         if let Some(tg) = set_target {
@@ -332,6 +338,7 @@ impl WardenApp {
                 let c = self.ctx.clone();
                 self.ping.start(move || c.request_repaint());
             }
+            self.remember_live_ping(!running);
         }
     }
 }

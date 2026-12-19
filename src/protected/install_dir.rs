@@ -41,6 +41,38 @@ fn allowed_entry(name: &str) -> bool {
         && matches!(&n[8..], ".exe" | ".dat" | ".msg")
 }
 
+/// Warden's protected copy of Intel's PresentMon (0.9 auto-benchmarking),
+/// `<install folder>\presentmon`, written only by the administrator helper.
+pub const PRESENTMON_DIR: &str = "presentmon";
+
+/// The PresentMon subfolder: a real folder (not a link or junction) that only
+/// SYSTEM and Administrators can change, holding only the helper's copy (and
+/// its temporary name while being written), each an ordinary file with one
+/// name that only they can change. The helper checks the exact permissions
+/// and the file's fingerprint itself before every start; this is the install
+/// folder's own rule, so a folder others can change is never trusted.
+fn check_presentmon_dir(dir: &Path) -> Result<(), String> {
+    let lock =
+        safe_fs::lock_dir(dir).map_err(|e| e.to_string())?.ok_or_else(|| format!("{} disappeared", dir.display()))?;
+    check_security(&lock, WRITE_RIGHTS).map_err(|r| format!("{}: {r}", dir.display()))?;
+    for e in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let p = e.map_err(|e| e.to_string())?.path();
+        let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if name != "presentmon-x64.exe" && name != "presentmon-x64.exe.tmp" {
+            return Err(format!("{} holds {name}, which isn't Warden's", dir.display()));
+        }
+        let f = safe_fs::open_no_follow(&p, 0x0002_0000 | 0x0080, 0x7) // READ_CONTROL | FILE_READ_ATTRIBUTES
+            .map_err(|e| format!("{} couldn't be checked: {e}", p.display()))?
+            .ok_or_else(|| format!("{} disappeared", p.display()))?;
+        let i = safe_fs::info(f.0).map_err(|e| e.to_string())?;
+        if i.attrs & (REPARSE | safe_fs::DIRECTORY) != 0 || i.links > 1 {
+            return Err(format!("{} isn't a plain file", p.display()));
+        }
+        check_security(&f, WRITE_RIGHTS).map_err(|r| format!("{}: {r}", p.display()))?;
+    }
+    Ok(())
+}
+
 /// A local fixed drive: not a network share (its "Administrators" are the
 /// server's) or a removable drive (editable on another PC).
 fn on_local_fixed_drive(dir: &Path) -> Result<(), String> {
@@ -149,8 +181,9 @@ pub fn prepare(dir: &Path) -> Result<(), String> {
 /// Is the folder Warden runs from safe to run as administrator? It's a real
 /// folder; no folder above can be renamed or replaced by another account; it
 /// holds only setup's own files, none a link or a hard link to a file
-/// elsewhere; and only SYSTEM, Administrators (or TrustedInstaller) can change
-/// the folder or any file in it.
+/// elsewhere, plus at most the protected PresentMon subfolder
+/// ([`PRESENTMON_DIR`]); and only SYSTEM, Administrators (or TrustedInstaller)
+/// can change the folder or anything in it.
 pub fn verify(dir: &Path) -> Result<(), String> {
     on_local_fixed_drive(dir)?;
     let lock =
@@ -162,6 +195,10 @@ pub fn verify(dir: &Path) -> Result<(), String> {
     for e in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
         let p = e.map_err(|e| e.to_string())?.path();
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.eq_ignore_ascii_case(PRESENTMON_DIR) {
+            check_presentmon_dir(&p)?;
+            continue;
+        }
         if !allowed_entry(&name) {
             return Err(format!("{} holds {name}, which isn't Warden's", dir.display()));
         }

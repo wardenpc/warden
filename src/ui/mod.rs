@@ -11,6 +11,7 @@
 mod chrome;
 #[cfg(feature = "test-instance")]
 mod devtools;
+pub(crate) mod icons;
 #[cfg(feature = "test-instance")]
 pub use devtools::dev_viewport;
 mod glass;
@@ -19,6 +20,8 @@ mod lifecycle;
 mod older;
 mod onboarding;
 mod pages;
+#[cfg(all(test, debug_assertions))]
+mod smoke;
 mod splash;
 mod surface;
 mod switch;
@@ -55,6 +58,11 @@ const TOAST_SECS: f32 = 4.0;
 const SPLASH_MAX_SECS: f32 = 4.0;
 const SPLASH_FADE_SECS: f32 = 0.22;
 const DEFAULT_PING_TARGET: &str = "1.1.1.1";
+
+/// Headless UI tests (`ui/smoke.rs`) only: no background read starts
+/// (hardware, network, registry, display, files), so the pages draw only
+/// what a test puts in. Always false in the app.
+pub(in crate::ui) const READS_OFF: bool = cfg!(test);
 
 // ---------------------------------------------------------------------------
 // State types
@@ -103,6 +111,7 @@ enum ReadKind {
     Dns,
     Priorities,
     ExePicker,
+    Drift,
 }
 
 impl ReadKind {
@@ -112,11 +121,14 @@ impl ReadKind {
             ReadKind::Dns => "DNS configuration",
             ReadKind::Priorities => "game priorities",
             ReadKind::ExePicker => "file chooser result",
+            ReadKind::Drift => "check of changes Warden applied",
         }
     }
 }
 
 enum Msg {
+    // Never sent in a test build: actions are only recorded (`spawn_action`).
+    #[cfg_attr(test, allow(dead_code))]
     ActionDone {
         ok: bool,
         text: String,
@@ -138,6 +150,8 @@ enum Msg {
     Priorities(Vec<priority::Listed>),
     /// File name chosen in the "Browse…" dialog (None = cancelled).
     PickedExe(Option<PickedExe>),
+    /// The start-up check of changes Warden applied.
+    Drift(crate::drift::Report),
     /// A read-only query panicked; clears its loading flag.
     ReadFailed(ReadKind),
     /// Informational toast from a non-action worker (e.g. settings save).
@@ -236,6 +250,8 @@ pub struct WardenApp {
     loading_priorities: bool,
     /// The "Browse…" file dialog is open.
     picking_exe: bool,
+    /// Start-up check of changes Warden applied (`crate::drift`); None until it finishes.
+    drift: Option<crate::drift::Report>,
 
     // Actions
     busy: Option<String>,
@@ -280,6 +296,7 @@ pub struct WardenApp {
     diag: pages::NetDiagState,
     ready: pages::ReadinessState,
     disp: pages::DisplayState,
+    mouse: crate::mouse_rate::MouseCheck,
     debloat: pages::DebloatState,
     reso: pages::ResolutionState,
     trialp: pages::TrialState,
@@ -300,10 +317,21 @@ pub struct WardenApp {
     /// On-screen test tooling (test-instance builds only).
     #[cfg(feature = "test-instance")]
     dev: devtools::DevTools,
+    /// Headless UI tests: labels of the actions that would have started
+    /// (none ever runs in a test).
+    #[cfg(test)]
+    test_actions: Vec<String>,
 }
 
 impl WardenApp {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings) -> Self {
+        let mut app = Self::build(cc, settings);
+        app.start();
+        app
+    }
+
+    /// The app with nothing started: no notices taken, no reads, no ping.
+    fn build(cc: &eframe::CreationContext<'_>, settings: Settings) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme::install_fonts(&ctx);
         let ramps = surface::init(&ctx);
@@ -340,7 +368,7 @@ impl WardenApp {
         );
 
         let rgb = [theme.accent.r(), theme.accent.g(), theme.accent.b()];
-        let mut app = Self {
+        Self {
             ctx,
             tx,
             rx,
@@ -362,6 +390,7 @@ impl WardenApp {
             priorities: Vec::new(),
             loading_priorities: false,
             picking_exe: false,
+            drift: None,
             busy: None,
             pending_tweak: None,
             confirm: None,
@@ -391,6 +420,7 @@ impl WardenApp {
             diag: Default::default(),
             ready: Default::default(),
             disp: Default::default(),
+            mouse: Default::default(),
             debloat: Default::default(),
             reso: Default::default(),
             trialp: Default::default(),
@@ -407,23 +437,34 @@ impl WardenApp {
             life: Default::default(),
             #[cfg(feature = "test-instance")]
             dev: devtools::DevTools::from_env(),
-        };
-        if app.settings.read_only {
-            app.toast(false, "Settings were saved by a newer version of Warden. Changes made here won't be saved.");
+            #[cfg(test)]
+            test_actions: Vec::new(),
         }
-        app.older_notice = crate::legacy::take_notice();
-        app.older.waiting = crate::legacy::waiting_count();
+    }
+
+    /// Start-up notices and the read-only start-up reads (background threads).
+    fn start(&mut self) {
+        if self.settings.unreadable {
+            self.toast(false, crate::settings::UNREADABLE_MESSAGE);
+        } else if self.settings.read_only {
+            self.toast(false, "Settings were saved by a newer version of Warden. Changes made here won't be saved.");
+        }
+        self.older_notice = crate::legacy::take_notice();
+        self.older.waiting = crate::legacy::waiting_count();
         if let Some((ok, text)) = priority::take_startup_note() {
-            app.toast(ok, &text);
+            self.toast(ok, &text);
         }
-        app.ping_app_started();
+        // The live ping is opt-in (0.9.0): it runs only if the user started it before.
+        self.ping.set_user_stopped(!self.settings.live_ping);
+        self.ping_app_started();
         // Read-only startup queries (background threads). The splash waits for these.
-        app.refresh_tweaks();
-        app.refresh_dns();
+        self.refresh_tweaks();
+        self.refresh_dns();
+        // Changes Warden applied that no longer hold: once per start, read-only.
+        self.spawn_read(ReadKind::Drift, || Msg::Drift(crate::drift::startup_check()));
         // Hardware facts + driver health: one background read, never polled.
-        let ctx = app.ctx.clone();
-        app.intel.request(&ctx);
-        app
+        let ctx = self.ctx.clone();
+        self.intel.request(&ctx);
     }
 
     // -----------------------------------------------------------------------
@@ -492,6 +533,9 @@ impl WardenApp {
     // -----------------------------------------------------------------------
 
     fn spawn_read(&self, kind: ReadKind, f: impl FnOnce() -> Msg + Send + 'static) {
+        if READS_OFF {
+            return;
+        }
         let tx = self.tx.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
@@ -506,21 +550,31 @@ impl WardenApp {
         if self.busy.is_some() {
             return;
         }
-        self.busy = Some(label.to_string());
-        // Any status read already in flight predates this action.
-        self.tweak_gen += 1;
-        let tx = self.tx.clone();
-        let ctx = self.ctx.clone();
-        std::thread::spawn(move || {
-            let (ok, text) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-                .unwrap_or_else(|_| (false, "Internal error: the operation panicked".into()));
-            let _ = tx.send(Msg::ActionDone { ok, text, after });
-            ctx.request_repaint();
-        });
+        // Headless UI tests: the action is recorded and never run, so no
+        // apply, revert, elevation or write is reachable from a test.
+        #[cfg(test)]
+        {
+            let _ = (after, f);
+            self.test_actions.push(label.to_string());
+        }
+        #[cfg(not(test))]
+        {
+            self.busy = Some(label.to_string());
+            // Any status read already in flight predates this action.
+            self.tweak_gen += 1;
+            let tx = self.tx.clone();
+            let ctx = self.ctx.clone();
+            std::thread::spawn(move || {
+                let (ok, text) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                    .unwrap_or_else(|_| (false, "Internal error: the operation panicked".into()));
+                let _ = tx.send(Msg::ActionDone { ok, text, after });
+                ctx.request_repaint();
+            });
+        }
     }
 
     fn refresh_tweaks(&mut self) {
-        if self.loading_tweaks {
+        if self.loading_tweaks || READS_OFF {
             return;
         }
         self.loading_tweaks = true;
@@ -549,7 +603,7 @@ impl WardenApp {
     }
 
     fn refresh_dns(&mut self) {
-        if self.loading_dns {
+        if self.loading_dns || READS_OFF {
             return;
         }
         self.loading_dns = true;
@@ -560,7 +614,7 @@ impl WardenApp {
     }
 
     fn refresh_priorities(&mut self) {
-        if self.loading_priorities {
+        if self.loading_priorities || READS_OFF {
             return;
         }
         self.loading_priorities = true;
@@ -752,6 +806,7 @@ impl WardenApp {
                     if gen == self.tweak_gen {
                         self.tweak_backups = list.iter().filter(|(_, _, b)| *b).map(|(id, _, _)| *id).collect();
                         self.statuses = list.into_iter().map(|(id, s, _)| (id, s)).collect();
+                        self.drift_end_forgets();
                     } else if self.busy.is_none() {
                         // Stale (an action ran meanwhile): read again for current state.
                         self.refresh_tweaks();
@@ -769,11 +824,18 @@ impl WardenApp {
                 }
                 Msg::TweakVerified(id, status, backup) => {
                     self.statuses.insert(id, status);
+                    self.drift_end_forgets();
                     if backup {
                         self.tweak_backups.insert(id);
                     } else {
                         self.tweak_backups.remove(id);
                     }
+                }
+                #[allow(unused_mut)]
+                Msg::Drift(mut report) => {
+                    #[cfg(feature = "test-instance")]
+                    devtools::demo_drift(&mut report);
+                    self.drift = Some(report);
                 }
                 Msg::PickedExe(picked) => {
                     self.picking_exe = false;
@@ -787,6 +849,7 @@ impl WardenApp {
                         ReadKind::Dns => self.loading_dns = false,
                         ReadKind::Priorities => self.loading_priorities = false,
                         ReadKind::ExePicker => self.picking_exe = false,
+                        ReadKind::Drift => {}
                     }
                     self.read_finished(kind);
                     self.toast(false, format!("Could not read the {}", kind.label()));
@@ -1025,6 +1088,15 @@ impl WardenApp {
         if !self.ping.running() {
             let c = self.ctx.clone();
             self.ping.start(move || c.request_repaint());
+        }
+        self.remember_live_ping(true);
+    }
+
+    /// Keep the user's live ping choice between launches.
+    pub(in crate::ui) fn remember_live_ping(&mut self, on: bool) {
+        if self.settings.live_ping != on {
+            self.settings.live_ping = on;
+            self.settings_dirty = Some(Instant::now());
         }
     }
 
@@ -1565,7 +1637,7 @@ fn earlier_dvr_revert_message(
             format!(
                 "Reverted and verified: {name}. Game Bar capture is back as it was before an older version of \
                  Warden turned it off. Background recording is off (the Windows default), so the switch still \
-                 shows \"Background recording off\"."
+                 shows \"Recording off\"."
             ),
         )
     })

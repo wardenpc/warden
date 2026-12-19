@@ -155,12 +155,18 @@ impl ProfileStore {
     /// Never fails: missing -> empty; damaged -> a copy is kept and saving is
     /// refused; newer -> read-only.
     pub fn load_from(path: &Path) -> ProfileStore {
-        let bytes = match std::fs::read(path) {
+        let bytes = match crate::safe_fs::read_data_file(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ProfileStore::default(),
             Err(_) => return ProfileStore { unreadable: true, ..Default::default() },
         };
-        let text = crate::backup::strip_bom(String::from_utf8_lossy(&bytes).into_owned());
+        // Not valid UTF-8: damaged, like unparsable JSON. Read lossily, its
+        // text (a switch's record of what to put back) would be saved altered.
+        let Ok(text) = String::from_utf8(bytes.clone()) else {
+            crate::backup::preserve_damaged_once(path, &bytes);
+            return ProfileStore { unreadable: true, ..Default::default() };
+        };
+        let text = crate::backup::strip_bom(text);
         match serde_json::from_str::<ProfileStore>(&text) {
             Ok(mut s) => {
                 if s.version > PROFILES_VERSION {
@@ -845,5 +851,99 @@ mod tests {
         let m = snapshot(&s, &owned);
         assert_eq!(m.settings.get("hags"), Some(&true));
         assert_eq!(m.settings.get("game_mode"), Some(&false));
+    }
+}
+
+/// Property tests (security review before 1.0): a damaged profiles file is
+/// never saved over, and save → load round-trips. Every case uses its own
+/// folder under the system temp folder.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn settings() -> impl Strategy<Value = BTreeMap<String, bool>> {
+        proptest::collection::btree_map("[a-z_]{1,12}", any::<bool>(), 0..4)
+    }
+
+    fn manifest(id: impl Strategy<Value = String>) -> impl Strategy<Value = Manifest> {
+        (id, any::<String>(), any::<String>(), settings()).prop_map(|(id, name, description, settings)| Manifest {
+            id,
+            name,
+            description,
+            settings,
+        })
+    }
+
+    /// A store as Warden saves it: custom ids never built-in or blank, no
+    /// switch in progress.
+    fn store() -> impl Strategy<Value = ProfileStore> {
+        (
+            proptest::collection::vec(manifest("custom-[a-z0-9]{1,8}"), 0..3),
+            proptest::option::of(any::<String>()),
+            proptest::collection::btree_map(any::<String>(), settings(), 0..3),
+            proptest::option::of(manifest(any::<String>())),
+        )
+            .prop_map(|(custom, active, overrides, previous)| ProfileStore {
+                version: PROFILES_VERSION,
+                custom,
+                active,
+                overrides,
+                previous,
+                ..Default::default()
+            })
+    }
+
+    fn damaged_file() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..256),
+            (store(), any::<proptest::sample::Index>(), any::<u8>(), any::<bool>()).prop_map(|(s, at, byte, cut)| {
+                let mut v = serde_json::to_vec_pretty(&s).unwrap();
+                let i = at.index(v.len());
+                if cut {
+                    v.truncate(i);
+                } else {
+                    v[i] = byte;
+                }
+                v
+            }),
+        ]
+    }
+
+    fn same(a: &ProfileStore, b: &ProfileStore) -> bool {
+        (a.version, &a.custom, &a.active, &a.overrides, &a.previous, &a.switching)
+            == (b.version, &b.custom, &b.active, &b.overrides, &b.previous, &b.switching)
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(128))]
+
+        /// Loading never changes the file; one that doesn't parse is copied
+        /// and never saved over.
+        #[test]
+        fn a_damaged_profiles_file_is_never_saved_over(bytes in damaged_file()) {
+            let dir = crate::util::proptest_dir("profiles");
+            let p = dir.0.join("profiles.json");
+            std::fs::write(&p, &bytes).unwrap();
+            let s = ProfileStore::load_from(&p);
+            prop_assert_eq!(std::fs::read(&p).unwrap(), bytes.clone(), "loading never changes the file");
+            let parses = std::str::from_utf8(&bytes)
+                .is_ok_and(|t| serde_json::from_str::<ProfileStore>(t.strip_prefix('\u{FEFF}').unwrap_or(t)).is_ok());
+            if !parses {
+                prop_assert!(s.unreadable);
+                prop_assert!(s.save_to(&p).is_err());
+                prop_assert_eq!(std::fs::read(&p).unwrap(), bytes);
+            }
+        }
+
+        #[test]
+        fn save_then_load_round_trips(s in store()) {
+            let dir = crate::util::proptest_dir("profiles-rt");
+            let p = dir.0.join("profiles.json");
+            s.save_to(&p).unwrap();
+            let back = ProfileStore::load_from(&p);
+            prop_assert!(!back.unreadable && !back.read_only && back.interrupted.is_none());
+            prop_assert!(same(&back, &s), "{:?}\n!=\n{:?}", back, s);
+        }
     }
 }

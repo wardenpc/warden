@@ -34,17 +34,29 @@
 //!   this version keeps for the same setting. The window sends these only
 //!   after the user chose them. Every check runs here, on the live system;
 //!   nothing in the request is trusted for a value to write.
+//! - PresentMon (0.9 auto-benchmarking, test builds only): the path of the
+//!   file the user chose. It must be a plain local path; the file is read once
+//!   (no link followed, no write or delete sharing) and copied into Warden's
+//!   protected folder only if its SHA-256 is an exact tested Intel build and
+//!   its signature is Intel's ([`pmtrust`]). Nothing from it is sent back
+//!   but the verdict.
 //!
 //! **The helper never reads or writes the user's files** ("sealed", see
-//! [`seal`]): backups come only from the protected store, per-user data paths
-//! lead nowhere, and History entries are sent back to the window, which
-//! records them in its own account (with a standard user typing an
-//! administrator's password, the helper runs as that administrator).
+//! [`seal`]; the PresentMon source above is the one read-only exception):
+//! backups come only from the protected store, per-user data paths lead
+//! nowhere, and History entries are sent back to the window, which records
+//! them in its own account (with a standard user typing an administrator's
+//! password, the helper runs as that administrator).
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 pub mod client;
 #[cfg(any(test, feature = "e2e-window"))]
 pub mod e2e;
 pub mod pipe;
+// 0.9 auto-benchmarking: PresentMon's protected copy and its only launch.
+// Hidden: tests and test-instance builds, like bench::presentmon.
+#[cfg(any(test, feature = "test-instance"))]
+pub mod pmtrust;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +65,7 @@ use crate::repair::{Finished, Job, Saved};
 
 /// Bumped on any change to [`Request`] or [`Reply`]; both ends are the same
 /// executable, so a mismatch means a broken install.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// The helper exits after this long without a request.
 pub const IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -66,6 +78,10 @@ pub const MAX_LIFETIME: std::time::Duration = std::time::Duration::from_secs(30 
 /// Longest string field a request may carry.
 const MAX_FIELD: usize = 260;
 
+/// Longest file path a request may carry (PresentMon's source).
+#[cfg(any(test, feature = "test-instance"))]
+const MAX_PATH_FIELD: usize = 1024;
+
 /// One request: protocol version plus the operation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +92,9 @@ pub struct Envelope {
 
 /// Everything the helper can do. Nothing else. (`LegacyRestore`: one machine-wide
 /// restore of the clean migration; the answer's Ok text is the
-/// [`crate::legacy::Outcome`] as JSON.)
+/// [`crate::legacy::Outcome`] as JSON. `StagePresentMon`: copy the PresentMon
+/// file the user chose into Warden's protected folder, only an exact tested
+/// Intel build; refused in builds without auto-benchmarking.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Request {
@@ -92,6 +110,7 @@ pub enum Request {
     Repair { job: Job },
     CreateRestorePoint { description: String },
     LegacyRestore { op: crate::legacy::LegacyOp },
+    StagePresentMon { source: String },
 }
 /// A History record made in the helper, for the window to write.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -221,6 +240,17 @@ fn field(s: &str) -> Result<&str, String> {
     }
 }
 
+/// A file path field: like [`field`], up to [`MAX_PATH_FIELD`] characters.
+/// The path rules themselves are checked by the operation.
+#[cfg(any(test, feature = "test-instance"))]
+fn path_field(s: &str) -> Result<&str, String> {
+    if s.is_empty() || s.chars().count() > MAX_PATH_FIELD || s.chars().any(char::is_control) {
+        Err("The request was malformed, so nothing was changed.".into())
+    } else {
+        Ok(s)
+    }
+}
+
 /// Every string in a migration request has the usual field limits.
 fn legacy_op_fields(op: &crate::legacy::LegacyOp) -> Result<(), String> {
     use crate::backup::RegValue;
@@ -333,6 +363,15 @@ pub fn dispatch(req: Request, state: &mut State, runner: &mut dyn crate::repair:
                 let outcome = crate::legacy::exec(&op);
                 serde_json::to_string(&outcome).map_err(|e| e.to_string())
             }
+            #[cfg(any(test, feature = "test-instance"))]
+            Request::StagePresentMon { source } => {
+                let source = path_field(&source)?;
+                pmtrust::stage(std::path::Path::new(source)).map(|s| s.message())
+            }
+            #[cfg(not(any(test, feature = "test-instance")))]
+            Request::StagePresentMon { .. } => {
+                Err("Automatic benchmarking isn't part of this Warden build. Nothing was changed.".into())
+            }
         }
     })();
     Reply { result, history: take_sink(), repair }
@@ -406,7 +445,10 @@ fn open_window_pipe(name: &str, window_pid: u32) -> Option<pipe::Client> {
 
 fn open_process(pid: u32) -> Option<pipe::Owned> {
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: plain open; the handle is owned (and closed) by `Owned`.
+    // SAFETY: OpenProcess takes no pointers; `pid` is just a number (any
+    // value only makes the open fail). The result is null-checked, and a
+    // non-null handle is new and unshared, so `Owned` becomes its only owner
+    // and closes it once.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     (!h.is_null()).then(|| pipe::Owned(h))
 }
@@ -415,7 +457,10 @@ fn still_running(p: &pipe::Owned) -> bool {
     use windows_sys::Win32::Foundation::STILL_ACTIVE;
     use windows_sys::Win32::System::Threading::GetExitCodeProcess;
     let mut code = 0u32;
-    // SAFETY: valid process handle with query rights.
+    // SAFETY: `p` is an open process handle (from `open_process`, with
+    // PROCESS_QUERY_LIMITED_INFORMATION, which GetExitCodeProcess accepts),
+    // borrowed so it stays open across the call; `code` is a valid u32 out
+    // pointer.
     unsafe { GetExitCodeProcess(p.0, &mut code) != 0 && code == STILL_ACTIVE as u32 }
 }
 
@@ -425,7 +470,12 @@ fn process_image(p: &pipe::Owned) -> Option<std::path::PathBuf> {
     use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
     let mut buf = vec![0u16; 32_768];
     let mut len = buf.len() as u32;
-    // SAFETY: valid handle; `len` is the buffer's size in characters.
+    // SAFETY: `p` is an open process handle with
+    // PROCESS_QUERY_LIMITED_INFORMATION (what QueryFullProcessImageNameW
+    // needs), borrowed across the call. `buf` holds 32,768 u16s and `len`
+    // starts as exactly that count in characters, so the API writes inside
+    // `buf`; on success it sets `len` to the characters written (no NUL),
+    // which is at most `buf.len()`, so the truncate below is in bounds.
     if unsafe { QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } == 0 {
         return None;
     }

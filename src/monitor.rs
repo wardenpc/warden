@@ -185,14 +185,14 @@ fn read_cpu_times() -> Option<CpuTimes> {
     Some(CpuTimes { idle: ft_u64(&idle), kernel: ft_u64(&kernel), user: ft_u64(&user) })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct NetTotals {
-    rx: u64,
-    tx: u64,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct NetTotals {
+    pub(crate) rx: u64,
+    pub(crate) tx: u64,
     /// Count + XOR of LUIDs of the interfaces summed; a change means the totals
     /// are not comparable with the previous tick.
-    count: u32,
-    sig: u64,
+    pub(crate) count: u32,
+    pub(crate) sig: u64,
 }
 
 /// HardwareInterface is bit 0 and FilterInterface bit 1 of
@@ -210,7 +210,9 @@ fn counts_for_net(row: &MIB_IF_ROW2) -> bool {
         && row.Type != IF_TYPE_TUNNEL
 }
 
-fn read_net_totals() -> Option<NetTotals> {
+/// Bytes received and sent so far on the physical adapters that are up
+/// (also read by the busy pre-check and the connection check, `net_busy`).
+pub(crate) fn read_net_totals() -> Option<NetTotals> {
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     if unsafe { GetIfTable2(&mut table) } != 0 || table.is_null() {
         return None;

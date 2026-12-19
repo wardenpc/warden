@@ -131,6 +131,9 @@ pub(in crate::ui) struct BenchState {
     /// Graph: centre the view on this time (s) on the next frame.
     jump_to: Option<f64>,
     reset_view: bool,
+    /// 0.9.0 "Automatic recording" preview (hidden; see `autobench`).
+    #[cfg(feature = "test-instance")]
+    pub(super) auto: super::autobench::AutoState,
 }
 
 impl Default for BenchState {
@@ -150,6 +153,8 @@ impl Default for BenchState {
             saving_edit: false,
             jump_to: None,
             reset_view: false,
+            #[cfg(feature = "test-instance")]
+            auto: Default::default(),
         }
     }
 }
@@ -237,6 +242,9 @@ impl WardenApp {
     }
 
     fn bench_reload_list(&mut self) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         {
             let mut s = lock(&self.benchp.lib);
             if s.loading {
@@ -498,6 +506,8 @@ impl WardenApp {
         }
         self.bench_poll();
         self.trial_card(ui);
+        #[cfg(feature = "test-instance")]
+        self.autobench_card(ui);
         self.bench_import_card(ui);
         self.bench_list_card(ui);
         if let Some(s) = self.bench_sessions() {
@@ -769,15 +779,15 @@ impl WardenApp {
                                     0 => {
                                         // Truncated: a capture's file name is one long word and
                                         // would otherwise push the whole page wider.
-                                        let r = ui
-                                            .add(
-                                                egui::Button::new(RichText::new(title).color(t.text))
-                                                    .selected(sel)
-                                                    .frame(false)
-                                                    .truncate(),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(title);
+                                        // The open session is semibold in accent
+                                        // ink, not boxed (the box read as a focus
+                                        // outline on one row only).
+                                        let text = if sel {
+                                            RichText::new(title).font(semibold(14.0)).color(t.accent_ink)
+                                        } else {
+                                            RichText::new(title).color(t.text)
+                                        };
+                                        let r = table::text_sense(ui, text, title, egui::Sense::click());
                                         if r.clicked() {
                                             select = Some(m.id);
                                         }

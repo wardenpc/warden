@@ -24,6 +24,92 @@ impl WardenApp {
     /// Gaming & Display > Gaming configuration: the read-only Windows audit.
     pub(in crate::ui) fn page_gaming_setup(&mut self, ui: &mut Ui) {
         self.audit_section(ui);
+        self.mouse_rate_card(ui);
+    }
+
+    /// The opt-in mouse polling-rate measurement (`crate::mouse_rate`): runs
+    /// only for a few seconds after Measure, while this page is shown.
+    fn mouse_rate_card(&mut self, ui: &mut Ui) {
+        use crate::mouse_rate::{Sampler, Step, DURATION_S};
+        let t = self.theme;
+        let (now, reports, focused) = ui.input(|i| {
+            let n = i.events.iter().filter(|e| matches!(e, egui::Event::MouseMoved(_))).count();
+            (i.time, n as u32, i.focused)
+        });
+        if let Some(s) = self.mouse.sampler.as_mut() {
+            let taken_at =
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            match s.frame(now, reports, focused, taken_at) {
+                Step::Running => ui.ctx().request_repaint(),
+                Step::Done(r) => {
+                    self.mouse.sampler = None;
+                    self.mouse.result = Some(r);
+                }
+            }
+        }
+        let running = self.mouse.sampler.as_ref().map(|s| s.elapsed(now));
+        let mut start = false;
+        section_header(ui, &t, "Mouse", None);
+        card(ui, &t, |ui| {
+            card_title(ui, &t, "Mouse polling rate");
+            widgets::note(
+                ui,
+                &t,
+                "How often the mouse reports its position. Warden counts the reports its own window receives \
+                 while you move the mouse, for a few seconds, only when you press Measure. No driver or hook, \
+                 nothing in the background, and nothing is changed. Shown as a band, not an exact number.",
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                match running {
+                    Some(el) => {
+                        widgets::spinner(ui, &t);
+                        ui.label(
+                            RichText::new(format!(
+                                "Move the mouse quickly in circles… {:.0} s",
+                                (DURATION_S - el).max(0.0).ceil()
+                            ))
+                            .color(t.text),
+                        );
+                    }
+                    None => {
+                        let label = if self.mouse.result.is_some() { "Measure again" } else { "Measure" };
+                        start = ui.add(secondary_button(&t, label)).clicked();
+                    }
+                }
+            });
+            if running.is_none() {
+                match &self.mouse.result {
+                    Some(Ok(m)) => {
+                        let f = crate::findings::mouse_finding(m);
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let tone = if f.severity == crate::findings::Severity::Healthy {
+                                Tone::Success
+                            } else {
+                                Tone::Info
+                            };
+                            status_badge(ui, &t, m.band.label(), tone);
+                            ui.label(RichText::new(&f.found).color(t.text));
+                        });
+                        widgets::note(ui, &t, &f.why);
+                        if let Some(todo) = &f.todo {
+                            widgets::note(ui, &t, todo);
+                        }
+                    }
+                    Some(Err(e)) => {
+                        widgets::note(ui, &t, e.message());
+                    }
+                    None => {}
+                }
+            }
+        });
+        if start {
+            self.mouse.result = None;
+            self.mouse.sampler = Some(Sampler::start(now));
+            ui.ctx().request_repaint();
+        }
     }
 
     /// One-shot actions (shown on DNS and latency).
@@ -184,6 +270,13 @@ impl WardenApp {
             let opt_in = apply && list.iter().any(|tw| tw.id == id && tw.tier.needs_opt_in());
             if opt_in {
                 self.confirm_opt_in(id);
+            } else if tweaks::drops_connection(id) {
+                // The adapter restarts: say so and ask first, both ways.
+                if apply {
+                    self.confirm_apply_tweak(id);
+                } else {
+                    self.confirm_revert_tweak(id);
+                }
             } else {
                 self.run_tweak(id, apply);
             }
@@ -392,6 +485,11 @@ fn restore_text(id: &str) -> &'static str {
             "Revert puts back each TCP setting Warden changed to the value you had. A setting changed again after \
              Warden's change is left as it is."
         }
+        crate::corrections::OFFLOADS => {
+            "Revert writes back each offload's exact earlier value and restarts the adapter (the connection drops \
+             for a few seconds; not while a game runs). A setting changed again after Warden's change is left as it \
+             is."
+        }
         id if crate::corrections::is_power_value(id) => {
             "Revert writes back the value the power plan had before, in the plan Warden changed, even if another \
              plan is active now. If that plan was deleted, there is nothing left to restore."
@@ -410,8 +508,8 @@ fn restore_text(id: &str) -> &'static str {
 /// Short text next to the switch describing what its current state means.
 fn switch_caption(id: &str, on: bool) -> &'static str {
     match (id, on) {
-        ("game_dvr_off", true) => "Background recording off",
-        ("game_dvr_off", false) => "Background recording on",
+        ("game_dvr_off", true) => "Recording off",
+        ("game_dvr_off", false) => "Recording on",
         ("game_mode", true) => "Game Mode on",
         ("game_mode", false) => "Game Mode off",
         ("hags", true) => "GPU scheduling on",

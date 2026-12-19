@@ -130,6 +130,7 @@ pub enum Origin {
     Investigation,
     WindowsHealth,
     GamingSetup,
+    AppliedChanges,
 }
 
 impl Origin {
@@ -141,6 +142,7 @@ impl Origin {
             Origin::Investigation => "Investigation",
             Origin::WindowsHealth => "Windows health checks",
             Origin::GamingSetup => "Gaming setup checks",
+            Origin::AppliedChanges => "Applied-changes check",
         }
     }
 }
@@ -153,6 +155,12 @@ pub enum Fix {
     /// A Warden page where it's handled. Ids as `readiness::Action::OpenPage`,
     /// plus "drivers".
     Open(&'static str),
+    /// A Windows Settings page ("ms-settings:..."), opened only when the user
+    /// clicks. Warden changes nothing there.
+    Settings(&'static str),
+    /// Re-apply the changes Warden applied that no longer hold (`crate::drift`);
+    /// the UI previews exactly what would change first.
+    Reapply,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +198,10 @@ pub struct Input<'a> {
     pub hardware: Reading<Hardware<'a>>,
     /// The latest investigation, when it's recent enough to describe the PC now.
     pub investigation: Option<&'a crate::investigate::Report>,
+    /// The mouse polling-rate measurement, when the user ran one this session.
+    pub mouse: Option<&'a crate::mouse_rate::Measurement>,
+    /// The start-up check of changes Warden applied (None until it finishes).
+    pub drift: Option<&'a crate::drift::Report>,
 }
 
 /// What the hardware checks read: the snapshot, the inventory and the facts
@@ -219,13 +231,54 @@ impl Findings {
     pub fn alerts(&self) -> impl Iterator<Item = &Finding> {
         self.items.iter().filter(|f| f.severity == Severity::Critical)
     }
+
+    /// Windows settings found away from Windows' defaults, the kind other
+    /// optimizer and debloat tools leave behind (Overview sums them up in one
+    /// line). Warden's own changes aren't among them: those are the drift
+    /// finding. Unreadable checks don't count.
+    pub fn changed_from_defaults(&self) -> impl Iterator<Item = &Finding> {
+        self.items.iter().filter(|f| {
+            !matches!(f.severity, Severity::Healthy | Severity::UnableToVerify)
+                && CHANGED_FROM_DEFAULT.contains(&f.key.as_str())
+        })
+    }
 }
 
+/// Keys of the findings `Findings::changed_from_defaults` sums up: each one
+/// reports a Windows setting or component moved away from Windows' default.
+const CHANGED_FROM_DEFAULT: [&str; 19] = [
+    "win:priority_separation",
+    "win:network_throttling",
+    "win:ipv6_disabled",
+    "win:fast_send_datagram",
+    "win:system_responsiveness",
+    "win:timer_resolution",
+    "win:platform_clock",
+    "win:platform_tick",
+    "win:updates_paused",
+    "win:auto_update_off",
+    "win:uac_off",
+    "win:uac_never_asks",
+    "win:uac_secure_desktop_off",
+    "win:services_disabled",
+    "win:system_path",
+    "win:hosts_microsoft",
+    "game:store_missing",
+    "game:gaming_services_broken",
+    "game:gaming_services_leftover",
+];
+
+mod drift;
+/// Key of the "changes Warden applied" finding (Overview links to it).
+pub(crate) use drift::KEY as DRIFT_KEY;
 mod events;
 mod gaming;
 pub(crate) mod hardware;
-mod windows;
+mod mouse;
+mod stability;
+pub(crate) mod windows;
 pub(crate) use hardware::{channels_of, gpu_kind, GpuKind};
+pub(crate) use mouse::polling_rate as mouse_finding;
 
 const READ_DIRECTLY: &str = "Read directly from Windows.";
 const MEASURED: &str = "Measured on this PC over a short period. Network conditions change over time.";
@@ -233,7 +286,7 @@ const REPORTED_BY_WINDOWS: &str = "Reported by Windows for this device.";
 const REVERSIBLE: &str = "Warden saves the current value first. Revert, or Restore in History, puts it back.";
 const RECHECK: &str = "After the change, press Refresh. The finding should move to Healthy.";
 const RECHECK_NETWORK: &str =
-    "After the change, let the latency monitor run for a few minutes, then press Refresh and compare.";
+    "After the change, start the latency monitor (DNS and latency) and let it run for a few minutes, then press Refresh and compare.";
 
 pub fn evaluate(input: &Input<'_>) -> Findings {
     let mut out = Findings::default();
@@ -265,6 +318,12 @@ pub fn evaluate(input: &Input<'_>) -> Findings {
             f.fix = Some(Fix::Open("investigate"));
             f
         }));
+    }
+    if let Some(m) = input.mouse {
+        out.items.push(mouse::polling_rate(m));
+    }
+    if let Some(r) = input.drift {
+        out.items.extend(drift::evaluate(r, input.tweaks));
     }
     out.items.iter_mut().for_each(cap_severity);
     out.items.sort_by(|a, b| (a.severity, a.area, &a.title).cmp(&(b.severity, b.area, &b.title)));
@@ -457,6 +516,8 @@ mod tests {
             tweaks: &crate::tweaks::all(),
             hardware: Reading::Pending,
             investigation: None,
+            mouse: None,
+            drift: None,
         })
     }
 

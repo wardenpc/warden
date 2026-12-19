@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://discord.gg/EUmgKWxW5P
+    about: Ask on the Warden Discord. Issues are for bugs and board reports.
+  - name: Security problem
+    url: https://github.com/wardenpc/warden/security/advisories/new
+    about: Report vulnerabilities privately, not in a public issue. See SECURITY.md.

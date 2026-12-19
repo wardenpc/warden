@@ -26,6 +26,7 @@ struct Case {
     secure_boot: Option<bool>,
     laptop: Option<bool>,
     system_maker: Option<&'static str>,
+    system_model: Option<&'static str>,
 }
 
 const MSI: &str = "Micro-Star International Co., Ltd.";
@@ -48,6 +49,7 @@ fn cases() -> Vec<Case> {
         secure_boot: Some(true),
         laptop: Some(false),
         system_maker: None,
+        system_model: None,
     };
     let mut v = vec![
         base("reference pc", x3d(), MSI, "PRO B650M-A WIFI (MS-7D77)"),
@@ -221,6 +223,29 @@ fn cases() -> Vec<Case> {
     let mut c = base("unknown gpu", x3d(), MSI, "PRO B650M-A WIFI (MS-7D77)");
     c.gpu = Some(("Some GPU", None));
     v.push(c);
+    // 0.9.0: an older card Warden now names (no Resizable BAR advice, as
+    // before), and handhelds (the maker's own BIOS, no ASUS board steps).
+    let mut c = base(
+        "older card gtx 1080",
+        cpu(CpuVendor::Amd, "AMD Ryzen 7 5800X3D 8-Core Processor", true, Some(1)),
+        MSI,
+        "B450 TOMAHAWK MAX (MS-7C02)",
+    );
+    c.gpu = Some(("NVIDIA GeForce GTX 1080", lookup(0x10DE, 0x1B80)));
+    v.push(c);
+    let z1 = || cpu(CpuVendor::Amd, "AMD Ryzen Z1 Extreme", false, Some(1));
+    let mut c = base("handheld rog ally x", z1(), ASUS, "RC72LA");
+    c.laptop = Some(true);
+    c.system_maker = Some(ASUS);
+    c.system_model = Some("ROG Ally X RC72LA_RC72LA");
+    c.gpu = Some(("AMD Radeon(TM) Graphics", None));
+    v.push(c);
+    let mut c = base("handheld legion go, battery unread", z1(), "LENOVO", "LNVNB161216");
+    c.laptop = None;
+    c.system_maker = Some("LENOVO");
+    c.system_model = Some("83E1");
+    c.gpu = Some(("AMD Radeon(TM) Graphics", None));
+    v.push(c);
     v
 }
 
@@ -246,6 +271,7 @@ fn dump(c: &Case) -> String {
         secure_boot: c.secure_boot,
         laptop: c.laptop,
         system_maker: c.system_maker,
+        system_model: c.system_model,
         changes: None,
     };
     let g = build(&i);
@@ -254,6 +280,9 @@ fn dump(c: &Case) -> String {
     let _ = writeln!(o, "vendor: {:?}", g.vendor);
     let _ = writeln!(o, "platform: {:?}", g.platform);
     let _ = writeln!(o, "limited: {:?}", g.limited);
+    if let Some(h) = g.handheld {
+        let _ = writeln!(o, "handheld: {} | {} | {:?}", h.name, h.id_source, h.support_url);
+    }
     match g.keys {
         Some(k) => {
             let _ = writeln!(o, "keys: {:?} | {} | {} | {} | {}", k.vendor, k.enter, k.defaults, k.profile, k.url);

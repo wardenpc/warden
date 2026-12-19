@@ -941,6 +941,23 @@ mod tests {
     }
 
     #[test]
+    fn memory_integrity_turned_on_by_an_update_between_groups_is_a_confounder() {
+        // A Windows update can turn Memory integrity on between two groups of runs.
+        let mut rs = runs(&[100.0, 101.0, 102.0], &[95.0, 96.0, 97.0]);
+        for (i, x) in rs.iter_mut().enumerate() {
+            x.context = Some(RunContext {
+                recorded_at: x.imported_at,
+                memory_integrity: Some(if i < 3 { "Off" } else { "On" }.into()),
+                ..Default::default()
+            });
+        }
+        let v = judge_runs(&rs, 3, &[game_mode()]);
+        assert_eq!(v.outcome, Outcome::Inconclusive, "{v:#?}");
+        assert_eq!(v.confounders, vec!["Memory integrity differed: Off in Before, On in After."]);
+        assert_wording(&v);
+    }
+
+    #[test]
     fn confounded_by_a_second_warden_change() {
         let rs = runs(&[100.0, 101.0, 102.0], &[120.0, 121.0, 122.0]);
         let second = change("Disable network throttling", T_CHANGE + 10);

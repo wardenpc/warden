@@ -12,7 +12,7 @@ installs with a standard setup (no portable version yet). There is no background
 service or startup entry: once you quit Warden, nothing of it runs. It needs 64-bit
 Windows 10 1607 or later and is tested on Windows 11.
 
-**Status: Beta, 0.8.4.** Builds are unsigned; see [Install](#install).
+**Status: Beta, 0.9.0.** Builds are unsigned; see [Install](#install).
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 **Download:** [GitHub Releases](https://github.com/wardenpc/warden/releases)
@@ -104,14 +104,15 @@ at the bottom.
 ## Privacy and network
 
 Warden sends nothing about you or your PC anywhere. It connects to the
-internet for its live ping, when you run a network tool, and for one optional
-check:
+internet only for the live ping once you start it, when you run a network
+tool, and for one optional check:
 
-- **Live ping**: while the Overview or DNS and latency page is open (Warden
-  opens on Overview), an ICMP ping every half second to a public address,
-  Cloudflare `1.1.1.1` by default (Google, Quad9 or your own target). Each
-  ping is an empty 32-byte packet. It pauses when you leave those pages or
-  minimise Warden, and the Stop button keeps it off.
+- **Live ping**: off until you press Start on DNS and latency (0.9.0 and
+  later; Warden remembers your choice). While on, and while the Overview or
+  DNS and latency page is open, an ICMP ping every half second to a public
+  address, Cloudflare `1.1.1.1` by default (Google, Quad9 or your own
+  target). Each ping is an empty 32-byte packet. It pauses when you leave
+  those pages or minimise Warden, and Stop turns it off again.
 - **Connection check and traceroute**: ICMP pings to the same public address,
   and to your router for the connection check.
 - **DNS benchmark**: DNS lookups of common domains against public resolvers
@@ -132,11 +133,15 @@ click them.
 ## Install
 
 1. Download `Warden-Setup-<version>.exe` from
-   [GitHub Releases](https://github.com/wardenpc/warden/releases).
+   [GitHub Releases](https://github.com/wardenpc/warden/releases). If your
+   antivirus blocks it, use the fallback on the same release,
+   `Warden-Setup-<version>-plain.exe`: the same Warden in the standard
+   installer, without Warden's own setup window
+   ([why](docs/FAQ.md#why-do-some-antivirus-tools-flag-the-installer)).
 2. Check the file against the SHA-256 listed on the release:
 
    ```powershell
-   Get-FileHash .\Warden-Setup-0.8.4.exe -Algorithm SHA256
+   Get-FileHash .\Warden-Setup-0.9.0.exe -Algorithm SHA256
    ```
 
 3. The builds aren't code-signed, so Windows SmartScreen warns about them.
@@ -146,6 +151,11 @@ click them.
    how.
 4. Consider making a System Restore point first. Warden can create one before
    applying a profile.
+
+Warden will never ask you to turn off your antivirus or SmartScreen, to add
+Warden as an antivirus exclusion, or to open a password-protected ZIP. If
+something claiming to be Warden asks for any of these, it isn't Warden. If your
+antivirus flags Warden, see the [FAQ](docs/FAQ.md#windows-or-my-antivirus-warns-about-warden-is-it-safe).
 
 The installer asks for administrator approval once. Warden itself always
 runs as you: when a change needs administrator rights, Windows asks, and a
@@ -165,6 +175,16 @@ asks whether to delete Warden's saved data (`%LOCALAPPDATA%\Warden` and
 `%ProgramData%\Warden`). Keep it if you kept any changes: the backups there
 are what lets a reinstalled Warden undo them.
 
+A silent uninstall (`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES` or
+`/SILENT`, as deployment tools run it) asks nothing and undoes nothing. Any
+changes still in effect stay in effect, and Warden's data, including the
+backups, is kept. The uninstall log says so, and a file named
+`Warden was uninstalled - changes still in effect.txt` in
+`%LOCALAPPDATA%\Warden` explains how to put them back: install Warden again
+and choose **Revert everything** on Overview. If Warden is open, a silent
+uninstall stops with exit code 1 and removes nothing; close Warden and run it
+again.
+
 ## Anti-cheat
 
 Warden only changes documented Windows settings (registry values, power
@@ -179,10 +199,10 @@ it.
 
 You need:
 
-- Rust stable with the GNU toolchain (`stable-x86_64-pc-windows-gnu`, Rust
-  1.88 or later) via [rustup](https://rustup.rs). `rust-toolchain.toml`
-  selects it inside this folder whatever your default is, and rustup offers
-  to install it if it's missing. The build scripts run plain `cargo build`
+- Rust with the GNU toolchain via [rustup](https://rustup.rs). `rust-toolchain.toml`
+  pins the exact version (for example `1.100.1-x86_64-pc-windows-gnu`) and
+  selects it inside this folder whatever your default is; rustup installs it
+  if it's missing. The build scripts run plain `cargo build`
   and rely on that file.
 - MinGW-w64 for `dlltool` and `windres`, for example WinLibs:
   `winget install BrechtSanders.WinLibs.POSIX.MSVCRT`, with its `mingw64\bin`
@@ -248,3 +268,5 @@ Warden is licensed under the GNU General Public License v3.0 or later; see
 [LICENSE](LICENSE). The Warden name, logo and icon are not covered by that
 licence; see [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md), which also lists
 third-party licences.
+
+Warden is not affiliated with Blizzard Entertainment or any anti-cheat maker.

@@ -22,7 +22,7 @@
 use serde::{Deserialize, Serialize};
 use windows_sys::core::GUID;
 
-use crate::backup::Backup;
+use crate::backup::{Backup, RegValue};
 
 pub const BOOST: &str = "fix_cpu_boost";
 pub const MAX_STATE: &str = "fix_cpu_max_state";
@@ -39,10 +39,13 @@ pub const PRIORITY_DEFAULT: &str = "fix_priority_separation";
 /// 0.8.4: AFD FastSendDatagramThreshold back to Windows' default, 1024 (a
 /// registry value).
 pub const DATAGRAM_DEFAULT: &str = "fix_fast_send_datagram";
+/// 0.9.0: checksum and large-send offloads on the internet link's wired
+/// adapter back to the driver's own defaults (adapter driver keywords).
+pub const OFFLOADS: &str = "fix_nic_offloads";
 
 /// Every correction id, in catalogue order.
-pub const ALL: [&str; 9] =
-    [BOOST, MAX_STATE, EPP, TRIM, PAGEFILE, TCP_DEFAULTS, WIFI_POWER, PRIORITY_DEFAULT, DATAGRAM_DEFAULT];
+pub const ALL: [&str; 10] =
+    [BOOST, MAX_STATE, EPP, TRIM, PAGEFILE, TCP_DEFAULTS, WIFI_POWER, PRIORITY_DEFAULT, DATAGRAM_DEFAULT, OFFLOADS];
 
 pub fn is_correction(id: &str) -> bool {
     ALL.contains(&id)
@@ -158,6 +161,8 @@ pub trait PowerIo {
     fn default_value(&mut self, personality: &GUID, sub: &GUID, setting: &GUID) -> Result<u32, String>;
     fn write(&mut self, scheme: &GUID, sub: &GUID, setting: &GUID, value: u32) -> Result<(), String>;
     fn activate(&mut self, scheme: &GUID) -> Result<(), String>;
+    /// Whether Windows still lists this power plan. Err: it couldn't be told.
+    fn plan_exists(&mut self, scheme: &GUID) -> Result<bool, String>;
 }
 
 pub struct WinPower;
@@ -223,6 +228,37 @@ impl PowerIo for WinPower {
         } else {
             Err(format!("Windows didn't re-apply the power plan (error {r})"))
         }
+    }
+
+    fn plan_exists(&mut self, scheme: &GUID) -> Result<bool, String> {
+        use windows_sys::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+        use windows_sys::Win32::System::Power::{PowerEnumerate, ACCESS_SCHEME};
+        for index in 0..4096u32 {
+            let mut g: GUID = GUID { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
+            let mut size = std::mem::size_of::<GUID>() as u32;
+            // SAFETY: `g` is a GUID-sized buffer and `size` says so.
+            let r = unsafe {
+                PowerEnumerate(
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    ACCESS_SCHEME,
+                    index,
+                    &mut g as *mut GUID as *mut u8,
+                    &mut size,
+                )
+            };
+            if r == ERROR_NO_MORE_ITEMS {
+                return Ok(false);
+            }
+            if r != 0 {
+                return Err(format!("Windows didn't list the power plans (error {r})"));
+            }
+            if same(&g, scheme) {
+                return Ok(true);
+            }
+        }
+        Err("Windows listed too many power plans".into())
     }
 }
 
@@ -399,10 +435,17 @@ pub fn revert(
     };
     let current = match io.read(&scheme, &sub, &setting) {
         Ok(v) => v,
-        Err(_) => {
-            // The plan was deleted: its value went with it.
-            done(b);
-            return save(b);
+        Err(e) => {
+            // Only a plan Windows no longer lists has nothing left to restore.
+            // Any other failure (access denied, a busy power service) keeps
+            // the record, so the original is never lost to a passing error.
+            if io.plan_exists(&scheme) == Ok(false) {
+                done(b);
+                return save(b);
+            }
+            return Err(format!(
+                "Windows didn't return this setting ({e}), so nothing was restored. Revert will try again."
+            ));
         }
     };
     if current != rec.written {
@@ -894,6 +937,14 @@ pub fn tcp_revert(
         })?;
     }
     let current = io.read()?;
+    // Windows always has the Internet template. Without it the read came back
+    // empty (the query found nothing, or its errors were silenced), not
+    // proof that the settings are gone: the record is kept for a retry.
+    if !current.iter().any(|x| x.name.eq_ignore_ascii_case("Internet")) {
+        return Err("Windows didn't report its Internet TCP settings, so nothing was restored. Revert will try \
+                    again."
+            .into());
+    }
     let mut kept = Vec::new();
     let mut todo = Vec::new();
     for c in &rec.changes {
@@ -934,6 +985,573 @@ pub fn tcp_revert(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Network offloads (0.9.0, network plan "Restore offload defaults")
+// ---------------------------------------------------------------------------
+//
+// Checksum and large-send offloads that a tweak pack set to "0" on the wired
+// adapter carrying the internet connection, where the driver's own default
+// has them on. Only the keywords in [`STATIC_OFFLOADS`], only that adapter,
+// and only back to the default its driver declares (`Ndi\Params\<keyword>`
+// `default`), never "on" in general. The values live in the adapter's driver
+// key (Control\Class\{4d36e972-...}\NNNN); the adapter is then restarted so
+// the driver reads them, which drops the connection for a few seconds, so
+// nothing is changed (or undone) while Windows reports a full-screen game in
+// front (the only game signal Warden reads); the user is asked to close games.
+//
+// Backup: `Backup.extras["correction.fix_nic_offloads"]` with the adapter and
+// each keyword's exact original value and registry type, plus the usual
+// empty marker. Revert only ever writes "0" to one of these keywords in a
+// network adapter's driver key, so an edited backup file can't make it write
+// anything else (audit S1).
+
+/// Checksum and large-send offloads: the standard NDIS keywords Microsoft's
+/// low-latency guidance says to keep on ("Enable static offloads").
+pub const STATIC_OFFLOADS: [&str; 7] = [
+    "*IPChecksumOffloadIPv4",
+    "*TCPChecksumOffloadIPv4",
+    "*TCPChecksumOffloadIPv6",
+    "*UDPChecksumOffloadIPv4",
+    "*UDPChecksumOffloadIPv6",
+    "*LsoV2IPv4",
+    "*LsoV2IPv6",
+];
+
+/// One offload to put back: its keyword and the driver's default value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OffloadFix {
+    pub keyword: &'static str,
+    pub default: String,
+}
+
+/// The canonical keyword for `k` (any case), if it is one Warden changes.
+fn offload_keyword(k: &str) -> Option<&'static str> {
+    STATIC_OFFLOADS.iter().copied().find(|s| s.eq_ignore_ascii_case(k))
+}
+
+/// The NDIS values that mean "on" for these keywords (checksum offloads: 1 Tx,
+/// 2 Rx, 3 Rx and Tx; large send: 1).
+fn offload_on_value(v: &str) -> bool {
+    matches!(v, "1" | "2" | "3")
+}
+
+/// Pure: the offloads to put back on `nic`. A keyword from
+/// [`STATIC_OFFLOADS`] counts only when it is set to "0" in the adapter's key
+/// and the driver declares a default that turns it on (and, when the driver
+/// lists its choices, is one of them). Anything else is left alone.
+pub fn offload_plan(nic: &crate::hw::NicFacts) -> Vec<OffloadFix> {
+    STATIC_OFFLOADS
+        .iter()
+        .filter_map(|&k| {
+            let p = nic.prop(k)?;
+            if p.value.as_deref().map(str::trim) != Some("0") {
+                return None;
+            }
+            let d = p.default.as_deref()?.trim();
+            if !offload_on_value(d) || (!p.options.is_empty() && !p.offers(d)) {
+                return None;
+            }
+            Some(OffloadFix { keyword: k, default: d.to_string() })
+        })
+        .collect()
+}
+
+/// One offload Warden changed: the exact value before and the value written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffloadChange {
+    pub keyword: String,
+    pub original: RegValue,
+    pub written: RegValue,
+}
+
+/// The offload backup: the adapter (its driver key and id) and each change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffloadRecord {
+    pub guid: String,
+    pub class_path: String,
+    /// The adapter's name, for messages only.
+    pub adapter: String,
+    pub changes: Vec<OffloadChange>,
+}
+
+/// Pure: does a registry value read as `n` (text "0" or the number 0)?
+fn reg_is(v: &RegValue, n: &str) -> bool {
+    match v {
+        RegValue::Sz(s) => s.trim() == n,
+        RegValue::Dword(d) => d.to_string() == n,
+    }
+}
+
+/// Pure: `n` in the registry type of `like` (the type the driver key uses).
+fn reg_like(like: &RegValue, n: &str) -> Result<RegValue, String> {
+    Ok(match like {
+        RegValue::Sz(_) => RegValue::Sz(n.to_string()),
+        RegValue::Dword(_) => RegValue::Dword(n.parse().map_err(|_| format!("\"{n}\" isn't a number"))?),
+    })
+}
+
+/// Pure: the changes for `plan`, from the exact values read just now (in the
+/// same order). Each must still be "0"; the default is written in the same
+/// registry type.
+pub fn offload_changes(plan: &[OffloadFix], originals: &[Option<RegValue>]) -> Result<Vec<OffloadChange>, String> {
+    if plan.len() != originals.len() {
+        return Err("The adapter's settings changed while Warden read them".into());
+    }
+    plan.iter()
+        .zip(originals)
+        .map(|(f, o)| match o {
+            Some(v) if reg_is(v, "0") => Ok(OffloadChange {
+                keyword: f.keyword.to_string(),
+                original: v.clone(),
+                written: reg_like(v, &f.default)?,
+            }),
+            _ => Err(format!("{} changed while Warden read it, so nothing was changed", f.keyword)),
+        })
+        .collect()
+}
+
+/// Pure: a network adapter's driver key (`NET_CLASS\NNNN`).
+fn adapter_key_ok(path: &str) -> bool {
+    crate::tweaks::child_of(path, crate::hw::NET_CLASS)
+        .is_some_and(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Pure: may this backup be restored? Only "0" (as text or a number) back to
+/// one of [`STATIC_OFFLOADS`] in a network adapter's driver key, over a value
+/// that turns it on in the same type. Anything else means the file was edited.
+pub fn offload_record_ok(r: &OffloadRecord) -> Result<(), String> {
+    if !adapter_key_ok(&r.class_path) || !crate::tweaks::is_braced_guid(&r.guid) {
+        return Err("The offload backup names something other than a network adapter".into());
+    }
+    if r.changes.is_empty() {
+        return Err("The offload backup lists no settings".into());
+    }
+    for c in &r.changes {
+        let same_type = matches!(
+            (&c.original, &c.written),
+            (RegValue::Sz(_), RegValue::Sz(_)) | (RegValue::Dword(_), RegValue::Dword(_))
+        );
+        let written_on = match &c.written {
+            RegValue::Sz(s) => offload_on_value(s.trim()),
+            RegValue::Dword(d) => offload_on_value(&d.to_string()),
+        };
+        if offload_keyword(&c.keyword).is_none() || !reg_is(&c.original, "0") || !same_type || !written_on {
+            return Err(format!("The offload backup lists a value Warden never writes ({})", c.keyword));
+        }
+    }
+    Ok(())
+}
+
+pub fn offload_record(b: &Backup) -> Option<OffloadRecord> {
+    serde_json::from_str(b.extras.get(&extra_key(OFFLOADS))?).ok()
+}
+
+/// The adapter, its driver keys and the PC (real in Warden, a map in tests).
+pub trait OffloadIo {
+    /// The wired adapter that carries the internet connection, if there is one.
+    fn internet_adapter(&mut self) -> Result<Option<crate::hw::NicFacts>, String>;
+    /// The adapter id (NetCfgInstanceId) in a driver key; None when the key is gone.
+    fn instance_id(&mut self, class_path: &str) -> Result<Option<String>, String>;
+    fn read(&mut self, class_path: &str, keyword: &str) -> Result<Option<RegValue>, String>;
+    /// Write into the existing driver key (never creates it).
+    fn write(&mut self, class_path: &str, keyword: &str, value: &RegValue) -> Result<(), String>;
+    /// Restart the adapter so its driver reads the values (a short disconnect).
+    fn restart(&mut self, guid: &str) -> Result<(), String>;
+    /// A game that seems to be running now, named for the message.
+    fn game_running(&mut self) -> Option<String>;
+}
+
+pub struct WinOffloads;
+
+impl OffloadIo for WinOffloads {
+    fn internet_adapter(&mut self) -> Result<Option<crate::hw::NicFacts>, String> {
+        let Some(guid) = crate::probe::net::internet_wired_guid()? else { return Ok(None) };
+        Ok(crate::hw::read_nics()?.into_iter().find(|n| n.guid.eq_ignore_ascii_case(&guid) && !n.wireless))
+    }
+    fn instance_id(&mut self, class_path: &str) -> Result<Option<String>, String> {
+        Ok(match crate::backup::read_value("HKLM", class_path, "NetCfgInstanceId")? {
+            Some(RegValue::Sz(s)) => Some(s),
+            _ => None,
+        })
+    }
+    fn read(&mut self, class_path: &str, keyword: &str) -> Result<Option<RegValue>, String> {
+        crate::backup::read_value_exact("HKLM", class_path, keyword)
+    }
+    fn write(&mut self, class_path: &str, keyword: &str, value: &RegValue) -> Result<(), String> {
+        crate::backup::write_existing_value("HKLM", class_path, keyword, value)
+    }
+    fn restart(&mut self, guid: &str) -> Result<(), String> {
+        crate::util::powershell_timeout(&restart_script(guid)?, std::time::Duration::from_secs(90)).map(drop)
+    }
+    fn game_running(&mut self) -> Option<String> {
+        crate::util::game_running()
+    }
+}
+
+/// Pure: the script that restarts one adapter, found by its id (checked to be
+/// a GUID, so nothing else reaches PowerShell). A disabled adapter is left
+/// disabled: its driver reads the values when it's turned on.
+fn restart_script(guid: &str) -> Result<String, String> {
+    if !crate::tweaks::is_braced_guid(guid) {
+        return Err("Not a network adapter id".into());
+    }
+    Ok(format!(
+        "$a = @(Get-NetAdapter -ErrorAction Stop | Where-Object {{ $_.InterfaceGuid -eq '{guid}' }}); \
+         if ($a.Count -ne 1) {{ throw 'Windows did not find the adapter' }}; \
+         if ($a[0].Status -ne 'Disabled') {{ Restart-NetAdapter -InputObject $a[0] -Confirm:$false -ErrorAction Stop }}"
+    ))
+}
+
+/// What Warden says when a game seems to be running.
+pub fn game_refusal(game: &str) -> String {
+    format!(
+        "{game} seems to be running, so Warden changed nothing. This restarts the network adapter, which drops \
+         the connection for a few seconds: close the game first."
+    )
+}
+
+/// Applied when the internet adapter has no offload to put back, NotApplied
+/// when it has one, Unsupported when no wired adapter carries the internet
+/// connection. While the adapter can't be seen (for example during its
+/// restart), a change Warden made is judged from its own driver key.
+pub fn offloads_status(io: &mut impl OffloadIo, b: &Backup) -> crate::tweaks::Status {
+    use crate::tweaks::Status;
+    match io.internet_adapter() {
+        Ok(Some(nic)) if offload_plan(&nic).is_empty() => Status::Applied,
+        Ok(Some(_)) => Status::NotApplied,
+        Ok(None) => record_status(io, b).unwrap_or(Status::Unsupported),
+        Err(_) => record_status(io, b).unwrap_or(Status::Unknown),
+    }
+}
+
+/// Status from the driver key Warden changed: NotApplied when a recorded
+/// offload is "0" again. None without a record.
+fn record_status(io: &mut impl OffloadIo, b: &Backup) -> Option<crate::tweaks::Status> {
+    use crate::tweaks::Status;
+    let r = offload_record(b)?;
+    let mut off = false;
+    for c in &r.changes {
+        let Some(kw) = offload_keyword(&c.keyword) else { return Some(Status::Unknown) };
+        match io.read(&r.class_path, kw) {
+            Ok(v) => off |= v.is_some_and(|v| reg_is(&v, "0")),
+            Err(_) => return Some(Status::Unknown),
+        }
+    }
+    Some(if off { Status::NotApplied } else { Status::Applied })
+}
+
+/// Labels for History: "TCP Checksum Offload (IPv4): Disabled".
+fn describe_offloads(nic: &crate::hw::NicFacts, plan: &[OffloadFix], value: impl Fn(&OffloadFix) -> String) -> String {
+    let parts: Vec<String> = plan
+        .iter()
+        .map(|f| {
+            let p = nic.prop(f.keyword);
+            let label = p.and_then(|p| p.label.clone()).unwrap_or_else(|| f.keyword.trim_start_matches('*').into());
+            let v = value(f);
+            let shown = p.and_then(|p| p.options.iter().find(|(k, _)| *k == v)).map(|(_, l)| l.clone()).unwrap_or(v);
+            format!("{label}: {shown}")
+        })
+        .collect();
+    format!("{}: {}", nic.description, parts.join("; "))
+}
+
+/// A finished offload apply: History's descriptions. Only returned once the
+/// adapter restarted with the new values (otherwise they were put back).
+#[derive(Debug, PartialEq, Eq)]
+pub struct OffloadApplied {
+    pub original: String,
+    pub new_value: String,
+}
+
+/// Restart the adapter, then check that its driver key still holds `expect`
+/// (the driver reads its values while it starts).
+fn restart_and_check(
+    io: &mut impl OffloadIo,
+    guid: &str,
+    class_path: &str,
+    expect: &[(&str, &RegValue)],
+) -> Result<(), String> {
+    io.restart(guid)?;
+    for (kw, v) in expect {
+        let now = io.read(class_path, kw)?;
+        if now.as_ref() != Some(*v) {
+            return Err(format!(
+                "Windows reports {kw} as {} after the adapter restarted",
+                crate::backup::describe_value(now.as_ref())
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Write each value and read it back; the failures (none when all of them
+/// read back exactly, type included).
+fn write_checked(io: &mut impl OffloadIo, class_path: &str, values: &[(&str, &RegValue)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (kw, v) in values {
+        match io.write(class_path, kw, v).and_then(|_| io.read(class_path, kw)) {
+            Ok(Some(now)) if now == **v => {}
+            Ok(now) => errors.push(format!("{kw} reads {}", crate::backup::describe_value(now.as_ref()))),
+            Err(e) => errors.push(format!("{kw}: {e}")),
+        }
+    }
+    errors
+}
+
+/// Put the flagged offloads on the internet adapter back to the driver's
+/// defaults, then restart the adapter. None when there's nothing to change.
+pub fn offloads_apply(
+    io: &mut impl OffloadIo,
+    b: &mut Backup,
+    mut save: impl FnMut(&Backup) -> Result<(), String>,
+) -> Result<Option<OffloadApplied>, String> {
+    if let Some(g) = io.game_running() {
+        return Err(game_refusal(&g));
+    }
+    let Some(nic) = io.internet_adapter()? else { return Ok(None) };
+    let plan = offload_plan(&nic);
+    if plan.is_empty() {
+        return Ok(None);
+    }
+    if !adapter_key_ok(&nic.class_path) || !crate::tweaks::is_braced_guid(&nic.guid) {
+        return Err("Windows reported an adapter key Warden doesn't change".into());
+    }
+    let mut originals = Vec::new();
+    for f in &plan {
+        originals.push(io.read(&nic.class_path, f.keyword)?);
+    }
+    let changes = offload_changes(&plan, &originals)?;
+
+    // First write wins: an earlier record keeps its originals.
+    let mut earlier = offload_record(b);
+    if let Some(r) = &earlier {
+        let same = r.guid.eq_ignore_ascii_case(&nic.guid) && r.class_path.eq_ignore_ascii_case(&nic.class_path);
+        // A stale record: its driver key is gone or now belongs to another
+        // adapter (a driver reinstall gives the adapter a new key). Revert
+        // would only forget it, so it's dropped and this starts fresh. An
+        // edited record, or one whose key still belongs to its adapter, stays.
+        if !same
+            && offload_record_ok(r).is_ok()
+            && !io.instance_id(&r.class_path)?.is_some_and(|id| id.eq_ignore_ascii_case(&r.guid))
+        {
+            earlier = None;
+        }
+    }
+    let mut rec = match &earlier {
+        Some(r) if r.guid.eq_ignore_ascii_case(&nic.guid) && r.class_path.eq_ignore_ascii_case(&nic.class_path) => {
+            r.clone()
+        }
+        Some(r) => {
+            return Err(format!(
+                "Warden already changed the offloads of another adapter ({}). Revert that first.",
+                r.adapter
+            ))
+        }
+        None => OffloadRecord {
+            guid: nic.guid.clone(),
+            class_path: nic.class_path.clone(),
+            adapter: nic.description.clone(),
+            changes: Vec::new(),
+        },
+    };
+    for c in &changes {
+        match rec.changes.iter_mut().find(|e| e.keyword.eq_ignore_ascii_case(&c.keyword)) {
+            Some(e) => e.written = c.written.clone(),
+            None => rec.changes.push(c.clone()),
+        }
+    }
+    b.extras.insert(extra_key(OFFLOADS), serde_json::to_string(&rec).map_err(|e| e.to_string())?);
+    b.tweaks.entry(OFFLOADS.to_string()).or_default();
+    // The backup exists before anything is written.
+    save(b)?;
+
+    let mut done: Vec<(&OffloadFix, &OffloadChange)> = Vec::new();
+    let mut result = Ok(());
+    for (f, c) in plan.iter().zip(&changes) {
+        if let Err(e) = io.write(&nic.class_path, f.keyword, &c.written) {
+            result = Err(format!("{}: {e}", f.keyword));
+            break;
+        }
+        done.push((f, c));
+    }
+    if result.is_ok() {
+        for (f, c) in plan.iter().zip(&changes) {
+            match io.read(&nic.class_path, f.keyword) {
+                Ok(Some(v)) if v == c.written => {}
+                Ok(v) => {
+                    result = Err(format!(
+                        "Windows reports {} as {} after the change",
+                        f.keyword,
+                        crate::backup::describe_value(v.as_ref())
+                    ));
+                    break;
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+    }
+    if let Err(e) = result {
+        // Put back the values found just now (the driver never saw the
+        // others), then drop a record this call made.
+        let errors: Vec<String> =
+            done.iter().filter_map(|(f, c)| io.write(&nic.class_path, f.keyword, &c.original).err()).collect();
+        if earlier.is_none() && errors.is_empty() {
+            b.extras.remove(&extra_key(OFFLOADS));
+            b.tweaks.remove(OFFLOADS);
+            let _ = save(b);
+        }
+        return Err(if errors.is_empty() {
+            format!("{e}. The settings were put back as they were.")
+        } else {
+            format!("{e}. Putting them back also failed ({}); Revert will try again.", errors.join("; "))
+        });
+    }
+    // The driver reads the values when the adapter restarts. If it doesn't
+    // restart (or the values don't survive it), nothing is left half done:
+    // the values found just now are written back and the adapter restarted
+    // again; if they can't be written back, the record stays for Revert.
+    let written: Vec<(&str, &RegValue)> = plan.iter().zip(&changes).map(|(f, c)| (f.keyword, &c.written)).collect();
+    if let Err(e) = restart_and_check(io, &nic.guid, &nic.class_path, &written) {
+        let originals: Vec<(&str, &RegValue)> =
+            plan.iter().zip(&changes).map(|(f, c)| (f.keyword, &c.original)).collect();
+        let errors = write_checked(io, &nic.class_path, &originals);
+        if !errors.is_empty() {
+            // The record (saved before the first write) stays: Revert retries.
+            return Err(format!(
+                "The adapter didn't restart properly ({e}), and putting the previous values back also failed \
+                 ({}). Warden kept its backup, so Revert can try again.",
+                errors.join("; ")
+            ));
+        }
+        // Back as they were: the record goes back to what it was before this call.
+        match &earlier {
+            None => {
+                b.extras.remove(&extra_key(OFFLOADS));
+                b.tweaks.remove(OFFLOADS);
+            }
+            Some(r) => {
+                if let Ok(s) = serde_json::to_string(r) {
+                    b.extras.insert(extra_key(OFFLOADS), s);
+                }
+            }
+        }
+        let _ = save(b);
+        return Err(match restart_and_check(io, &nic.guid, &nic.class_path, &originals) {
+            Ok(()) => format!(
+                "The adapter didn't restart properly ({e}), so Warden put the previous values back. Nothing was \
+                 changed."
+            ),
+            Err(e2) => format!(
+                "The adapter didn't restart properly ({e}), so Warden put the previous values back. Restarting \
+                 the adapter again also failed ({e2}); if the connection doesn't come back, restart the PC."
+            ),
+        });
+    }
+    Ok(Some(OffloadApplied {
+        original: describe_offloads(&nic, &plan, |_| "0".into()),
+        new_value: describe_offloads(&nic, &plan, |f| f.default.clone()),
+    }))
+}
+
+/// Put back the exact values Warden recorded, then restart the adapter (if it
+/// doesn't, Warden's values go back and the record stays, so nothing is left
+/// half done). A value changed after Warden's change is kept (audit C3); an
+/// adapter that is gone, or whose driver key now belongs to another adapter,
+/// has nothing left to restore.
+pub fn offloads_revert(
+    io: &mut impl OffloadIo,
+    b: &mut Backup,
+    mut save: impl FnMut(&Backup) -> Result<(), String>,
+) -> Result<(), String> {
+    let rec = offload_record(b).ok_or("No Warden backup for the network offloads (they weren't changed by Warden)")?;
+    offload_record_ok(&rec)
+        .map_err(|e| format!("{e}. The backup file may have been edited, so Warden didn't restore the offloads."))?;
+    if let Some(g) = io.game_running() {
+        return Err(game_refusal(&g));
+    }
+    let forget = |b: &mut Backup| {
+        b.extras.remove(&extra_key(OFFLOADS));
+        b.tweaks.remove(OFFLOADS);
+    };
+    match io.instance_id(&rec.class_path)? {
+        Some(id) if id.eq_ignore_ascii_case(&rec.guid) => {}
+        _ => {
+            // The adapter was removed (or its key reused): its settings went with it.
+            forget(b);
+            return save(b);
+        }
+    }
+    let mut todo = Vec::new();
+    let mut kept = Vec::new();
+    for c in &rec.changes {
+        let kw = offload_keyword(&c.keyword).ok_or("The offload backup lists an unknown setting")?;
+        match io.read(&rec.class_path, kw)? {
+            Some(v) if v == c.original => {}
+            Some(v) if v == c.written => todo.push((kw, c)),
+            v => kept.push(format!("{kw} ({})", crate::backup::describe_value(v.as_ref()))),
+        }
+    }
+    let errors: Vec<String> = todo
+        .iter()
+        .filter_map(|(kw, c)| io.write(&rec.class_path, kw, &c.original).err().map(|e| format!("{kw}: {e}")))
+        .collect();
+    if !errors.is_empty() {
+        return Err(format!("Some offloads couldn't be restored ({}). Revert will try again.", errors.join("; ")));
+    }
+    for (kw, c) in &todo {
+        let now = io.read(&rec.class_path, kw)?;
+        if now.as_ref() != Some(&c.original) {
+            return Err(format!(
+                "Windows reports {kw} as {} after restoring",
+                crate::backup::describe_value(now.as_ref())
+            ));
+        }
+    }
+    // The record goes only once the adapter restarted with the restored
+    // values. If it doesn't, Warden's values are written back (so the record
+    // still describes the PC) and the adapter restarted again: Revert retries.
+    if !todo.is_empty() {
+        let originals: Vec<(&str, &RegValue)> = todo.iter().map(|(kw, c)| (*kw, &c.original)).collect();
+        if let Err(e) = restart_and_check(io, &rec.guid, &rec.class_path, &originals) {
+            let ours: Vec<(&str, &RegValue)> = todo.iter().map(|(kw, c)| (*kw, &c.written)).collect();
+            let errors = write_checked(io, &rec.class_path, &ours);
+            if !errors.is_empty() {
+                return Err(format!(
+                    "The adapter didn't restart properly ({e}), and putting Warden's values back also failed ({}), \
+                     so some offloads may be restored and others not. Warden kept its backup, so Revert can try \
+                     again.",
+                    errors.join("; ")
+                ));
+            }
+            return Err(match restart_and_check(io, &rec.guid, &rec.class_path, &ours) {
+                Ok(()) => format!(
+                    "The adapter didn't restart properly ({e}), so Warden put its values back and kept its backup. \
+                     Nothing was changed; Revert can try again."
+                ),
+                Err(e2) => format!(
+                    "The adapter didn't restart properly ({e}), so Warden put its values back and kept its backup. \
+                     Restarting the adapter again also failed ({e2}); if the connection doesn't come back, restart \
+                     the PC. Revert can try again."
+                ),
+            });
+        }
+    }
+    forget(b);
+    save(b)?;
+    let mut notes = Vec::new();
+    if !kept.is_empty() {
+        notes.push(format!("Changed after Warden's change, so Warden left them as they are: {}", kept.join("; ")));
+    }
+    if notes.is_empty() {
+        Ok(())
+    } else {
+        Err(notes.join(". "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -950,6 +1568,10 @@ mod tests {
         ignore_writes: bool,
         writes: usize,
         activations: usize,
+        /// A read fails although the plan is still there (access denied).
+        read_fails: bool,
+        /// Windows can't list the plans either.
+        list_fails: bool,
     }
 
     impl Mock {
@@ -970,10 +1592,20 @@ mod tests {
     }
 
     impl PowerIo for Mock {
+        fn plan_exists(&mut self, scheme: &GUID) -> Result<bool, String> {
+            if self.list_fails {
+                return Err("busy".into());
+            }
+            let s = guid_to_string(scheme);
+            Ok(self.values.keys().any(|(k, _)| *k == s))
+        }
         fn active(&mut self) -> Result<GUID, String> {
             self.active.ok_or_else(|| "no plan".into())
         }
         fn read(&mut self, scheme: &GUID, _: &GUID, setting: &GUID) -> Result<u32, String> {
+            if self.read_fails {
+                return Err("access denied".into());
+            }
             self.get(scheme, setting).ok_or_else(|| "missing".into())
         }
         fn default_value(&mut self, _: &GUID, _: &GUID, setting: &GUID) -> Result<u32, String> {
@@ -1158,6 +1790,27 @@ mod tests {
         m.values.clear();
         revert(&mut m, &mut b, BOOST, no_save).unwrap();
         assert!(!has_record(&b, BOOST));
+    }
+
+    #[test]
+    fn a_failed_read_of_a_plan_that_still_exists_keeps_the_original() {
+        let mut m = Mock::plan(CUSTOM, 0, 100, 33);
+        let mut b = Backup::default();
+        apply(&mut m, &mut b, BOOST, no_save).unwrap();
+        m.read_fails = true;
+        let e = revert(&mut m, &mut b, BOOST, no_save).unwrap_err();
+        assert!(e.contains("nothing was restored"), "{e}");
+        assert!(has_record(&b, BOOST), "the original must survive a passing error");
+        // Nor when Windows can't list the plans: only a plan known to be gone is forgotten.
+        m.list_fails = true;
+        assert!(revert(&mut m, &mut b, BOOST, no_save).is_err());
+        assert!(has_record(&b, BOOST));
+        // Once the read works again, Revert restores the original.
+        m.read_fails = false;
+        m.list_fails = false;
+        revert(&mut m, &mut b, BOOST, no_save).unwrap();
+        assert!(!has_record(&b, BOOST));
+        assert_eq!(m.get(&CUSTOM, &BOOST_GUID), Some(0));
     }
 
     #[derive(Default)]
@@ -1531,3 +2184,779 @@ mod network_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod offload_tests {
+    use super::*;
+    use crate::hw::{NicFacts, NicProp};
+    use crate::tweaks::Status;
+    use std::collections::HashMap;
+
+    const GUID: &str = "{0A1B2C3D-0000-4000-8000-00000000ABCD}";
+    const TCP4: &str = "*TCPChecksumOffloadIPv4";
+    const UDP4: &str = "*UDPChecksumOffloadIPv4";
+    const LSO4: &str = "*LsoV2IPv4";
+
+    fn key() -> String {
+        format!(r"{}\0007", crate::hw::NET_CLASS)
+    }
+
+    fn no_save(_: &Backup) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// A driver's declaration of a keyword (Ndi\Params): default and choices.
+    fn param(k: &str, default: Option<&str>, options: &[&str]) -> NicProp {
+        let label = |v: &str| match v {
+            "0" => "Disabled",
+            "1" => "Tx Enabled",
+            "2" => "Rx Enabled",
+            _ => "Rx & Tx Enabled",
+        };
+        NicProp {
+            keyword: k.into(),
+            label: Some(format!("{} label", k.trim_start_matches('*'))),
+            value: None,
+            default: default.map(Into::into),
+            options: options.iter().map(|o| (o.to_string(), label(o).to_string())).collect(),
+        }
+    }
+
+    fn nic(props: Vec<NicProp>) -> NicFacts {
+        NicFacts {
+            guid: GUID.into(),
+            description: "Realtek PCIe GbE Family Controller".into(),
+            class_path: key(),
+            props,
+            ..Default::default()
+        }
+    }
+
+    /// One adapter in memory: the driver's declarations and its driver key,
+    /// read back the way Windows does (the key's values over the defaults).
+    struct FakeNic {
+        params: Vec<NicProp>,
+        values: HashMap<String, RegValue>,
+        present: bool,
+        instance: Option<String>,
+        /// Adapter ids in other driver keys (absent: the key is gone).
+        other_keys: HashMap<String, String>,
+        game: Option<String>,
+        fail_write_of: Option<&'static str>,
+        ignore_writes: bool,
+        /// The next this many restarts fail.
+        fail_restarts: usize,
+        /// Writes of "0" to this keyword fail (putting a tweak pack's value back).
+        fail_zero_write_of: Option<&'static str>,
+        /// Values the driver rewrites when it next restarts.
+        restart_sets: Vec<(&'static str, RegValue)>,
+        restarts: usize,
+        writes: usize,
+    }
+
+    impl FakeNic {
+        /// TCP checksum (IPv4) off as text, large send (IPv4) off as a number,
+        /// UDP checksum (IPv4) on: a typical tweak-pack leftover.
+        fn typical() -> FakeNic {
+            let all = ["0", "1", "2", "3"];
+            let mut values = HashMap::new();
+            values.insert(TCP4.to_string(), RegValue::Sz("0".into()));
+            values.insert(LSO4.to_string(), RegValue::Dword(0));
+            values.insert(UDP4.to_string(), RegValue::Sz("3".into()));
+            FakeNic {
+                params: vec![
+                    param(TCP4, Some("3"), &all),
+                    param(UDP4, Some("3"), &all),
+                    param(LSO4, Some("1"), &["0", "1"]),
+                ],
+                values,
+                present: true,
+                instance: Some(GUID.into()),
+                other_keys: HashMap::new(),
+                game: None,
+                fail_write_of: None,
+                ignore_writes: false,
+                fail_restarts: 0,
+                fail_zero_write_of: None,
+                restart_sets: Vec::new(),
+                restarts: 0,
+                writes: 0,
+            }
+        }
+        fn get(&self, k: &str) -> Option<RegValue> {
+            self.values.get(k).cloned()
+        }
+    }
+
+    impl OffloadIo for FakeNic {
+        fn internet_adapter(&mut self) -> Result<Option<NicFacts>, String> {
+            if !self.present {
+                return Ok(None);
+            }
+            let props = self
+                .params
+                .iter()
+                .map(|p| {
+                    let mut p = p.clone();
+                    p.value = self.values.get(&p.keyword).map(|v| match v {
+                        RegValue::Sz(s) => s.clone(),
+                        RegValue::Dword(d) => d.to_string(),
+                    });
+                    p
+                })
+                .collect();
+            Ok(Some(nic(props)))
+        }
+        fn instance_id(&mut self, path: &str) -> Result<Option<String>, String> {
+            if path == key() {
+                return Ok(self.instance.clone());
+            }
+            Ok(self.other_keys.get(path).cloned())
+        }
+        fn read(&mut self, path: &str, k: &str) -> Result<Option<RegValue>, String> {
+            assert_eq!(path, key(), "only the adapter's own driver key");
+            Ok(self.get(k))
+        }
+        fn write(&mut self, path: &str, k: &str, v: &RegValue) -> Result<(), String> {
+            assert_eq!(path, key(), "only the adapter's own driver key");
+            assert!(STATIC_OFFLOADS.contains(&k), "only offload keywords: {k}");
+            if (self.fail_write_of == Some(k) && !reg_is(v, "0"))
+                || (self.fail_zero_write_of == Some(k) && reg_is(v, "0"))
+            {
+                return Err("access denied".into());
+            }
+            self.writes += 1;
+            if !self.ignore_writes {
+                self.values.insert(k.to_string(), v.clone());
+            }
+            Ok(())
+        }
+        fn restart(&mut self, guid: &str) -> Result<(), String> {
+            assert_eq!(guid, GUID);
+            self.restarts += 1;
+            if self.fail_restarts > 0 {
+                self.fail_restarts -= 1;
+                return Err("the adapter didn't respond".into());
+            }
+            for (k, v) in std::mem::take(&mut self.restart_sets) {
+                self.values.insert(k.to_string(), v);
+            }
+            Ok(())
+        }
+        fn game_running(&mut self) -> Option<String> {
+            self.game.clone()
+        }
+    }
+
+    #[test]
+    fn plan_takes_only_offloads_turned_off_against_an_on_default() {
+        let all = ["0", "1", "2", "3"];
+        let set = |mut p: NicProp, v: &str| {
+            p.value = Some(v.into());
+            p
+        };
+        let n = nic(vec![
+            set(param(TCP4, Some("3"), &all), "0"),
+            set(param(LSO4, Some("1"), &["0", "1"]), " 0 "),
+            // On already, or never set (the driver default applies): left alone.
+            set(param(UDP4, Some("3"), &all), "3"),
+            param("*IPChecksumOffloadIPv4", Some("3"), &all),
+            // The driver's own default is off: nothing to put back.
+            set(param("*TCPChecksumOffloadIPv6", Some("0"), &all), "0"),
+            // A default the driver doesn't offer, or no default: not touched.
+            set(param("*UDPChecksumOffloadIPv6", Some("3"), &["0", "1", "2"]), "0"),
+            set(param("*LsoV2IPv6", None, &["0", "1"]), "0"),
+            // Not an offload Warden changes.
+            set(param("*RSS", Some("1"), &["0", "1"]), "0"),
+        ]);
+        assert_eq!(
+            offload_plan(&n),
+            vec![OffloadFix { keyword: TCP4, default: "3".into() }, OffloadFix { keyword: LSO4, default: "1".into() }]
+        );
+        // A driver that lists no choices: a default that turns it on still counts,
+        // anything else doesn't.
+        let n = nic(vec![set(param(TCP4, Some("3"), &[]), "0"), set(param(LSO4, Some("9"), &[]), "0")]);
+        assert_eq!(offload_plan(&n), vec![OffloadFix { keyword: TCP4, default: "3".into() }]);
+    }
+
+    #[test]
+    fn changes_keep_each_value_and_its_registry_type() {
+        let plan =
+            vec![OffloadFix { keyword: TCP4, default: "3".into() }, OffloadFix { keyword: LSO4, default: "1".into() }];
+        let c = offload_changes(&plan, &[Some(RegValue::Sz("0".into())), Some(RegValue::Dword(0))]).unwrap();
+        assert_eq!(
+            c,
+            vec![
+                OffloadChange {
+                    keyword: TCP4.into(),
+                    original: RegValue::Sz("0".into()),
+                    written: RegValue::Sz("3".into())
+                },
+                OffloadChange { keyword: LSO4.into(), original: RegValue::Dword(0), written: RegValue::Dword(1) },
+            ]
+        );
+        // Changed between the two reads, or gone: nothing.
+        assert!(offload_changes(&plan, &[Some(RegValue::Sz("3".into())), Some(RegValue::Dword(0))]).is_err());
+        assert!(offload_changes(&plan, &[None, Some(RegValue::Dword(0))]).is_err());
+        assert!(offload_changes(&plan, &[Some(RegValue::Dword(0))]).is_err());
+    }
+
+    fn good_record() -> OffloadRecord {
+        OffloadRecord {
+            guid: GUID.into(),
+            class_path: key(),
+            adapter: "x".into(),
+            changes: vec![
+                OffloadChange {
+                    keyword: TCP4.into(),
+                    original: RegValue::Sz("0".into()),
+                    written: RegValue::Sz("3".into()),
+                },
+                OffloadChange { keyword: LSO4.into(), original: RegValue::Dword(0), written: RegValue::Dword(1) },
+            ],
+        }
+    }
+
+    #[test]
+    fn only_records_warden_could_have_made_are_restored() {
+        assert_eq!(offload_record_ok(&good_record()), Ok(()));
+        let bad: &[fn(&mut OffloadRecord)] = &[
+            |r| r.class_path = format!(r"{}\0007\Ndi", crate::hw::NET_CLASS),
+            |r| r.class_path = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters".into(),
+            |r| r.class_path = format!(r"{}\00x7", crate::hw::NET_CLASS),
+            |r| r.guid = "{x'; calc; '}".into(),
+            |r| r.changes.clear(),
+            |r| r.changes[0].keyword = "*RSS".into(),
+            |r| r.changes[0].original = RegValue::Sz("1".into()),
+            |r| r.changes[0].original = RegValue::Sz("0 & del".into()),
+            |r| r.changes[0].written = RegValue::Sz("0".into()),
+            |r| r.changes[0].written = RegValue::Sz("9".into()),
+            |r| r.changes[1].written = RegValue::Sz("1".into()),
+        ];
+        for (i, edit) in bad.iter().enumerate() {
+            let mut r = good_record();
+            edit(&mut r);
+            assert!(offload_record_ok(&r).is_err(), "edit {i} accepted: {r:?}");
+        }
+    }
+
+    #[test]
+    fn apply_sets_the_driver_defaults_and_revert_restores_exactly() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        let mut b = Backup::default();
+        assert_eq!(offloads_status(&mut io, &b), Status::NotApplied);
+        let done = offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
+        assert_eq!(
+            done.original,
+            "Realtek PCIe GbE Family Controller: TCPChecksumOffloadIPv4 label: Disabled; LsoV2IPv4 label: Disabled"
+        );
+        assert_eq!(
+            done.new_value,
+            "Realtek PCIe GbE Family Controller: TCPChecksumOffloadIPv4 label: Rx & Tx Enabled; LsoV2IPv4 label: Tx \
+             Enabled"
+        );
+        // The driver's own defaults, in the type each value had; nothing else touched.
+        assert_eq!(io.get(TCP4), Some(RegValue::Sz("3".into())));
+        assert_eq!(io.get(LSO4), Some(RegValue::Dword(1)));
+        assert_eq!(io.get(UDP4), Some(RegValue::Sz("3".into())));
+        assert_eq!(io.restarts, 1, "the adapter restarts so the driver reads them");
+        assert!(b.has(OFFLOADS));
+        let rec = offload_record(&b).unwrap();
+        assert_eq!((rec.guid.as_str(), rec.class_path.as_str()), (GUID, key().as_str()));
+        assert_eq!(rec.changes, good_record().changes, "exact originals and the values written");
+        assert_eq!(offloads_status(&mut io, &b), Status::Applied);
+
+        // Nothing left to change: no write, no restart.
+        assert_eq!(offloads_apply(&mut io, &mut b, no_save).unwrap(), None);
+        assert_eq!((io.writes, io.restarts), (2, 1));
+
+        offloads_revert(&mut io, &mut b, no_save).unwrap();
+        assert_eq!(io.values, start, "every value exactly as before, types included");
+        assert_eq!(io.restarts, 2);
+        assert!(offload_record(&b).is_none() && !b.has(OFFLOADS));
+        assert_eq!(offloads_status(&mut io, &b), Status::NotApplied);
+        assert!(offloads_revert(&mut io, &mut b, no_save).is_err(), "nothing left to restore");
+    }
+
+    #[test]
+    fn nothing_changes_while_a_game_runs() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        io.game = Some("game.exe".into());
+        let mut b = Backup::default();
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("game.exe") && e.contains("close the game first") && e.contains("few seconds"), "{e}");
+        assert_eq!((io.writes, io.restarts), (0, 0));
+        assert!(offload_record(&b).is_none());
+        // Undo waits too: the values and the backup stay.
+        io.game = None;
+        offloads_apply(&mut io, &mut b, no_save).unwrap();
+        io.game = Some("A full-screen game or program".into());
+        let applied = io.values.clone();
+        assert!(offloads_revert(&mut io, &mut b, no_save).unwrap_err().contains("A full-screen game or program"));
+        assert_eq!(io.values, applied);
+        assert!(offload_record(&b).is_some());
+        io.game = None;
+        offloads_revert(&mut io, &mut b, no_save).unwrap();
+        assert_eq!(io.values, start);
+    }
+
+    #[test]
+    fn failed_or_unverified_writes_put_everything_back() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        io.fail_write_of = Some(LSO4);
+        let mut b = Backup::default();
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("access denied") && e.contains("put back"), "{e}");
+        assert_eq!(io.values, start, "the first value written is put back");
+        assert_eq!(io.restarts, 0, "nothing for the driver to read");
+        assert!(offload_record(&b).is_none() && !b.has(OFFLOADS));
+        // Writes that report success but change nothing: not reported as done.
+        let mut io = FakeNic::typical();
+        io.ignore_writes = true;
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("after the change"), "{e}");
+        assert!(offload_record(&b).is_none() && io.restarts == 0);
+    }
+
+    #[test]
+    fn the_backup_is_saved_before_any_write() {
+        let mut io = FakeNic::typical();
+        let mut b = Backup::default();
+        let e = offloads_apply(&mut io, &mut b, |_| Err("disk full".into())).unwrap_err();
+        assert_eq!(e, "disk full");
+        assert_eq!((io.writes, io.restarts), (0, 0));
+    }
+
+    #[test]
+    fn revert_keeps_a_value_changed_after_warden() {
+        let mut io = FakeNic::typical();
+        let mut b = Backup::default();
+        offloads_apply(&mut io, &mut b, no_save).unwrap();
+        io.values.insert(TCP4.into(), RegValue::Sz("1".into())); // the user picked Tx only
+        let e = offloads_revert(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("left them as they are") && e.contains(TCP4), "{e}");
+        assert_eq!(io.get(TCP4), Some(RegValue::Sz("1".into())), "the later choice is kept");
+        assert_eq!(io.get(LSO4), Some(RegValue::Dword(0)), "the rest is restored");
+        assert!(offload_record(&b).is_none());
+    }
+
+    #[test]
+    fn a_removed_or_replaced_adapter_has_nothing_to_restore() {
+        for instance in [None, Some("{0A1B2C3D-0000-4000-8000-000000000001}".to_string())] {
+            let mut io = FakeNic::typical();
+            let mut b = Backup::default();
+            offloads_apply(&mut io, &mut b, no_save).unwrap();
+            io.instance = instance.clone();
+            let writes = io.writes;
+            offloads_revert(&mut io, &mut b, no_save).unwrap();
+            assert_eq!(io.writes, writes, "{instance:?}: another adapter's key is never written");
+            assert!(offload_record(&b).is_none());
+        }
+    }
+
+    #[test]
+    fn an_edited_backup_is_never_written() {
+        let mut io = FakeNic::typical();
+        let mut b = Backup::default();
+        let mut rec = good_record();
+        rec.changes[0].original = RegValue::Sz("2".into());
+        b.extras.insert(extra_key(OFFLOADS), serde_json::to_string(&rec).unwrap());
+        b.tweaks.entry(OFFLOADS.to_string()).or_default();
+        let e = offloads_revert(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("may have been edited"), "{e}");
+        assert_eq!((io.writes, io.restarts), (0, 0));
+    }
+
+    #[test]
+    fn a_failed_adapter_restart_puts_the_previous_values_back() {
+        // Fails once (the second restart, with the old values, works) or twice.
+        for failures in [1, 2] {
+            let mut io = FakeNic::typical();
+            let start = io.values.clone();
+            io.fail_restarts = failures;
+            let mut b = Backup::default();
+            let mut saved = Vec::new();
+            let e = offloads_apply(&mut io, &mut b, |b| {
+                saved.push(offload_record(b));
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(e.contains("didn't restart") && e.contains("put the previous values back"), "{e}");
+            assert!(e.contains("the adapter didn't respond"), "the reason is shown: {e}");
+            if failures == 1 {
+                assert!(e.contains("Nothing was changed"), "{e}");
+            } else {
+                assert!(e.contains("also failed") && e.contains("restart the PC"), "{e}");
+            }
+            assert_eq!(io.values, start, "every value back exactly, types included");
+            assert_eq!(io.restarts, 2, "restarted again with the previous values");
+            assert!(offload_record(&b).is_none() && !b.has(OFFLOADS), "nothing changed, nothing to revert");
+            assert_eq!(saved.len(), 2, "saved before the first write, then without the record");
+            assert!(saved[0].is_some() && saved[1].is_none());
+            // Once the adapter restarts, the correction works.
+            offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
+            assert!(offload_record(&b).is_some());
+        }
+    }
+
+    #[test]
+    fn values_the_restart_doesnt_keep_are_put_back() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        io.restart_sets = vec![(TCP4, RegValue::Sz("0".into()))];
+        let mut b = Backup::default();
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("after the adapter restarted") && e.contains("put the previous values back"), "{e}");
+        assert_eq!(io.values, start);
+        assert_eq!(io.restarts, 2);
+        assert!(offload_record(&b).is_none());
+    }
+
+    #[test]
+    fn a_failed_put_back_after_a_failed_restart_keeps_the_record() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        io.fail_restarts = 1;
+        io.fail_zero_write_of = Some(LSO4);
+        let mut b = Backup::default();
+        let mut saved = Vec::new();
+        let e = offloads_apply(&mut io, &mut b, |b| {
+            saved.push(offload_record(b));
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(e.contains("also failed") && e.contains("kept its backup") && e.contains("Revert"), "{e}");
+        assert_eq!(io.get(TCP4), Some(RegValue::Sz("0".into())), "what could be put back was");
+        assert_eq!(io.get(LSO4), Some(RegValue::Dword(1)));
+        assert_eq!(io.restarts, 1, "no restart into a half-restored state");
+        assert_eq!(offload_record(&b).unwrap().changes, good_record().changes, "the record stays");
+        assert!(b.has(OFFLOADS));
+        assert_eq!(saved.len(), 1, "the record saved before the first write is never dropped");
+        assert_eq!(saved[0].as_ref().unwrap().changes, good_record().changes);
+        // Revert finishes the job.
+        io.fail_zero_write_of = None;
+        offloads_revert(&mut io, &mut b, no_save).unwrap();
+        assert_eq!(io.values, start);
+        assert!(offload_record(&b).is_none());
+    }
+
+    #[test]
+    fn a_rolled_back_reapply_keeps_the_earlier_record() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        let mut b = Backup::default();
+        offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
+        let first = offload_record(&b).unwrap();
+        io.values.insert(LSO4.into(), RegValue::Dword(0)); // a tweak pack ran again
+        io.fail_restarts = 1;
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("put the previous values back"), "{e}");
+        assert_eq!(io.get(LSO4), Some(RegValue::Dword(0)));
+        assert_eq!(io.get(TCP4), Some(RegValue::Sz("3".into())), "the earlier change is untouched");
+        assert_eq!(offload_record(&b).unwrap(), first, "the earlier record, as it was");
+        offloads_revert(&mut io, &mut b, no_save).unwrap();
+        assert_eq!(io.values, start);
+    }
+
+    #[test]
+    fn a_failed_restart_during_revert_keeps_warden_values_and_the_record() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        let mut b = Backup::default();
+        offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
+        let applied = io.values.clone();
+        let rec = offload_record(&b).unwrap();
+        for failures in [1, 2] {
+            io.fail_restarts = failures;
+            let restarts = io.restarts;
+            let mut saved = 0;
+            let e = offloads_revert(&mut io, &mut b, |_| {
+                saved += 1;
+                Ok(())
+            })
+            .unwrap_err();
+            assert!(e.contains("didn't restart") && e.contains("kept its backup") && e.contains("Revert can"), "{e}");
+            if failures == 2 {
+                assert!(e.contains("restart the PC"), "{e}");
+            }
+            assert_eq!(io.values, applied, "Warden's values, exactly as the record says");
+            assert_eq!(io.restarts, restarts + 2);
+            assert_eq!(offload_record(&b).unwrap(), rec, "the record stays");
+            assert_eq!(saved, 0, "the backup file still has it");
+        }
+        offloads_revert(&mut io, &mut b, no_save).unwrap();
+        assert_eq!(io.values, start);
+        assert!(offload_record(&b).is_none());
+    }
+
+    #[test]
+    fn a_failed_put_back_during_revert_keeps_the_record_and_revert_retries() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        let mut b = Backup::default();
+        offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
+        io.fail_restarts = 1;
+        io.fail_write_of = Some(LSO4); // Warden's value can't go back
+        let restarts = io.restarts;
+        let e = offloads_revert(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("also failed") && e.contains("kept its backup"), "{e}");
+        assert_eq!(io.restarts, restarts + 1, "no restart into a half-restored state");
+        assert_eq!(io.get(TCP4), Some(RegValue::Sz("3".into())));
+        assert_eq!(io.get(LSO4), Some(RegValue::Dword(0)));
+        assert!(offload_record(&b).is_some());
+        io.fail_write_of = None;
+        offloads_revert(&mut io, &mut b, no_save).unwrap();
+        assert_eq!(io.values, start);
+        assert!(offload_record(&b).is_none());
+    }
+
+    #[test]
+    fn status_and_ownership_follow_the_adapter() {
+        let mut io = FakeNic::typical();
+        let mut b = Backup::default();
+        io.present = false;
+        assert_eq!(offloads_status(&mut io, &b), Status::Unsupported, "no wired internet adapter");
+        assert_eq!(offloads_apply(&mut io, &mut b, no_save).unwrap(), None);
+        io.present = true;
+        offloads_apply(&mut io, &mut b, no_save).unwrap();
+        // While the adapter restarts it can't be seen: judged from its driver key.
+        io.present = false;
+        assert_eq!(offloads_status(&mut io, &b), Status::Applied);
+        io.values.insert(LSO4.into(), RegValue::Dword(0));
+        assert_eq!(offloads_status(&mut io, &b), Status::NotApplied);
+        // Turned off again and applied again: the first originals are kept.
+        io.present = true;
+        offloads_apply(&mut io, &mut b, no_save).unwrap();
+        assert_eq!(offload_record(&b).unwrap().changes, good_record().changes);
+        // A record for another adapter whose key is still its own: refused
+        // until it's reverted, and that key is never touched.
+        let mut other = good_record();
+        other.guid = "{0A1B2C3D-0000-4000-8000-000000000002}".into();
+        other.class_path = format!(r"{}\0003", crate::hw::NET_CLASS);
+        other.adapter = "Intel(R) Ethernet Controller I226-V".into();
+        io.other_keys.insert(other.class_path.clone(), other.guid.clone());
+        b.extras.insert(extra_key(OFFLOADS), serde_json::to_string(&other).unwrap());
+        io.values.insert(TCP4.into(), RegValue::Sz("0".into()));
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("another adapter") && e.contains("I226-V"), "{e}");
+        assert_eq!(offload_record(&b).unwrap(), other, "kept");
+    }
+
+    #[test]
+    fn a_stale_record_after_a_driver_reinstall_is_dropped() {
+        // Same adapter id, but Warden's record names its old driver key.
+        let mut old = good_record();
+        old.class_path = format!(r"{}\0003", crate::hw::NET_CLASS);
+        old.adapter = "Realtek PCIe GbE Family Controller".into();
+        let another = "{0A1B2C3D-0000-4000-8000-000000000002}".to_string();
+        // The old key is gone, or now belongs to another adapter: Revert would
+        // only forget it, so Apply starts fresh on the new key.
+        for old_key_owner in [None, Some(another.clone())] {
+            let mut io = FakeNic::typical();
+            if let Some(id) = &old_key_owner {
+                io.other_keys.insert(old.class_path.clone(), id.clone());
+            }
+            let mut b = Backup::default();
+            b.extras.insert(extra_key(OFFLOADS), serde_json::to_string(&old).unwrap());
+            b.tweaks.entry(OFFLOADS.to_string()).or_default();
+            offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
+            let rec = offload_record(&b).unwrap();
+            assert_eq!((rec.guid.as_str(), rec.class_path.clone()), (GUID, key()), "{old_key_owner:?}");
+            assert_eq!(rec.changes, good_record().changes, "this key's own originals");
+            assert_eq!(io.restarts, 1);
+        }
+        // The old key still belongs to this adapter: not stale, refused.
+        let mut io = FakeNic::typical();
+        io.other_keys.insert(old.class_path.clone(), GUID.into());
+        let mut b = Backup::default();
+        b.extras.insert(extra_key(OFFLOADS), serde_json::to_string(&old).unwrap());
+        assert!(offloads_apply(&mut io, &mut b, no_save).unwrap_err().contains("Revert that first"));
+        assert_eq!((io.writes, io.restarts), (0, 0));
+        // An edited record is never dropped.
+        let mut edited = old.clone();
+        edited.changes[0].original = RegValue::Sz("2".into());
+        let mut io = FakeNic::typical();
+        let mut b = Backup::default();
+        b.extras.insert(extra_key(OFFLOADS), serde_json::to_string(&edited).unwrap());
+        assert!(offloads_apply(&mut io, &mut b, no_save).unwrap_err().contains("Revert that first"));
+        assert_eq!(offload_record(&b).unwrap(), edited);
+        assert_eq!((io.writes, io.restarts), (0, 0));
+    }
+
+    #[test]
+    fn only_an_adapter_id_reaches_powershell() {
+        let s = restart_script(GUID).unwrap();
+        assert!(s.contains(&format!("'{GUID}'")) && s.contains("Restart-NetAdapter"), "{s}");
+        assert!(s.contains("-ne 'Disabled'"), "a disabled adapter is never turned on");
+        for bad in ["{x'; Restart-Computer; '}", "Ethernet", "", "0A1B2C3D-0000-4000-8000-00000000ABCD"] {
+            assert!(restart_script(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn game_detection_rules() {
+        use crate::util::game_from;
+        assert_eq!(game_from(true), Some("A full-screen game or program".into()));
+        assert_eq!(game_from(false), None, "nothing but the full-screen state is read");
+    }
+
+    #[test]
+    fn catalogue_entry() {
+        assert!(is_correction(OFFLOADS) && !is_power_value(OFFLOADS));
+        let t = crate::tweaks::all().into_iter().find(|t| t.id == OFFLOADS).unwrap();
+        assert!(t.needs_admin && !t.needs_reboot && t.category == crate::tweaks::Category::Network);
+        assert!(t.description.contains("few seconds") && t.description.contains("close any game first"));
+        assert!(crate::tweaks::drops_connection(OFFLOADS) && !crate::tweaks::drops_connection(TCP_DEFAULTS));
+        assert!(crate::tweaks::LINK_DROP_NOTE.contains("Close any game first"));
+        assert!(!crate::tweaks::per_user(OFFLOADS) && !crate::tweaks::touches_user_hive(OFFLOADS));
+    }
+
+    /// Windows Sandbox only (tests/sandbox/offloads.ps1): the real apply and
+    /// revert, through `tweaks::apply` and `tweaks::revert` as the window and
+    /// the administrator helper run them, on the Sandbox's own network adapter,
+    /// after the script turned some offloads off. Never on a real PC: it
+    /// changes and restarts a network adapter.
+    #[test]
+    #[ignore = "changes and restarts a network adapter; run in Windows Sandbox (tests/sandbox/offloads.ps1)"]
+    fn e2e_offloads_in_sandbox() {
+        let sandbox = std::env::var("USERNAME").is_ok_and(|u| u == "WDAGUtilityAccount")
+            && std::path::Path::new(r"C:\Users\WDAGUtilityAccount").is_dir()
+            && std::env::var("WARDEN_SBX_OFFLOADS").is_ok_and(|v| v == "1");
+        assert!(sandbox, "refused: this is not the Windows Sandbox offloads run, nothing was changed");
+        let _d = crate::util::scratch_data_dir("offloads-e2e");
+        let mut io = WinOffloads;
+        let nic = io.internet_adapter().unwrap().expect("a wired adapter carries the internet connection");
+        println!("ADAPTER {} {} {}", nic.description, nic.guid, nic.class_path);
+        let read_all = |io: &mut WinOffloads| -> Vec<Option<RegValue>> {
+            STATIC_OFFLOADS.iter().map(|k| io.read(&nic.class_path, k).unwrap()).collect()
+        };
+        let before = read_all(&mut io);
+        let plan = offload_plan(&nic);
+        for (k, v) in STATIC_OFFLOADS.iter().zip(&before) {
+            let p = nic.prop(k);
+            println!(
+                "BEFORE {k} = {} (driver default {:?}){}",
+                crate::backup::describe_value(v.as_ref()),
+                p.and_then(|p| p.default.clone()),
+                if plan.iter().any(|f| f.keyword == *k) { " [in plan]" } else { "" }
+            );
+        }
+        assert!(!plan.is_empty(), "the script turned some offloads off first");
+        assert_eq!(crate::tweaks::status(OFFLOADS), Status::NotApplied);
+
+        let r = crate::tweaks::apply(OFFLOADS);
+        println!("APPLY {r:?}");
+        assert!(r.is_ok(), "{r:?}");
+        let after = read_all(&mut io);
+        for ((k, b), a) in STATIC_OFFLOADS.iter().zip(&before).zip(&after) {
+            println!("APPLIED {k} = {}", crate::backup::describe_value(a.as_ref()));
+            match plan.iter().find(|f| f.keyword == *k) {
+                Some(f) => assert_eq!(a.clone(), Some(reg_like(b.as_ref().unwrap(), &f.default).unwrap()), "{k}"),
+                None => assert_eq!(a, b, "{k} untouched"),
+            }
+        }
+        assert_eq!(crate::tweaks::status(OFFLOADS), Status::Applied);
+        assert!(crate::tweaks::has_backup(OFFLOADS));
+        // Let the script check the adapter on its own before the revert.
+        if let Ok(dir) = std::env::var("WARDEN_SBX_SYNC") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::write(dir.join("applied.txt"), "applied").unwrap();
+            let go = dir.join("continue.txt");
+            let start = std::time::Instant::now();
+            while !go.exists() {
+                assert!(start.elapsed().as_secs() < 300, "the script never said to continue");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }
+
+        let r = crate::tweaks::revert(OFFLOADS);
+        println!("REVERT {r:?}");
+        assert!(r.is_ok(), "{r:?}");
+        let end = read_all(&mut io);
+        for (k, e) in STATIC_OFFLOADS.iter().zip(&end) {
+            println!("REVERTED {k} = {}", crate::backup::describe_value(e.as_ref()));
+        }
+        assert_eq!(end, before, "every value and its registry type exactly as before");
+        assert!(!crate::tweaks::has_backup(OFFLOADS));
+        println!("E2E OFFLOADS PASS");
+    }
+
+    /// The real adapter and driver key, but the next `fail` restarts report
+    /// an error without restarting (a test-only stand-in for a driver that
+    /// doesn't come back).
+    struct FailingRestart {
+        fail: usize,
+    }
+
+    impl OffloadIo for FailingRestart {
+        fn internet_adapter(&mut self) -> Result<Option<NicFacts>, String> {
+            WinOffloads.internet_adapter()
+        }
+        fn instance_id(&mut self, class_path: &str) -> Result<Option<String>, String> {
+            WinOffloads.instance_id(class_path)
+        }
+        fn read(&mut self, class_path: &str, keyword: &str) -> Result<Option<RegValue>, String> {
+            WinOffloads.read(class_path, keyword)
+        }
+        fn write(&mut self, class_path: &str, keyword: &str, value: &RegValue) -> Result<(), String> {
+            WinOffloads.write(class_path, keyword, value)
+        }
+        fn restart(&mut self, guid: &str) -> Result<(), String> {
+            if self.fail > 0 {
+                self.fail -= 1;
+                return Err("forced test failure".into());
+            }
+            WinOffloads.restart(guid)
+        }
+        fn game_running(&mut self) -> Option<String> {
+            None
+        }
+    }
+
+    /// Windows Sandbox only (tests/sandbox/offloads.ps1, after the round
+    /// trip): the adapter restart fails once during apply, then once during
+    /// revert. Each time the real driver key must end exactly as it was before
+    /// that step, with the record dropped (apply) or kept (revert).
+    #[test]
+    #[ignore = "changes and restarts a network adapter; run in Windows Sandbox (tests/sandbox/offloads.ps1)"]
+    fn e2e_offloads_restart_failure_in_sandbox() {
+        let sandbox = std::env::var("USERNAME").is_ok_and(|u| u == "WDAGUtilityAccount")
+            && std::path::Path::new(r"C:\Users\WDAGUtilityAccount").is_dir()
+            && std::env::var("WARDEN_SBX_OFFLOADS").is_ok_and(|v| v == "1");
+        assert!(sandbox, "refused: this is not the Windows Sandbox offloads run, nothing was changed");
+        let nic = WinOffloads.internet_adapter().unwrap().expect("a wired adapter carries the internet connection");
+        let read_all = || -> Vec<Option<RegValue>> {
+            STATIC_OFFLOADS.iter().map(|k| WinOffloads.read(&nic.class_path, k).unwrap()).collect()
+        };
+        let before = read_all();
+        assert!(!offload_plan(&nic).is_empty(), "the script turned some offloads off first");
+        // A backup in memory only: nothing reaches a backup file.
+        let mut b = Backup::default();
+
+        let e = offloads_apply(&mut FailingRestart { fail: 1 }, &mut b, no_save).unwrap_err();
+        println!("RBAPPLY {e}");
+        assert!(e.contains("forced test failure") && e.contains("put the previous values back"), "{e}");
+        assert!(e.contains("Nothing was changed"), "the second, real restart worked: {e}");
+        assert_eq!(read_all(), before, "apply rolled back: every value and type as before");
+        assert!(offload_record(&b).is_none(), "no record left");
+
+        offloads_apply(&mut WinOffloads, &mut b, no_save).unwrap().unwrap();
+        let applied = read_all();
+        assert_ne!(applied, before);
+        let e = offloads_revert(&mut FailingRestart { fail: 1 }, &mut b, no_save).unwrap_err();
+        println!("RBREVERT {e}");
+        assert!(e.contains("forced test failure") && e.contains("kept its backup"), "{e}");
+        assert_eq!(read_all(), applied, "revert rolled back to Warden's values");
+        assert!(offload_record(&b).is_some(), "the record stays for Revert");
+        offloads_revert(&mut WinOffloads, &mut b, no_save).unwrap();
+        assert_eq!(read_all(), before, "the retried revert restores everything");
+        assert!(offload_record(&b).is_none());
+        println!("E2E OFFLOADS ROLLBACK PASS");
+    }
+}
+
+#[cfg(test)]
+mod adversarial_tests;

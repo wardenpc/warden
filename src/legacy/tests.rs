@@ -1104,3 +1104,31 @@ fn a_07_record_without_a_written_note_is_set_aside_with_an_accurate_reason() {
     assert!(n.contains("The record lists 1 as the value before Warden's change"), "{n}");
     assert!(!b.has("policy_widgets"), "never restored");
 }
+
+/// The older version's set-aside records follow the same rule as the backup
+/// (owner, 2026-12-17): a key twice with different values is damaged (file
+/// kept as it is, one copy made, nothing planned from it); twice with the same
+/// value loads once.
+#[test]
+fn set_aside_records_with_conflicting_duplicate_extras_are_damaged() {
+    let _d = crate::util::scratch_data_dir("pre07-dup-extras");
+    let user = crate::backup::backup_path();
+    let p = legacy_path(&user);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let text = r#"{"version":1,"extras":{"power_plan.previous":"A","power_plan.previous":"B"}}"#;
+    write(&p, text);
+    assert!(load_legacy(&p).is_err());
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), text, "kept as it is");
+    let copies = std::fs::read_dir(p.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("legacy-backup.corrupt-"))
+        .count();
+    assert_eq!(copies, 1, "a recovery copy was saved");
+
+    let same = r#"{"version":1,"extras":{"power_plan.previous":"A","power_plan.previous":"A"}}"#;
+    write(&p, same);
+    let f = load_legacy(&p).unwrap().expect("loads");
+    assert_eq!(f.extras.len(), 1);
+    assert_eq!(f.extras["power_plan.previous"], "A");
+}

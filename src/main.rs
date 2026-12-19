@@ -2,6 +2,8 @@
 
 #[cfg(test)]
 mod admin_roundtrip;
+#[cfg(test)]
+mod adversarial_tests;
 mod audit;
 mod backup;
 mod bench;
@@ -11,6 +13,8 @@ mod crash;
 mod debloat;
 mod display;
 mod display_modes;
+mod dll_hardening;
+mod drift;
 mod driver_history;
 mod drivers;
 mod elevated;
@@ -26,12 +30,16 @@ mod investigate;
 mod knowledge;
 mod legacy;
 mod monitor;
+mod mouse_rate;
 mod net_adapters;
 mod net_bloat;
+mod net_busy;
 mod net_check;
 mod net_dns;
 mod net_history;
 mod net_ping;
+mod net_scanspike;
+mod net_scanwatch;
 mod net_trace;
 mod netreport;
 mod platform;
@@ -48,8 +56,11 @@ mod revert;
 mod safe_fs;
 mod settings;
 mod snapshot;
+#[cfg(feature = "test-instance")]
+mod stage;
 mod startup;
 mod sysinfo;
+mod sysreport;
 mod tray;
 mod tweaks;
 mod ui;
@@ -222,6 +233,9 @@ fn focus_existing_window() {
 }
 
 fn main() -> eframe::Result<()> {
+    // Before anything else can load a DLL by name: System32 only, never the
+    // exe's folder (see dll_hardening). Every mode, the helper included.
+    let _ = dll_hardening::harden();
     let args: Vec<String> = std::env::args().collect();
     // The administrator helper (A2): no window, no single-instance claim (the
     // window that started it holds that), nothing else from this function.
@@ -309,8 +323,52 @@ fn main() -> eframe::Result<()> {
     // still be running), so a relaunch while the box is open brings the box
     // forward; after OK the mutex is released and Warden can start again.
     tray::show_exit_notice();
+    // A window that never opened would otherwise end with no sign at all
+    // (the error only goes to a console nobody sees).
+    if let Err(e) = &result {
+        show_start_failure(&e.to_string());
+    }
     release_single_instance();
     result
+}
+
+/// The message shown when Warden's window couldn't be created (pure).
+fn start_failure_text(err: &str) -> String {
+    let likely = if err.to_lowercase().contains("opengl") {
+        "Windows didn't provide working graphics for the window (OpenGL 2.0 or later). This usually means the \
+         graphics driver is missing or being updated, the PC is used through Remote Desktop, or no display is \
+         active. Install or update your graphics driver, or start Warden on the PC itself with the screen on, \
+         then try again."
+    } else {
+        "Restart the PC and try again. If it keeps happening, report it with the details below."
+    };
+    format!("Warden's window couldn't open, so Warden has closed. Nothing on your PC was changed.\n\n{likely}\n\nDetails: {err}")
+}
+
+fn show_start_failure(err: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
+    let text = util::wide(&start_failure_text(err));
+    let title = util::wide("Warden");
+    // SAFETY: both are NUL-terminated UTF-16 buffers (util::wide) that live
+    // until MessageBoxW returns; a null owner window is allowed.
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND)
+    };
+}
+
+#[cfg(test)]
+mod start_failure_tests {
+    use super::start_failure_text;
+
+    #[test]
+    fn opengl_failure_explains_the_likely_cause() {
+        let t = start_failure_text("OpenGL(PainterError(\"egui_glow requires opengl 2.0+. \"))");
+        assert!(t.contains("Nothing on your PC was changed"), "{t}");
+        assert!(t.contains("graphics driver") && t.contains("Remote Desktop"), "{t}");
+        assert!(t.ends_with("2.0+. \"))"), "the raw error is kept for bug reports: {t}");
+        let other = start_failure_text("something else");
+        assert!(!other.contains("Remote Desktop") && other.contains("something else"), "{other}");
+    }
 }
 
 #[cfg(test)]

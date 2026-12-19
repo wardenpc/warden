@@ -29,6 +29,7 @@ fn reference_pc(c: &CpuFacts) -> Input<'_> {
         secure_boot: Some(true),
         laptop: Some(false),
         system_maker: Some("Micro-Star International Co., Ltd."),
+        system_model: Some("MS-7D77"),
         changes: None,
     }
 }

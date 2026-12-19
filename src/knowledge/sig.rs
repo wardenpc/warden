@@ -296,3 +296,81 @@ pub fn base64_encode(data: &[u8]) -> String {
     }
     out
 }
+
+/// Property tests (security review before 1.0): the signature envelope
+/// accepts exactly the signed bytes and never panics on anything else.
+#[cfg(test)]
+mod proptests {
+    use super::test_key::TestKey;
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(256))]
+
+        #[test]
+        fn base64_round_trips(data in proptest::collection::vec(any::<u8>(), 0..200)) {
+            prop_assert_eq!(base64_decode(&base64_encode(&data)).unwrap(), data);
+        }
+
+        #[test]
+        fn any_text_decodes_or_is_refused(text in "(?s).{0,200}") {
+            if let Some(d) = base64_decode(&text) {
+                prop_assert_eq!(base64_encode(&d).len(), text.bytes().filter(|b| !b.is_ascii_whitespace()).count());
+            }
+        }
+
+        /// Random signature files never verify with the production key.
+        #[test]
+        fn random_signature_files_are_refused(
+            index in proptest::collection::vec(any::<u8>(), 0..128),
+            sig in prop_oneof![
+                proptest::collection::vec(any::<u8>(), 0..300),
+                proptest::collection::vec(any::<u8>(), 64).prop_map(|s| base64_encode(&s).into_bytes()),
+            ],
+        ) {
+            prop_assert!(!verify_index(PRODUCTION_KEY_B64, &index, &sig));
+        }
+
+        #[test]
+        fn random_keys_and_blobs_never_verify(
+            key in "(?s).{0,120}",
+            blob in proptest::collection::vec(any::<u8>(), 0..100),
+            sig in proptest::collection::vec(any::<u8>(), 0..100),
+        ) {
+            prop_assert!(!verify(&blob, b"m", &sig));
+            prop_assert!(!verify_index(&key, b"m", &sig));
+        }
+    }
+
+    proptest! {
+        // Each case makes a key pair: fewer cases.
+        #![proptest_config(crate::util::proptest_config(32))]
+
+        /// A signed index verifies, with junk lines around its signature; one
+        /// changed byte in the index or the signature never does.
+        #[test]
+        fn only_the_signed_bytes_verify(
+            index in proptest::collection::vec(any::<u8>(), 1..256),
+            junk in proptest::collection::vec("[ -~]{0,90}", 0..MAX_SIGNATURES),
+            pos in any::<proptest::sample::Index>(),
+            at in any::<proptest::sample::Index>(),
+            flip in 1u8..=255,
+        ) {
+            let k = TestKey::generate();
+            let sig = String::from_utf8(k.sign(&index)).unwrap();
+            let mut lines = junk.clone();
+            lines.insert(pos.index(lines.len() + 1), sig.trim().to_string());
+            let file = lines.join("\n");
+            prop_assert!(verify_index(&k.public_b64(), &index, file.as_bytes()));
+            let mut changed = index.clone();
+            let i = at.index(changed.len());
+            changed[i] ^= flip;
+            prop_assert!(!verify_index(&k.public_b64(), &changed, file.as_bytes()));
+            let mut raw = base64_decode(sig.trim()).unwrap();
+            let i = at.index(raw.len());
+            raw[i] ^= flip;
+            prop_assert!(!verify_index(&k.public_b64(), &index, base64_encode(&raw).as_bytes()));
+        }
+    }
+}

@@ -187,7 +187,7 @@ fn parse(json: &str) -> Result<Vec<AdapterInfo>, String> {
             .filter(|r| int(r, "idx") == idx)
             .map(|r| {
                 let fam = int(r, "fam");
-                (fam, int(r, "metric") + if_metric(fam), s(r, "hop"))
+                (fam, int(r, "metric").saturating_add(if_metric(fam)), s(r, "hop"))
             })
             .filter(|(_, _, hop)| !hop.is_empty() && hop != "0.0.0.0" && hop != "::")
             .collect();
@@ -312,3 +312,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod adversarial_tests;

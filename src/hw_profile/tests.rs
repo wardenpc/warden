@@ -90,6 +90,9 @@ fn every_fixture_loads_and_is_identified_as_expected() {
         assert_eq!(p.memory.running_mts.get().map(|v| *v as u64), n("running_mts"), "{}", ctx("running speed"));
         assert_eq!(text(&p.system.form_factor), s("form_factor"), "{}", ctx("form factor"));
         assert_eq!(text(&p.system.model), s("system_model"), "{}", ctx("system model"));
+        assert_eq!(text(&p.system.handheld), s("handheld"), "{}", ctx("handheld"));
+        let want = if p.system.handheld.is_known() { Certainty::Inferred } else { Certainty::Unknown };
+        assert_eq!(p.system.handheld.certainty, want, "{}", ctx("handheld certainty"));
     }
 }
 
@@ -460,6 +463,35 @@ fn a_newer_or_damaged_profile_file_is_handled() {
     assert!(check_at(&path, &profile(REFERENCE)).problem.is_none(), "saved anew");
 }
 
+/// Regression (adversarial pass, 0.9.0): a byte-order mark (Notepad adds one)
+/// made a newer Warden's profile look damaged, so it was saved over, and made
+/// this version's own profile look damaged, so changes since it went unseen.
+#[test]
+fn a_profile_file_with_a_byte_order_mark_is_read_not_replaced() {
+    let (_g, path) = scratch("hwprofile-bom");
+    // A newer Warden's file: left exactly as it is.
+    let mut newer = b"\xEF\xBB\xBF".to_vec();
+    newer.extend_from_slice(br#"{"version": 99, "profile": {}}"#);
+    std::fs::write(&path, &newer).unwrap();
+    let r = check_at(&path, &profile(REFERENCE));
+    assert!(r.problem.as_deref().is_some_and(|p| p.contains("newer Warden")), "{r:?}");
+    assert!(!r.first_run, "not treated as damaged");
+    assert_eq!(std::fs::read(&path).unwrap(), newer, "a newer Warden's file is never saved over");
+
+    // This version's own file with a mark added: still compared, so a change
+    // since it was saved is reported (not "saved anew" as if damaged).
+    let _ = std::fs::remove_file(&path);
+    check_at(&path, &profile(REFERENCE));
+    let mut ours = b"\xEF\xBB\xBF".to_vec();
+    ours.extend_from_slice(&std::fs::read(&path).unwrap());
+    std::fs::write(&path, &ours).unwrap();
+    let mut v = raw(REFERENCE);
+    v["cim"]["bios"]["SMBIOSBIOSVersion"] = "1.S0".into();
+    let r = check_at(&path, &profile_of(&v));
+    assert!(!r.first_run && r.problem.is_none(), "{r:?}");
+    assert_eq!(r.categories(), vec![Category::Bios]);
+}
+
 #[test]
 fn the_profile_file_round_trips_and_holds_no_serial_numbers() {
     let (_g, path) = scratch("hwprofile-roundtrip");
@@ -545,7 +577,8 @@ fn older_amd_cards_are_not_taken_for_built_in_graphics() {
     let p = profile(VII);
     let g = &p.gpus[0];
     assert_eq!(g.integrated.get(), Some(&false));
-    assert!(g.integrated.source.contains("PCI device id"), "{}", g.integrated.source);
+    // Named from the PCI id table since 0.9.0 (Vega 20); the id decides either way.
+    assert!(g.integrated.source.contains("PCI"), "{}", g.integrated.source);
     assert_eq!(g.vram_bytes.get(), Some(&17_163_091_968));
 
     let apu = profile("ryzen5-5600g-asrock-b550-apu.json");

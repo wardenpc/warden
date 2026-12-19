@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use eframe::egui::{Align, Layout, RichText, Ui};
+use eframe::egui::{self, Align, Layout, RichText, Ui};
 
 use super::super::theme::{semibold, Theme};
 use super::super::widgets::{self, card, card_title, header_row, status_badge, Tone};
@@ -136,6 +136,9 @@ impl WardenApp {
     /// Navigated to Performance (or Refresh): re-read audit inputs in the background.
     pub(in crate::ui) fn audit_enter(&mut self) {
         self.audit.requested = true;
+        if crate::ui::READS_OFF {
+            return;
+        }
         // VRR / GPU relevance uses the Display Diagnostics report (no-op once loaded).
         self.display_ensure_loaded();
         if self.audit.loading {
@@ -184,10 +187,6 @@ fn item_row(ui: &mut Ui, t: &Theme, it: &AuditItem, expanded: bool) -> Option<Ui
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         state_pill(ui, t, it);
-        ui.label(RichText::new(it.name).font(semibold(13.5)).color(t.text));
-        if it.level == AuditLevel::Review {
-            widgets::note(ui, t, "· worth a look");
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let toggle = if expanded { "Hide" } else { "Details" };
             if ui.add(widgets::quiet_button(t, toggle)).clicked() {
@@ -196,6 +195,21 @@ fn item_row(ui: &mut Ui, t: &Theme, it: &AuditItem, expanded: bool) -> Option<Ui
             if matches!(it.management, Management::ManagedByWarden(_)) {
                 widgets::note(ui, t, "Switch in Optimize > Tweaks");
             }
+            // The name (and "worth a look") last, in the width the buttons
+            // leave: one line, truncated, never drawn under them.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let style = ui.style().clone();
+                let mut job = egui::text::LayoutJob::default();
+                let parts = [
+                    Some(RichText::new(it.name).font(semibold(13.5)).color(t.text)),
+                    (it.level == AuditLevel::Review)
+                        .then(|| RichText::new("  · worth a look").size(widgets::NOTE_SIZE).color(t.text_muted)),
+                ];
+                for part in parts.into_iter().flatten() {
+                    part.append_to(&mut job, &style, egui::FontSelection::Default, Align::Center);
+                }
+                ui.add(egui::Label::new(job).truncate());
+            });
         });
     });
     widgets::note(ui, t, &it.current);

@@ -301,12 +301,15 @@ fn item_row(ui: &mut Ui, t: &Theme, item: &Item, offer: &Offer, full: bool, busy
     let mut pressed = false;
     if let Some(label) = button {
         ui.horizontal(|ui| {
-            ui.label(widgets::title_text(t, item.name));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 pressed = ui
                     .add_enabled(!busy, widgets::secondary_button(t, label))
                     .on_disabled_hover_text("Another action is running")
                     .clicked();
+                // The name last, in the width the button leaves.
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(widgets::title_text(t, item.name)).truncate());
+                });
             });
         });
     }

@@ -81,7 +81,13 @@ impl RegEntry {
 /// Current backup.json format. v0.3 files have no `version` (read as 0).
 pub const BACKUP_VERSION: u32 = 2;
 
+/// Unknown top-level keys make the file fail to parse (handled as damaged: a
+/// copy kept, nothing saved over it). Every version of Warden wrote only the
+/// keys below, so an unknown one in a file of this version or older is a
+/// misspelled or damaged section: ignoring it would drop its records on the
+/// next save. A newer file is read-only instead, checked before this parse.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Backup {
     /// File format version (0 = written by v0.3 or earlier).
     #[serde(default)]
@@ -112,11 +118,14 @@ pub struct Backup {
     /// (`crate::legacy`): such a file is never saved over.
     #[serde(skip)]
     pub(crate) older_records: bool,
-    /// tweak id -> original values of everything that tweak changed.
-    #[serde(default)]
+    /// tweak id -> original values of everything that tweak changed. A file
+    /// with the same tweak id twice is damaged ([`unique_tweaks`]).
+    #[serde(default, deserialize_with = "unique_tweaks")]
     pub tweaks: HashMap<String, Vec<RegEntry>>,
-    /// Free-form data (e.g. power plan GUIDs, IFEO bookkeeping).
-    #[serde(default)]
+    /// Free-form data (e.g. power plan GUIDs, IFEO bookkeeping). A key given
+    /// twice with different values makes the file damaged; twice with the same
+    /// value is accepted and reported ([`unique_extras`]).
+    #[serde(default, deserialize_with = "unique_extras")]
     pub extras: HashMap<String, String>,
     /// v0.3 only: exe names with a Warden IFEO CPU priority. Converted once into
     /// `priority` (crate::priority::migrate_v03) and then left empty.
@@ -143,6 +152,117 @@ pub struct Backup {
     /// aside for the clean migration (`crate::legacy`) before this is loaded.
     #[serde(skip)]
     pub(crate) stray: Option<Box<Backup>>,
+    /// `extras` keys the file lists more than once with the same value
+    /// (sorted). Warden never writes this; the user is told (owner, 2026-12-17).
+    #[serde(skip)]
+    pub(crate) repeated_extras: Vec<String>,
+}
+
+/// Read the `tweaks` map, refusing a tweak id given twice. A plain map keeps
+/// the last of the two and silently drops the other's originals; Warden can't
+/// know which is right, so the whole file fails to parse and is handled as
+/// damaged (a copy kept, nothing saved over it, restores stopped).
+fn unique_tweaks<'de, D>(d: D) -> Result<HashMap<String, Vec<RegEntry>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Unique;
+    impl<'de> serde::de::Visitor<'de> for Unique {
+        type Value = HashMap<String, Vec<RegEntry>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a map of tweak ids to backed-up values")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = HashMap::new();
+            while let Some((id, entries)) = map.next_entry::<String, Vec<RegEntry>>()? {
+                if out.contains_key(&id) {
+                    return Err(serde::de::Error::custom(format!("tweak id {id:?} is in the backup twice")));
+                }
+                out.insert(id, entries);
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_map(Unique)
+}
+
+/// Read the `extras` map entry by entry, before anything can drop a repeat
+/// (a plain map keeps the last value silently). The same key with different
+/// values: Warden can't know which is the original, so the file fails to
+/// parse and is handled as damaged. The same key with the same value: nothing
+/// is ambiguous, so it loads (one copy) and [`repeated_extras_in`] reports it.
+fn unique_extras<'de, D>(d: D) -> Result<HashMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    d.deserialize_map(ExtrasVisitor { repeated: None })
+}
+
+/// [`unique_extras`] for maps kept sorted (the older version's set-aside
+/// records, `crate::legacy`): the same rules, then sorted.
+pub(crate) fn unique_extras_sorted<'de, D>(d: D) -> Result<std::collections::BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    unique_extras(d).map(|m| m.into_iter().collect())
+}
+
+/// Walks an `extras` map in file order. With `repeated`, also collects keys
+/// listed twice with the same value.
+struct ExtrasVisitor<'a> {
+    repeated: Option<&'a mut Vec<String>>,
+}
+
+impl<'de> serde::de::Visitor<'de> for ExtrasVisitor<'_> {
+    type Value = HashMap<String, String>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a map of backup notes")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(mut self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut out: HashMap<String, String> = HashMap::new();
+        while let Some((k, v)) = map.next_entry::<String, String>()? {
+            match out.get(&k) {
+                Some(old) if *old != v => {
+                    return Err(serde::de::Error::custom(format!(
+                        "backup note {k:?} is in the backup twice with different values"
+                    )));
+                }
+                Some(_) => {
+                    if let Some(r) = self.repeated.as_deref_mut() {
+                        r.push(k);
+                    }
+                }
+                None => {
+                    out.insert(k, v);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// Pure: the `extras` keys a backup file's text lists twice with the same
+/// value, sorted and once each. Only for text that already parsed as a
+/// [`Backup`] (so conflicting repeats can't be here).
+fn repeated_extras_in(text: &str) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Scan {
+        #[serde(default, deserialize_with = "scan_extras")]
+        extras: Vec<String>,
+    }
+    fn scan_extras<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+        let mut repeated = Vec::new();
+        d.deserialize_map(ExtrasVisitor { repeated: Some(&mut repeated) })?;
+        Ok(repeated)
+    }
+    let mut keys = serde_json::from_str::<Scan>(text).map(|s| s.extras).unwrap_or_default();
+    keys.sort();
+    keys.dedup();
+    keys
 }
 
 /// File name of the machine-wide backup in the protected store.
@@ -306,6 +426,7 @@ fn load_machine() -> Result<Option<Backup>, String> {
             if b.priority.damaged {
                 crate::protected::preserve_damaged(MACHINE_FILE, text.as_bytes());
             }
+            b.repeated_extras = repeated_extras_in(&text);
             Ok(Some(b))
         }
         _ => Err(damaged(text.as_bytes())),
@@ -371,9 +492,16 @@ pub(crate) fn preserve_damaged(path: &std::path::Path) {
 /// `preserve_damaged`, unless a `<stem>.corrupt-*.json` copy with exactly
 /// this content already exists (the file is loaded often while damaged).
 pub(crate) fn preserve_damaged_once(path: &std::path::Path, bytes: &[u8]) {
+    if !damaged_copy_exists(path, bytes) {
+        preserve_damaged(path);
+    }
+}
+
+/// Is there a `<stem>.corrupt-*.json` copy next to `path` with exactly `bytes`?
+fn damaged_copy_exists(path: &std::path::Path, bytes: &[u8]) -> bool {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "data".into());
     let prefix = format!("{stem}.corrupt-");
-    let already = path.parent().and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|entries| {
+    path.parent().and_then(|d| std::fs::read_dir(d).ok()).is_some_and(|entries| {
         entries.flatten().any(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             name.starts_with(&prefix)
@@ -381,10 +509,73 @@ pub(crate) fn preserve_damaged_once(path: &std::path::Path, bytes: &[u8]) {
                 && e.metadata().is_ok_and(|m| m.len() == bytes.len() as u64)
                 && std::fs::read(e.path()).is_ok_and(|c| c == bytes)
         })
-    });
-    if !already {
-        preserve_damaged(path);
+    })
+}
+
+/// What a data file that Warden reads leniently (defaults when it can't be
+/// used) holds. See [`read_lenient`].
+#[derive(Debug)]
+pub(crate) enum Lenient<T> {
+    /// No file, or an empty one: a first run, nothing to lose.
+    Missing,
+    Parsed(T),
+    /// Readable but not valid UTF-8 or not the expected JSON. A copy is
+    /// kept first (`<stem>.corrupt-*.json`); `kept` says whether one now exists.
+    Damaged {
+        kept: bool,
+    },
+    /// The file exists but couldn't be read (locked, access denied, too
+    /// large): it must never be replaced.
+    Unreadable,
+}
+
+/// Read `path` as `T`, accepting a leading byte-order mark. A damaged file is
+/// copied aside once ([`preserve_damaged_once`]) before anything can replace it.
+pub(crate) fn read_lenient<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> Lenient<T> {
+    let bytes = match crate::safe_fs::read_data_file(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Lenient::Missing,
+        Err(_) => return Lenient::Unreadable,
+    };
+    if let Ok(t) = std::str::from_utf8(&bytes) {
+        let t = t.strip_prefix('\u{FEFF}').unwrap_or(t);
+        if t.trim().is_empty() {
+            return Lenient::Missing;
+        }
+        if let Ok(v) = serde_json::from_str(t) {
+            return Lenient::Parsed(v);
+        }
     }
+    preserve_damaged_once(path, &bytes);
+    Lenient::Damaged { kept: damaged_copy_exists(path, &bytes) }
+}
+
+/// Before a leniently read data file is replaced: may it be? Missing or
+/// readable files may. A damaged one only once a copy of it was kept, so
+/// nothing is lost without a copy. A file that exists but couldn't be read
+/// is never replaced (it may hold everything the user saved).
+pub(crate) fn may_replace_lenient<T: serde::de::DeserializeOwned>(
+    path: &std::path::Path,
+    what: &str,
+) -> Result<(), String> {
+    match read_lenient::<T>(path) {
+        Lenient::Missing | Lenient::Parsed(_) | Lenient::Damaged { kept: true } => Ok(()),
+        Lenient::Damaged { kept: false } => Err(format!(
+            "Warden's {what} file is damaged and a copy of it couldn't be kept, so it was left as it is and \
+             nothing was saved. Check {}.",
+            path.display()
+        )),
+        Lenient::Unreadable => Err(unreadable_message(path, what)),
+    }
+}
+
+/// Why a leniently read data file that couldn't be read is left alone.
+pub(crate) fn unreadable_message(path: &std::path::Path, what: &str) -> String {
+    format!(
+        "Warden couldn't read its {what} file (another program may be using it), so it was left as it is and \
+         nothing was saved. Try again in a moment. If this keeps happening, check {}.",
+        path.display()
+    )
 }
 
 /// Drop a leading UTF-8 byte-order mark (added by some editors, e.g. older
@@ -443,6 +634,7 @@ impl Backup {
             from_file: self.from_file,
             unversioned: self.unversioned,
             older_records: self.older_records,
+            repeated_extras: self.repeated_extras.clone(),
             ..Default::default()
         };
         let mut m = Backup { version: self.version, ..Default::default() };
@@ -480,6 +672,9 @@ impl Backup {
         let empty = part_value(&Backup::default());
         match load_machine() {
             Ok(Some(m)) => {
+                merged.repeated_extras.extend(m.repeated_extras.iter().cloned());
+                merged.repeated_extras.sort();
+                merged.repeated_extras.dedup();
                 let (_, machine) = m.split();
                 merged.machine_loaded = Some(part_value(&machine));
                 merged.absorb(&machine);
@@ -539,6 +734,7 @@ impl Backup {
                 b.from_file = true;
                 b.unversioned = file_version(&text).is_none();
                 b.older_records = b.version < BACKUP_VERSION && !part_is_empty(&b);
+                b.repeated_extras = repeated_extras_in(&text);
                 // Damaged priority records were replaced by "Ownership unclear"
                 // entries: keep the original file first (review V3).
                 if b.priority.damaged {
@@ -839,17 +1035,7 @@ pub fn open_read(root: &str, path: &str) -> Result<Option<RegKey>, String> {
 /// restore it as REG_SZ and so change its type. Nothing is applied then.
 /// Also used for the values a failed apply puts back (tweaks::apply_registry).
 pub(crate) fn read_value_exact(root: &str, path: &str, name: &str) -> Result<Option<RegValue>, String> {
-    if let Some(key) = open_read(root, path)? {
-        if let Ok(raw) = key.get_raw_value(name) {
-            if raw.vtype == REG_EXPAND_SZ {
-                return Err(format!(
-                    "{root}\\{path}\\{name}: is an expandable string, which Warden can't restore exactly. Not \
-                     modifying"
-                ));
-            }
-        }
-    }
-    read_value(root, path, name)
+    read_raw(root, path, name)?.map(|raw| decode_value(root, path, name, &raw, true)).transpose()
 }
 
 /// Read a value. `Ok(None)` if the key or value does not exist.
@@ -857,27 +1043,53 @@ pub(crate) fn read_value_exact(root: &str, path: &str, name: &str) -> Result<Opt
 /// REG_EXPAND_SZ is read as a string (for display); backups use
 /// `read_value_exact`, which refuses it.
 pub fn read_value(root: &str, path: &str, name: &str) -> Result<Option<RegValue>, String> {
+    read_raw(root, path, name)?.map(|raw| decode_value(root, path, name, &raw, false)).transpose()
+}
+
+/// The raw data and type of a value. `Ok(None)` if the key or value does not exist.
+fn read_raw(root: &str, path: &str, name: &str) -> Result<Option<winreg::RegValue>, String> {
     let Some(key) = open_read(root, path)? else {
         return Ok(None);
     };
-    let raw = match key.get_raw_value(name) {
-        Ok(r) => r,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{root}\\{path}\\{name}: {e}")),
-    };
-    match raw.vtype {
-        REG_DWORD => {
-            if raw.bytes.len() >= 4 {
-                let b = &raw.bytes;
-                Ok(Some(RegValue::Dword(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))))
-            } else {
-                Err(format!("{root}\\{path}\\{name}: malformed DWORD"))
-            }
+    match key.get_raw_value(name) {
+        Ok(r) => Ok(Some(r)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{root}\\{path}\\{name}: {e}")),
+    }
+}
+
+/// Pure: a raw registry value as one Warden can write back exactly, or why
+/// not. A DWORD must be exactly 4 bytes: a longer one would be restored
+/// shortened, so its data would change. `exact` (backups, and the values a
+/// failed apply puts back) also refuses REG_EXPAND_SZ, which Warden would
+/// restore as REG_SZ. Strings are UTF-16, ending at the first NUL.
+pub(crate) fn decode_value(
+    root: &str,
+    path: &str,
+    name: &str,
+    raw: &winreg::RegValue,
+    exact: bool,
+) -> Result<RegValue, String> {
+    match &raw.vtype {
+        REG_DWORD if raw.bytes.len() == 4 => {
+            let b = &raw.bytes;
+            Ok(RegValue::Dword(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
         }
-        REG_SZ | REG_EXPAND_SZ => key
-            .get_value::<String, _>(name)
-            .map(|s| Some(RegValue::Sz(s)))
-            .map_err(|e| format!("{root}\\{path}\\{name}: {e}")),
+        REG_DWORD => Err(format!("{root}\\{path}\\{name}: malformed DWORD")),
+        REG_EXPAND_SZ if exact => Err(format!(
+            "{root}\\{path}\\{name}: is an expandable string, which Warden can't restore exactly. Not modifying"
+        )),
+        REG_SZ | REG_EXPAND_SZ => {
+            // As winreg's String decoding (UTF-16, trailing NULs dropped), but
+            // without its cast of the byte buffer to u16, which is misaligned
+            // for an empty value.
+            let words: Vec<u16> = raw.bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            let mut s = String::from_utf16_lossy(&words);
+            while s.ends_with('\u{0}') {
+                s.pop();
+            }
+            Ok(RegValue::Sz(s))
+        }
         other => Err(format!("{root}\\{path}\\{name}: unexpected value type {other:?}; not modifying")),
     }
 }
@@ -1658,6 +1870,57 @@ mod protected_store_tests {
         assert_eq!(std::fs::read(machine_file_path()).unwrap(), cut);
     }
 
+    /// Duplicate `extras` keys in the protected machine backup (owner,
+    /// 2026-12-17): different values pause machine changes like any damage
+    /// (copy kept, never saved over); the same value loads once and reaches
+    /// the merged backup's warning, as do repeats in the per-user file.
+    #[test]
+    fn duplicate_extras_in_the_protected_backup() {
+        let _d = util::scratch_data_dir("dup-extras-machine");
+        saved_records();
+        let conflict = format!(
+            r#"{{"version":{BACKUP_VERSION},"protected_store":true,"extras":{{"power_plan.previous":"A","power_plan.previous":"B"}}}}"#
+        );
+        std::fs::write(machine_file_path(), &conflict).unwrap();
+        let b = Backup::load();
+        assert!(b.machine_blocked.as_deref().unwrap_or("").contains("damaged"), "{:?}", b.machine_blocked);
+        assert!(!b.extras.contains_key("power_plan.previous"), "nothing is read from it");
+        let dir = machine_file_path().parent().unwrap().to_path_buf();
+        assert!(std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("machine-backup.corrupt-")));
+        let mut changed = Backup::load();
+        changed.tweaks.insert("hags".into(), vec![dword(HAGS.0, HAGS.1, HAGS.2, 1)]);
+        assert!(changed.save_split(&backup_path(), true).is_err(), "machine changes refused, even elevated");
+        assert_eq!(std::fs::read_to_string(machine_file_path()).unwrap(), conflict, "never saved over");
+
+        let _d = util::scratch_data_dir("dup-extras-machine-same");
+        saved_records();
+        std::fs::write(
+            machine_file_path(),
+            format!(
+                r#"{{"version":{BACKUP_VERSION},"protected_store":true,"extras":{{"power_plan.previous":"G","power_plan.previous":"G"}}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            backup_path(),
+            format!(
+                r#"{{"version":{BACKUP_VERSION},"extras":{{"startup_approved:RunUser|App":"absent","startup_approved:RunUser|App":"absent"}}}}"#
+            ),
+        )
+        .unwrap();
+        let b = Backup::load();
+        assert!(b.machine_blocked.is_none() && !b.damaged);
+        assert_eq!(b.extras["power_plan.previous"], "G");
+        assert_eq!(
+            b.repeated_extras,
+            vec!["power_plan.previous".to_string(), "startup_approved:RunUser|App".to_string()],
+            "both files' repeats are reported"
+        );
+    }
+
     #[test]
     fn a_newer_protected_backup_is_left_alone() {
         let _d = util::scratch_data_dir("a1-newer");
@@ -1723,5 +1986,168 @@ mod protected_store_tests {
         let m = machine_file().unwrap();
         assert_eq!(m.tweaks["nagle_off"].len(), 1);
         assert_eq!(m.tweaks["nagle_off"][0].name, "TCPNoDelay");
+    }
+}
+
+#[cfg(test)]
+mod adversarial_tests;
+
+/// Property tests (security review before 1.0): a damaged backup file is kept
+/// (on disk and as a copy) and never saved over; save → load round-trips.
+/// Every case uses its own folder under the system temp folder.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Is there a `backup.corrupt-*.json` copy holding exactly `bytes`?
+    fn copy_kept(dir: &std::path::Path, bytes: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|e| {
+            e.file_name().to_string_lossy().starts_with("backup.corrupt-")
+                && std::fs::read(e.path()).is_ok_and(|c| c == bytes)
+        })
+    }
+
+    /// Blank once a byte-order mark is dropped: a first run, nothing to keep.
+    fn blank(bytes: &[u8]) -> bool {
+        std::str::from_utf8(bytes).is_ok_and(|t| t.strip_prefix('\u{FEFF}').unwrap_or(t).trim().is_empty())
+    }
+
+    fn reg_value() -> impl Strategy<Value = RegValue> {
+        prop_oneof![any::<u32>().prop_map(RegValue::Dword), any::<String>().prop_map(RegValue::Sz)]
+    }
+
+    fn reg_entry() -> impl Strategy<Value = RegEntry> {
+        (
+            prop_oneof![Just("HKCU"), Just("HKLM")],
+            any::<String>(),
+            any::<String>(),
+            proptest::option::of(reg_value()),
+            proptest::option::of(reg_value()),
+        )
+            .prop_map(|(root, path, name, original, written)| RegEntry {
+                root: root.into(),
+                path,
+                name,
+                original,
+                written,
+                origin: None,
+            })
+    }
+
+    fn backup() -> impl Strategy<Value = Backup> {
+        (
+            proptest::collection::hash_map(any::<String>(), proptest::collection::vec(reg_entry(), 0..3), 0..4),
+            proptest::collection::hash_map(any::<String>(), any::<String>(), 0..4),
+        )
+            .prop_map(|(tweaks, extras)| Backup {
+                version: BACKUP_VERSION,
+                tweaks,
+                extras,
+                ..Backup::default()
+            })
+    }
+
+    /// Damage to check: random bytes, or a valid file cut short or with one byte changed.
+    fn damaged_file() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            proptest::collection::vec(any::<u8>(), 0..256),
+            (backup(), any::<proptest::sample::Index>(), any::<u8>(), any::<bool>()).prop_map(|(b, at, byte, cut)| {
+                let mut v = serde_json::to_vec_pretty(&b).unwrap();
+                let i = at.index(v.len());
+                if cut {
+                    v.truncate(i);
+                } else {
+                    v[i] = byte;
+                }
+                v
+            }),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(crate::util::proptest_config(128))]
+
+        /// Whatever the file holds: loading never changes it; a file that
+        /// isn't a usable backup gets a copy and is never saved over.
+        #[test]
+        fn a_damaged_backup_is_kept_and_never_saved_over(bytes in damaged_file()) {
+            let dir = crate::util::proptest_dir("backup");
+            let p = dir.0.join("backup.json");
+            std::fs::write(&p, &bytes).unwrap();
+            let b = Backup::load_from(&p);
+            prop_assert_eq!(std::fs::read(&p).unwrap(), bytes.clone(), "loading never changes the file");
+            if b.damaged {
+                prop_assert!(copy_kept(&dir.0, &bytes), "a damaged file is copied first");
+            }
+            if !b.from_file && !blank(&bytes) {
+                prop_assert!(b.save_to(&p).is_err(), "an unusable file is never saved over");
+                prop_assert_eq!(std::fs::read(&p).unwrap(), bytes);
+            }
+        }
+
+        #[test]
+        fn save_then_load_round_trips(b in backup()) {
+            let dir = crate::util::proptest_dir("backup-rt");
+            let p = dir.0.join("backup.json");
+            b.save_to(&p).unwrap();
+            let back = Backup::load_from(&p);
+            prop_assert!(back.from_file && !back.damaged && !back.read_only);
+            prop_assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&b).unwrap());
+        }
+    }
+}
+
+/// Found by the property tests (security review before 1.0).
+#[cfg(test)]
+mod proptest_findings {
+    use super::*;
+
+    /// One changed letter in a section name ("tweaks" → "tweakz", by a hand
+    /// edit or a damaged disk) used to load as a valid backup with no tweak
+    /// records, and the next save wrote the file without them. Now the file is
+    /// damaged: a copy is kept and it is never saved over.
+    #[test]
+    fn a_misspelled_section_name_never_drops_records() {
+        let dir = crate::util::proptest_dir("backup-key");
+        let p = dir.0.join("backup.json");
+        std::fs::write(
+            &p,
+            r#"{"version":2,"tweakz":{"game_mode":[{"root":"HKCU","path":"Software\\Microsoft\\GameBar","name":"AutoGameModeEnabled","original":{"Dword":0}}]}}"#,
+        )
+        .unwrap();
+        let before = std::fs::read(&p).unwrap();
+        let b = Backup::load_from(&p);
+        assert!(b.damaged && !b.from_file, "an unknown section makes the file damaged");
+        assert!(b.save_to(&p).is_err(), "a damaged file is never saved over");
+        assert_eq!(std::fs::read(&p).unwrap(), before, "the file is left as it was");
+        assert!(
+            std::fs::read_dir(&dir.0).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains("corrupt")),
+            "a copy is kept"
+        );
+    }
+
+    /// The same for the "extras" section, and for a key Warden never writes.
+    #[test]
+    fn other_unknown_top_level_keys_make_the_file_damaged() {
+        for text in [r#"{"version":2,"extra":{"plan":"x"}}"#, r#"{"version":2,"read_only":true}"#] {
+            let dir = crate::util::proptest_dir("backup-key2");
+            let p = dir.0.join("backup.json");
+            std::fs::write(&p, text).unwrap();
+            let b = Backup::load_from(&p);
+            assert!(b.damaged, "{text}");
+            assert!(b.save_to(&p).is_err(), "{text}");
+        }
+    }
+
+    /// A newer Warden may add sections: its file stays read-only, not damaged.
+    #[test]
+    fn an_unknown_section_in_a_newer_file_is_read_only_not_damaged() {
+        let dir = crate::util::proptest_dir("backup-key3");
+        let p = dir.0.join("backup.json");
+        std::fs::write(&p, r#"{"version":99,"tweaks":{},"newsection":{"a":1}}"#).unwrap();
+        let b = Backup::load_from(&p);
+        assert!(b.read_only && !b.damaged);
+        assert!(b.save_to(&p).is_err());
     }
 }

@@ -156,7 +156,15 @@ impl WardenApp {
                         }
                         _ => {
                             let reason = r.reasons.first().cloned().unwrap_or_default();
-                            table::text(ui, RichText::new(&reason).color(t.text_muted), &r.reasons.join("\n\n"));
+                            // Two lines before the ellipsis, like the name.
+                            let all = r.reasons.join("\n\n");
+                            table::text_rows(
+                                ui,
+                                RichText::new(&reason).color(t.text_muted),
+                                &all,
+                                egui::Sense::hover(),
+                                2,
+                            );
                         }
                     });
                 }
@@ -272,15 +280,18 @@ impl WardenApp {
                         2 => {
                             // Same pill switch as the catalogue. Changing it
                             // records an override for this profile; nothing is
-                            // applied until "Apply now".
-                            let r = pill_switch(ui, &t, PillSwitch::new(s.want, s.name)).on_hover_text(
-                                "Override this setting for this profile (kept apart from the profile itself). \
-                             Nothing changes until you apply.",
-                            );
-                            if r.clicked() {
-                                toggle = Some((s.id.to_string(), !s.want));
-                            }
-                            widgets::note(ui, &t, if s.want { "On" } else { "Off" });
+                            // applied until "Apply now". Laid out like the
+                            // catalogue too: the caption before the switch.
+                            table::trailing(ui, |ui| {
+                                let r = pill_switch(ui, &t, PillSwitch::new(s.want, s.name)).on_hover_text(
+                                    "Override this setting for this profile (kept apart from the profile itself). \
+                                     Nothing changes until you apply.",
+                                );
+                                if r.clicked() {
+                                    toggle = Some((s.id.to_string(), !s.want));
+                                }
+                                table::caption(ui, &t, if s.want { "On" } else { "Off" });
+                            });
                         }
                         3 => step_action(ui, &t, s),
                         _ => {

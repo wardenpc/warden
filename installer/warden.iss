@@ -53,6 +53,11 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Source: "..\target\release\warden.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
 
+[UninstallDelete]
+; The protected copy of Intel's PresentMon that Warden's helper made for
+; benchmarking (only Warden's own subfolder; the user's original is never touched).
+Type: filesandordirs; Name: "{app}\presentmon"
+
 [Icons]
 Name: "{autoprograms}\Warden"; Filename: "{app}\warden.exe"
 Name: "{autodesktop}\Warden"; Filename: "{app}\warden.exe"; Tasks: desktopicon
@@ -77,6 +82,8 @@ const
 
 var
   ChangesKept: Boolean;
+  // A silent uninstall found changes in effect and kept them (and the data).
+  SilentKept: Boolean;
   FolderCheckFailed: Boolean;
   // The uninstaller's checked copy of warden.exe, in its private {tmp}; empty
   // when the installed one can't be trusted (it is then never run).
@@ -264,6 +271,7 @@ var
 begin
   Result := True;
   ChangesKept := False;
+  SilentKept := False;
   TrustedExe := '';
   if not FileExists(ExpandConstant('{app}\warden.exe')) then
     Exit;
@@ -285,13 +293,38 @@ begin
 
   if Code = EXIT_APP_OPEN then
   begin
-    MsgBox('Warden is still open. Close it, then run the uninstaller again.', mbError, MB_OK);
+    // A silent uninstall must not wait on a box nobody may see; Warden is
+    // never closed for it. It stops, as Cancel does: nothing removed.
+    if UninstallSilent() then
+      Log('Warden is still open, so this silent uninstall stopped. Nothing was removed and Warden is still ' +
+          'installed. Close Warden, then run the uninstaller again.')
+    else
+      MsgBox('Warden is still open. Close it, then run the uninstaller again.', mbError, MB_OK);
     Result := False;
     Exit;
   end;
 
   if Code <> EXIT_HAS_CHANGES then
     Exit;
+
+  // Silent uninstall: nobody to ask, so nothing on the PC is undone. The
+  // changes and Warden's data (the records a reinstalled Warden undoes them
+  // with) stay; the log and a notice in the kept data folder say so.
+  if UninstallSilent() then
+  begin
+    ChangesKept := True;
+    SilentKept := True;
+    Log('Silent uninstall: Warden''s changes to Windows were NOT undone and are still in effect. Warden''s ' +
+        'records of them are kept in ' + WardenDataDir() + ' and ' + ProtectedDir() + '. To undo them, ' +
+        'install Warden again and choose Revert everything on its Overview page.');
+    if not DirExists(WardenDataDir()) then
+      Log('No notice was written: ' + WardenDataDir() + ' doesn''t exist.')
+    else if Exec(Exe, '--uninstall-notice', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+      Log('Notice written: ' + WardenDataDir() + '\Warden was uninstalled - changes still in effect.txt')
+    else
+      Log('The notice in ' + WardenDataDir() + ' couldn''t be written.');
+    Exit;
+  end;
 
   case MsgBox('Warden still has changes or records on this PC (for example tweaks, DNS, ' +
               'game priorities or startup apps). Game priorities Warden can''t confirm as its own ' +
@@ -351,6 +384,13 @@ begin
   // Only the checked copy ever runs (CheckedWarden); without one the data stays.
   if (TrustedExe = '') or (CurUninstallStep <> usUninstall) or not (DirExists(WardenDataDir()) or DirExists(ProtectedDir())) then
     Exit;
+  // A silent uninstall that kept the changes keeps their records too, without
+  // asking (with /SILENT alone the prompt below would otherwise wait).
+  if SilentKept then
+  begin
+    Log('Silent uninstall with changes still in effect: Warden''s data was kept.');
+    Exit;
+  end;
   Prompt := 'Also delete Warden''s saved data (settings, History and backups)?' + #13#10#13#10 +
             WardenDataDir() + #13#10 + ProtectedDir();
   Default := MB_DEFBUTTON1;

@@ -1,0 +1,52 @@
+# cargo-deny: what may go into Warden's build (release hardening, threat model
+# item 1). Run `cargo deny check` (and `cargo deny --manifest-path
+# setup/Cargo.toml check` for the setup window). cargo-audit in CI still does
+# the advisory check with its own approved exception; this file adds licences,
+# sources and banned crates.
+
+[graph]
+# Only what Windows actually builds (the GNU target Warden ships).
+targets = ["x86_64-pc-windows-gnu"]
+all-features = false
+
+[advisories]
+# Known vulnerabilities and unmaintained crates: cargo-audit in CI is the gate
+# (with its one documented exception); here they are reported too.
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Every licence here can be combined with Warden's GPL-3.0-or-later. A new
+# licence in the dependency graph fails the check until someone reads it.
+allow = [
+    "GPL-3.0-or-later",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unicode-3.0",
+    "Unlicense",
+    # epaint's bundled fonts (Ubuntu-Light and others).
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+# Two versions of one crate are common in the windows-sys family: reported,
+# not refused.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+# Crates only from crates.io: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

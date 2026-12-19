@@ -22,6 +22,9 @@ pub mod hitch;
 pub mod metrics;
 pub mod model;
 pub mod parse;
+// 0.9.0 auto-benchmarking, detection only. Hidden: tests and test-instance builds.
+#[cfg(any(test, feature = "test-instance"))]
+pub mod presentmon;
 pub mod report;
 pub mod scenario;
 pub mod sensor_link;

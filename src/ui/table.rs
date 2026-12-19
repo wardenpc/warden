@@ -197,8 +197,16 @@ pub fn text_rows(ui: &mut Ui, text: RichText, hover: &str, sense: egui::Sense, m
     };
     let galley = ui.fonts(|f| f.layout_job(job));
     let (rect, resp) = ui.allocate_exact_size(galley.size(), sense);
+    let kind = if sense.senses_click() { egui::WidgetType::Link } else { egui::WidgetType::Label };
+    resp.widget_info(|| egui::WidgetInfo::labeled(kind, ui.is_enabled(), galley.text()));
     if ui.is_rect_visible(rect) {
         ui.painter().galley(rect.min, galley.clone(), ui.visuals().text_color());
+        // A clickable cell is a Tab stop: show where focus is (the
+        // hyperlink colour is the theme's accent ink, 3:1 on every surface).
+        if resp.has_focus() {
+            let ring = egui::Stroke::new(1.5_f32, ui.visuals().hyperlink_color);
+            ui.painter().rect_stroke(rect.expand(2.0), 4, ring, egui::StrokeKind::Outside);
+        }
     }
     let resp = if sense.senses_click() { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
     if !hover.is_empty() {

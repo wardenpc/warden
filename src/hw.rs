@@ -156,6 +156,8 @@ pub struct NicFacts {
     /// PnPCapabilities: 0x18 / 24 means "allow the computer to turn off this
     /// device to save power" is cleared. None = not set (Windows default).
     pub pnp_capabilities: Option<u32>,
+    /// The driver version from the adapter's driver key (DriverVersion), e.g. "2.1.4.3".
+    pub driver_version: Option<String>,
 }
 
 impl NicFacts {
@@ -446,6 +448,7 @@ pub fn read_nics() -> Result<Vec<NicFacts>, String> {
             wireless: if_type == Some(71),
             props,
             pnp_capabilities: reg_u32_or_sz(&k, "PnPCapabilities"),
+            driver_version: k.get_value::<String, _>("DriverVersion").ok().filter(|v| !v.trim().is_empty()),
         });
     }
     Ok(out)

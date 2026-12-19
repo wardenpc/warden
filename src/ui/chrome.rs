@@ -262,9 +262,7 @@ fn caption_button(ui: &mut Ui, t: &Theme, rect: Rect, kind: Caption, maximized: 
 // Sidebar
 // ---------------------------------------------------------------------------
 
-/// Lucide sidebar icons (geometry in src/ui/icons.rs; only the sidebar uses them).
-#[path = "icons.rs"]
-mod icons;
+use super::icons;
 
 /// Height of a navigation row.
 const NAV_HEIGHT: f32 = 30.0;
@@ -313,11 +311,9 @@ fn nav_row(
     let painter = ui.painter();
     let r = CornerRadius::same(theme::tokens::R_SM);
     if style.selected {
-        // Tinted row and a short accent indicator inside its left edge.
+        // A soft tinted row; the label and icon also turn strong, so the
+        // selection isn't shown by the fill alone.
         painter.rect_filled(rect, r, t.nav_selected());
-        let h = if icon.is_some() { 16.0 } else { 12.0 };
-        let bar = Rect::from_center_size(pos2(rect.left() + 2.5, rect.center().y), vec2(3.0, h));
-        painter.rect_filled(bar, CornerRadius::same(2), t.accent_ink);
     } else if hover > 0.0 {
         let fill = theme::mix(t.base(), t.text, if t.is_light { 0.05 } else { 0.06 });
         painter.rect_filled(rect, r, fill.gamma_multiply(hover));

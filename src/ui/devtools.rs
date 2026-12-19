@@ -10,6 +10,10 @@
 //!   label or enum name, case and spaces ignored).
 //! * `WARDEN_DEV_SIZE=<w>x<h>`: window inner size in points.
 //! * `WARDEN_DEV_POS=<x>,<y>`: window position in points (e.g. off-screen).
+//! * `WARDEN_DEV_SCALE=<factor>`: draw at this many pixels per point (1.25,
+//!   1.5, 2.0 ...) whatever Windows' display scaling is, as on a display set
+//!   to that scale. `WARDEN_DEV_SIZE` stays in points, so the window grows
+//!   with the scale; screenshots are in physical pixels.
 //! * `WARDEN_DEV_SHOTS=<folder>`: screenshot tour. Visits every page in
 //!   `WARDEN_DEV_SHOT_PAGES` (comma list, default every page), waits
 //!   `WARDEN_DEV_SHOT_WAIT` seconds (default 2.0) for its reads, saves
@@ -23,17 +27,28 @@
 //! * `WARDEN_DEV_TOOLTIPS_NOW=1`: tooltips appear at once, even while the
 //!   pointer moves, and a posted pointer stays in the window until the next
 //!   one (posted input never rests long enough for tooltips otherwise).
+//! * `WARDEN_DEV_KEYS=<list>`: in a screenshot tour, press these keys on each
+//!   page before its screenshot, one per frame, with the window treated as
+//!   focused (keyboard checks without taking focus from the user). Comma
+//!   list of egui key names, `Shift+` for Shift, `*N` to repeat:
+//!   `Tab*6`, `Shift+Tab`, `Tab*3,Space`, `Escape`. The keys reach only this
+//!   window, so on a page they can press a button: use them on scratch data.
 //! * `WARDEN_DEV_DEMO=<list>`: show states a scratch data folder can't reach,
 //!   for screenshots (comma list). `bench` writes two sessions, and `welcome`
 //!   and `whatsnew` save `settings.json` (onboarding and tour seen), all in the
 //!   scratch data folder. The others only change what is shown:
+//!   `drift` (the "Settings changed since Warden applied them" finding),
 //!   `hwchange` (Overview's hardware-changed notice and the BIOS guide's change
 //!   notes), `migration` (the older-version migration notice, and one waiting older
 //!   record held in memory for Review), `bios` (a known
 //!   board in the BIOS guide), `welcome` (the welcome screen), `whatsnew` (the
 //!   "What's new" screen people who saw an older tour get), `tour` or `tourN`
 //!   (the tour's first or Nth step), `bench` (imports two of the repository's synthetic
-//!   captures into the scratch data folder and opens one).
+//!   captures into the scratch data folder and opens one), `autobench` (the
+//!   Benchmarks page's hidden 0.9.0 "Automatic recording" preview), `bloat` (a
+//!   finished sample bufferbloat run with the combined phase, display only).
+//! * `WARDEN_DEV_PRESENTMON=<file>`: with `autobench`, check this file as if
+//!   the user had chosen it (signature and name are read; it is never run).
 //!
 //! This is the one test-page mechanism: nothing else reads page or state
 //! variables.
@@ -55,6 +70,7 @@ pub struct DevTools {
     initial_done: bool,
     size: Option<egui::Vec2>,
     pos: Option<egui::Pos2>,
+    scale: Option<f32>,
     geometry_sent: bool,
     shots: Option<PathBuf>,
     shot_prefix: String,
@@ -72,6 +88,28 @@ pub struct DevTools {
     scroll_max: f32,
     demo_done: bool,
     tooltips_now: bool,
+    keys: Vec<(egui::Modifiers, egui::Key)>,
+    keys_left: std::collections::VecDeque<(egui::Modifiers, egui::Key)>,
+    keys_sent: bool,
+}
+
+/// `WARDEN_DEV_KEYS`: "Tab*3,Shift+Tab,Space" as key presses in order.
+fn parse_keys(s: &str) -> Vec<(egui::Modifiers, egui::Key)> {
+    let mut out = Vec::new();
+    for item in s.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        let (name, n) = match item.split_once('*') {
+            Some((k, n)) => (k.trim(), n.trim().parse().unwrap_or(1)),
+            None => (item, 1usize),
+        };
+        let (mods, name) = match name.strip_prefix("Shift+") {
+            Some(k) => (egui::Modifiers::SHIFT, k),
+            None => (egui::Modifiers::NONE, name),
+        };
+        if let Some(key) = egui::Key::from_name(name) {
+            out.extend(std::iter::repeat_n((mods, key), n.min(100)));
+        }
+    }
+    out
 }
 
 fn every_page() -> Vec<Page> {
@@ -128,6 +166,9 @@ impl DevTools {
             initial_page: var("WARDEN_DEV_PAGE").and_then(|p| find_page(&p)),
             size: var("WARDEN_DEV_SIZE").and_then(|s| pair(&s, 'x')).map(|(w, h)| egui::vec2(w, h)),
             pos: var("WARDEN_DEV_POS").and_then(|s| pair(&s, ',')).map(|(x, y)| egui::pos2(x, y)),
+            scale: var("WARDEN_DEV_SCALE")
+                .and_then(|s| s.trim().parse().ok())
+                .filter(|s: &f32| (0.5..=4.0).contains(s)),
             shots: var("WARDEN_DEV_SHOTS").map(PathBuf::from),
             shot_prefix: var("WARDEN_DEV_SHOT_PREFIX").unwrap_or_default(),
             shot_pages,
@@ -136,15 +177,31 @@ impl DevTools {
             stats: var("WARDEN_DEV_STATS").map(PathBuf::from),
             scroll: var("WARDEN_DEV_SCROLL").and_then(|s| s.trim().parse().ok()),
             tooltips_now: var("WARDEN_DEV_TOOLTIPS_NOW").is_some(),
+            keys: var("WARDEN_DEV_KEYS").map(|s| parse_keys(&s)).unwrap_or_default(),
             ..DevTools::default()
         }
     }
 
     /// With `WARDEN_DEV_TOOLTIPS_NOW`, keep a posted pointer in the window:
     /// Windows reports it gone at once, as the real cursor is elsewhere.
-    pub fn raw_input(&self, raw: &mut egui::RawInput) {
-        if self.active && self.tooltips_now {
+    /// With `WARDEN_DEV_KEYS`, the window counts as focused (egui shows
+    /// keyboard focus only in a focused window) and the next queued key is
+    /// pressed and released.
+    pub fn raw_input(&mut self, raw: &mut egui::RawInput) {
+        if !self.active {
+            return;
+        }
+        if self.tooltips_now {
             raw.events.retain(|e| !matches!(e, egui::Event::PointerGone));
+        }
+        if !self.keys.is_empty() {
+            raw.focused = true;
+            if let Some((modifiers, key)) = self.keys_left.pop_front() {
+                raw.modifiers = modifiers;
+                for pressed in [true, false] {
+                    raw.events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+                }
+            }
         }
     }
 }
@@ -164,6 +221,14 @@ pub fn demo(name: &str) -> bool {
             .collect()
     });
     list.iter().any(|d| d == name)
+}
+
+/// `WARDEN_DEV_PRESENTMON`: a PresentMon file to check as if chosen (test instances only).
+pub fn presentmon_file() -> Option<PathBuf> {
+    if !crate::util::test_instance() {
+        return None;
+    }
+    std::env::var_os("WARDEN_DEV_PRESENTMON").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The page scroll offset `WARDEN_DEV_SCROLL` holds, if any, kept within the
@@ -213,7 +278,24 @@ impl WardenApp {
                 s.interaction.show_tooltips_only_when_still = false;
             });
         }
-        if !d.geometry_sent {
+        let mut scaling = false;
+        if let Some(scale) = d.scale {
+            // Zoom on top of the display's own scale so the total is `scale`
+            // pixels per point. The window size below is in points, so it is
+            // sent once the new scale is in effect (the frame after), and
+            // again if the display changes.
+            let native = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
+            let zoom = scale / native;
+            if (ctx.zoom_factor() - zoom).abs() > 1e-4 {
+                ctx.set_zoom_factor(zoom);
+                d.geometry_sent = false;
+            }
+            scaling = (ctx.pixels_per_point() - scale).abs() > 1e-3;
+            if scaling {
+                ctx.request_repaint();
+            }
+        }
+        if !d.geometry_sent && !scaling {
             d.geometry_sent = true;
             if let Some(s) = d.size {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(s));
@@ -307,12 +389,17 @@ impl WardenApp {
             })
         });
         if let Some((image, &page)) = image.zip(self.dev.shot_pages.get(self.dev.shot_index)) {
-            let path = dir.join(format!("{}{}.png", self.dev.shot_prefix, file_name(page)));
+            // A page listed more than once (e.g. one Tab press per visit)
+            // gets its visit number, so no screenshot is overwritten.
+            let repeats = self.dev.shot_pages.iter().filter(|p| **p == page).count() > 1;
+            let visit = if repeats { format!("-{:02}", self.dev.shot_index) } else { String::new() };
+            let path = dir.join(format!("{}{}{visit}.png", self.dev.shot_prefix, file_name(page)));
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(&path, png(&image));
             self.dev.shot_index += 1;
             self.dev.shot_entered = None;
             self.dev.shot_requested = false;
+            self.dev.keys_sent = false;
         }
         let d = &mut self.dev;
         if d.shot_pages.is_empty() {
@@ -331,7 +418,13 @@ impl WardenApp {
         }
         let d = &mut self.dev;
         let waited = d.shot_entered.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-        if waited >= d.shot_wait && !d.shot_requested {
+        // Keys start halfway through the wait; the screenshot waits for them.
+        if !d.keys.is_empty() && !d.keys_sent && waited >= d.shot_wait / 2.0 {
+            d.keys_sent = true;
+            d.keys_left = d.keys.iter().copied().collect();
+        }
+        let keys_pending = !d.keys_left.is_empty() || (!d.keys.is_empty() && !d.keys_sent);
+        if waited >= d.shot_wait && !d.shot_requested && !keys_pending {
             d.shot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
@@ -397,6 +490,29 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+/// `drift`: the start-up check as if a feature update and a network driver
+/// update had reset settings Warden applied (display only; nothing is saved,
+/// and Re-apply still previews from this PC's real values).
+pub fn demo_drift(r: &mut crate::drift::Report) {
+    use crate::drift::{Cause, Drifted};
+    if !demo("drift") {
+        return;
+    }
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let feature = Cause::FeatureUpdate { from: Some("24H2".into()), to: Some("25H2".into()) };
+    r.items = vec![
+        Drifted { id: "power_plan".into(), partial: false, cause: feature.clone(), since },
+        Drifted { id: "game_mode".into(), partial: false, cause: feature, since },
+        Drifted {
+            id: "nic_im_off".into(),
+            partial: true,
+            cause: Cause::NetworkDriver { adapters: vec!["Realtek Gaming 2.5GbE Family Controller".into()] },
+            since,
+        },
+    ];
+    r.since_last = vec!["Windows was upgraded since Warden's last start: 24H2 to 25H2.".into()];
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,5 +528,16 @@ mod tests {
     #[test]
     fn crc_matches_the_png_reference() {
         assert_eq!(crc32(b"IEND"), 0xAE42_6082);
+    }
+
+    #[test]
+    fn keys_are_parsed_in_order() {
+        use egui::{Key, Modifiers};
+        let none = Modifiers::NONE;
+        assert_eq!(
+            parse_keys("Tab*2, Shift+Tab,Escape,Nope"),
+            vec![(none, Key::Tab), (none, Key::Tab), (Modifiers::SHIFT, Key::Tab), (none, Key::Escape)]
+        );
+        assert!(parse_keys("").is_empty());
     }
 }

@@ -36,6 +36,8 @@ pub struct MonitorCaps {
     pub connection: Option<String>,
     pub resolution: Option<(u32, u32)>,
     pub native: Option<(u32, u32)>,
+    /// The refresh rate it runs at now.
+    pub refresh_hz: Option<f64>,
     /// Refresh rates Windows offers at the current resolution.
     pub offered: Vec<f64>,
     pub bits_per_color: Option<u32>,
@@ -52,6 +54,7 @@ pub(crate) fn monitors() -> Vec<MonitorCaps> {
             connection: m.connection.clone(),
             resolution: m.resolution,
             native: m.native_resolution,
+            refresh_hz: m.refresh_hz,
             offered: m.refresh_rates.clone(),
             bits_per_color: m.bits_per_color,
             edid: match (&m.device_path, m.edid_ids) {

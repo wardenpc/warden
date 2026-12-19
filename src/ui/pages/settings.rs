@@ -352,8 +352,13 @@ impl WardenApp {
                     p.circle_stroke(rect.center(), 11.0, Stroke::new(1.0_f32, t.border));
                     if selected {
                         p.circle_stroke(rect.center(), 14.0, Stroke::new(2.0_f32, t.text));
-                    } else if resp.hovered() || resp.has_focus() {
+                    } else if resp.hovered() {
                         p.circle_stroke(rect.center(), 14.0, Stroke::new(1.0_f32, t.text_muted));
+                    }
+                    // Keyboard focus: the shared accent focus ring, also on
+                    // the selected swatch.
+                    if resp.has_focus() {
+                        p.circle_stroke(rect.center(), 16.5, Stroke::new(1.5_f32, t.accent_ink));
                     }
                     if resp.on_hover_text(name).clicked() {
                         new_accent = Some(Some(color));
@@ -657,25 +662,35 @@ fn theme_preview(ui: &mut Ui, current: &Theme, p: &Theme, selected: bool) -> egu
 
     painter.text(pos2(x0, rect.bottom() - 10.0), Align2::LEFT_CENTER, p.name, FontId::proportional(12.0), p.text);
 
-    // Outline: selected = accent of the active theme, hover/focus = muted.
+    // Outline: selected = accent of the active theme, hover = muted.
     let (stroke, width) = if selected {
         (current.accent, 2.0_f32)
-    } else if resp.hovered() || resp.has_focus() {
+    } else if resp.hovered() {
         (current.text_muted, 1.0_f32)
     } else {
         (current.border, 1.0_f32)
     };
     painter.rect_stroke(rect, r, Stroke::new(width, stroke), StrokeKind::Outside);
+    // Keyboard focus: the shared focus ring, outside the outline (a muted
+    // 1 pt outline was hard to see on the dark previews).
+    if resp.has_focus() {
+        let ring = Stroke::new(1.5_f32, current.accent_ink);
+        ui.painter().rect_stroke(rect.expand(4.0), CornerRadius::same(11), ring, StrokeKind::Outside);
+    }
 
     if selected {
-        let font = FontId::proportional(10.5);
-        let galley = painter.layout_no_wrap("Selected".to_owned(), font, current.on_accent);
-        let tag = Rect::from_min_size(
-            pos2(sheet.right() - galley.size().x - 14.0, sheet.top() + 4.0),
-            galley.size() + vec2(8.0, 4.0),
-        );
-        painter.rect_filled(tag, CornerRadius::same(4), current.accent);
-        painter.galley(tag.min + vec2(4.0, 2.0), galley, current.on_accent);
+        // A check in the title bar's corner, above the sheet's rule (a
+        // "Selected" tag there covered the first row's switch).
+        let c = pos2(sheet.right() - 10.0, sheet.top() + 8.5);
+        painter.circle_filled(c, 6.0, current.accent);
+        let tick = Stroke::new(1.5_f32, current.on_accent);
+        painter.line_segment([c + vec2(-3.0, 0.2), c + vec2(-0.8, 2.4)], tick);
+        painter.line_segment([c + vec2(-0.8, 2.4), c + vec2(3.0, -2.2)], tick);
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if selected {
+        resp.on_hover_text("Selected")
+    } else {
+        resp
+    }
 }

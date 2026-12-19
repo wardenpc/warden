@@ -27,6 +27,10 @@ param(
     [Parameter(Mandatory = $true)] [string] $Dir,
     [Parameter(Mandatory = $true)] [ValidateRange(1, [long]::MaxValue)] [long] $Version,
     [string] $Generated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'),
+    # Optional signed expiry date (YYYY-MM-DD). Warden refuses a downloaded index past it
+    # (so an old one can't be replayed as current) and names a cached one past it as stale.
+    # Publish a new version before this date.
+    [string] $Expires,
     [string] $KeyFile,
     # Published catalogues (publish-r2.ps1): give each shard its immutable, content-addressed
     # download path "shards/<sha256>.json". The built-in catalogue has no paths.
@@ -39,6 +43,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 if ($Generated -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "Generated must be YYYY-MM-DD, not '$Generated'" }
+if ($Expires -and ($Expires -notmatch '^\d{4}-\d{2}-\d{2}$' -or [string]::CompareOrdinal($Expires, $Generated) -lt 0)) { throw "Expires must be YYYY-MM-DD, on or after Generated, not '$Expires'" }
 $root = (Resolve-Path -LiteralPath $Dir).Path
 $shardDir = Join-Path $root 'shards'
 $files = @(Get-ChildItem -LiteralPath $shardDir -File -Filter '*.json' | Sort-Object { $_.Name } -Culture ([cultureinfo]::InvariantCulture))
@@ -56,7 +61,7 @@ $entries = foreach ($f in $files) {
     '    { "name": "' + $f.Name + '", "size": ' + $bytes.Length + ', "sha256": "' + $hash + '"' + $path + ' }'
 }
 $nl = "`n"
-$json = '{' + $nl + '  "schema": 1,' + $nl + '  "version": ' + $Version + ',' + $nl + '  "generated": "' + $Generated + '",' + $nl +
+$json = '{' + $nl + '  "schema": 1,' + $nl + '  "version": ' + $Version + ',' + $nl + '  "generated": "' + $Generated + '",' + $nl + $(if ($Expires) { '  "expires": "' + $Expires + '",' + $nl } else { '' }) +
     '  "shards": [' + $nl + ($entries -join (',' + $nl)) + $nl + '  ]' + $nl + '}' + $nl
 $indexBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($json)
 $indexPath = Join-Path $root 'index.json'

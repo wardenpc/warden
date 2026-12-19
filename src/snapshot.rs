@@ -56,29 +56,46 @@ pub fn collect() -> SystemSnapshot {
 /// Test builds only (`util::test_hardware`): the hardware comes from a
 /// simulated profile file instead of this PC. Platform readings (topology,
 /// PCIe links, monitors, events) belong to the real PC, so they are left
-/// unread rather than mixed with simulated hardware. A file that can't be
+/// unread rather than mixed with simulated hardware, unless the file stages
+/// them (`"stage"`, test-instance builds: see `crate::stage`). A file that can't be
 /// loaded gives an empty reading with the error, never this PC's hardware.
 fn collect_simulated(path: &std::path::Path) -> SystemSnapshot {
-    let (facts, inventory, firmware, secure_boot, name) = match crate::hw_profile::load_simulated(path) {
-        Ok(s) => (s.facts, s.info, s.firmware, s.secure_boot, s.name),
+    #[allow(unused_mut)]
+    let (mut facts, inventory, firmware, secure_boot, name, stage) = match crate::hw_profile::load_simulated(path) {
+        Ok(s) => (s.facts, s.info, s.firmware, s.secure_boot, s.name, s.stage),
         Err(e) => {
             let msg = format!("Simulated hardware profile couldn't be loaded: {e}");
             let info = SystemInfo { errors: vec![msg.clone()], ..Default::default() };
             let facts = HwFacts { errors: vec![msg], ..Default::default() };
-            (facts, info, None, None, path.display().to_string())
+            (facts, info, None, None, path.display().to_string(), None)
         }
     };
-    // Assessed from the simulated readings only: no device problems or
-    // driver history from this PC.
-    let items = drivers::assess(&facts, &inventory, &[], false, drivers::ADVISORIES);
-    let drivers = DriverReport { items, problems_read: false, errors: facts.errors.clone() };
+    // Staged readings (test-instance builds): this PC's platform details,
+    // read-only, with the staged ones replaced; the staged PC reports no
+    // device problems. Without a stage: nothing from this PC.
+    #[cfg(feature = "test-instance")]
+    let (platform, staged) = match &stage {
+        Some(stage) => {
+            let mut p = crate::platform::collect();
+            facts.errors.extend(crate::stage::apply(&mut p, stage));
+            (p, true)
+        }
+        None => (Platform::default(), false),
+    };
+    #[cfg(not(feature = "test-instance"))]
+    let (platform, staged) = {
+        let _ = &stage;
+        (Platform::default(), false)
+    };
+    let items = drivers::assess(&facts, &inventory, &[], staged, drivers::ADVISORIES);
+    let drivers = DriverReport { items, problems_read: staged, errors: facts.errors.clone() };
     let mut profile = crate::hw_profile::HardwareProfile::identify(&inventory, &facts);
     profile.simulated = Some(name);
     let changes = crate::hw_profile::startup_check(&profile);
     SystemSnapshot {
         facts,
         inventory,
-        platform: Platform::default(),
+        platform,
         drivers,
         firmware,
         secure_boot: Ok(secure_boot),

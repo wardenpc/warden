@@ -1,7 +1,7 @@
 # Hardware coverage
 
 What Warden knows about specific hardware, where that knowledge comes from, and how sure it is.
-Last updated 2026-12-16 (knowledge catalogue version 4, generated 2026-12-16, for Warden 0.8.4).
+Last updated 2026-12-17 (knowledge catalogue version 5, generated 2026-12-17, for Warden 0.9.0).
 
 Warden works on any 64-bit Windows 10 (1607 or later) or Windows 11 PC. Everything on this page is
 **extra** knowledge: hardware that isn't listed still gets every tweak, diagnostic and benchmark
@@ -28,7 +28,7 @@ board or your graphics card's chip name.
 
 No board is **Confirmed** yet. That's the first thing users can help with. (The app doesn't show this status yet; it's tracked here.)
 
-## Motherboards (85 boards, 6 platforms)
+## Motherboards (98 boards, 6 platforms)
 
 For these boards Warden's BIOS guide gives recovery steps from the board's own manual: how to
 clear the CMOS, safe boot where the board has it, and BIOS Flashback where the board has a flash
@@ -57,10 +57,18 @@ button. Boards not listed still get the general guide for their brand and platfo
 | AM4 | X570 | MSI | MAG X570 TOMAHAWK WIFI | yes | [manual](https://download.msi.com/archive/mnu_exe/mb/E7C84v1.1.pdf) |
 | AM5 | B650 | ASRock | B650 Steel Legend WiFi | yes | [manual](https://download.asrock.com/Manual/B650%20Steel%20Legend%20WiFi.pdf) |
 | AM5 | B650 | ASRock | B650M Pro RS (also B650M Pro RS WiFi) | yes | [manual](https://download.asrock.com/Manual/B650M%20Pro%20RS.pdf) |
+| AM5 | B650 | ASRock | B650M-HDV/M.2 | yes | [manual](https://download.asrock.com/Manual/B650M-HDVM.2.pdf) |
+| AM5 | B650 | ASUS | ROG STRIX B650-A GAMING WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/ROG%20STRIX%20B650-A%20GAMING%20WIFI/E20268_ROG_STRIX_B650-A_GAMING_WIFI_UM_WEB.pdf) |
 | AM5 | B650 | ASUS | TUF GAMING B650-PLUS WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/TUF%20GAMING%20B650-PLUS%20WIFI/E21902_TUF_GAMING_B650-PLUS_WIFI_UM_V3_WEB.pdf) |
+| AM5 | B650 | ASUS | TUF GAMING B650M-PLUS WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/TUF_GAMING_B650M-PLUS_WIFI/E20197_TUF_GAMING_B650M-PLUS_WIFI_UM_WEB.pdf) |
 | AM5 | B650 | Gigabyte | B650 AORUS ELITE AX | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b650-aorus-elite-ax_1204_e.pdf) |
+| AM5 | B650 | Gigabyte | B650 EAGLE AX (also B650 EAGLE) | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b650-eagle-ax_1202_e.pdf) |
+| AM5 | B650 | Gigabyte | B650 GAMING X AX (also B650 GAMING X) | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b650-gaming-x-series_1502_e.pdf) |
+| AM5 | B650 | MSI | B650 GAMING PLUS WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/B650GAMINGPLUSWIFI.pdf) |
 | AM5 | B650 | MSI | MAG B650 TOMAHAWK WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/MAGB650TOMAHAWKWIFI.pdf) |
+| AM5 | B650 | MSI | MAG B650M MORTAR WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/MAGB650MMORTARWIFI.pdf) |
 | AM5 | B650 | MSI | PRO B650-P WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/PROB650-PWIFI.pdf) |
+| AM5 | B650 | MSI | PRO B650-S WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/PROB650-SWIFI.pdf) |
 | AM5 | B650 | MSI | PRO B650M-A (also PRO B650M-A WIFI) | yes | [manual](https://download.msi.com/archive/mnu_exe/mb/PROB650M-AWIFI.pdf) |
 | AM5 | B650E | ASUS | ROG STRIX B650E-F GAMING WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/Socket%20AM5/ROG_STRIX_B650E-F_GAMING_WIFI/E23880_ROG_STRIX_B650E-F_GAMING_WIFI_UM_V4_WEB.pdf) |
 | AM5 | B850 | ASRock | B850 LiveMixer WiFi | yes | [manual](https://download.asrock.com/Manual/B850%20LiveMixer%20WiFi.pdf) |
@@ -68,15 +76,18 @@ button. Boards not listed still get the general guide for their brand and platfo
 | AM5 | B850 | ASRock | B850M Pro RS (also B850M Pro RS WiFi) | yes | [manual](https://download.asrock.com/Manual/B850M%20Pro%20RS.pdf) |
 | AM5 | B850 | ASRock | B850M Steel Legend WiFi | yes | [manual](https://download.asrock.com/Manual/B850M%20Steel%20Legend%20WiFi.pdf) |
 | AM5 | B850 | ASRock | B850M-X | yes | [manual](https://download.asrock.com/Manual/B850M-X.pdf) |
+| AM5 | B850 | ASUS | ROG STRIX B850-A GAMING WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ROG_STRIX_B850-A_GAMING_WIFI/E26438_ROG_STRIX_B850-A_GAMING_WIFI_EM_v3_WEB.pdf) |
 | AM5 | B850 | ASUS | ROG STRIX B850-F GAMING WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ROG_STRIX_B850-F_GAMING_WIFI/E24372_ROG_STRIX_B850-F_GAMING_WIFI_EM_WEB.pdf) |
 | AM5 | B850 | ASUS | TUF GAMING B850-PLUS WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/TUF_GAMING_B850-PLUS_WIFI/E25809_TUF_GAMING_B850-PLUS_WIFI_UM_V2_WEB.pdf) |
 | AM5 | B850 | Gigabyte | B850 AORUS ELITE WIFI7 (also B850 AORUS ELITE WIFI7 ICE) | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b850-aorus-elite-wf7_1103_e.pdf) |
 | AM5 | B850 | Gigabyte | B850 EAGLE WIFI6E and B850 GAMING WIFI6 | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b850-eagle-wf6e-gaming-wf6_1004_e.pdf) |
 | AM5 | B850 | Gigabyte | B850M GAMING X WIFI6E | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b850m-gx-wf6e_1103_e.pdf) |
+| AM5 | B850 | MSI | B850 GAMING PLUS WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/B850GAMINGPLUSWIFI_English.pdf) |
 | AM5 | B850 | MSI | MAG B850 TOMAHAWK MAX WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/MAGB850TOMAHAWKMAXWIFI_English.pdf) |
 | AM5 | B850 | MSI | MAG B850 TOMAHAWK WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/MAGB850TOMAHAWKWIFI_English.pdf) |
 | AM5 | B850 | MSI | PRO B850-P WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/PROB850-PWIFI_English.pdf) |
 | AM5 | X870 | ASRock | X870 Steel Legend WiFi | yes | [manual](https://download.asrock.com/Manual/X870%20Steel%20Legend%20WiFi.pdf) |
+| AM5 | X870 | ASUS | ROG STRIX X870-A GAMING WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/ROG_STRIX_X870-A_GAMING_WIFI/E26407_ROG_STRIX_X870-A_GAMING_WIFI_EM_V3_WEB.pdf) |
 | AM5 | X870 | ASUS | TUF GAMING X870-PLUS WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM5/TUF_GAMING_X870-PLUS_WIFI/E25811_TUF_GAMING_X870-PLUS_WIFI_EM_V2_WEB.pdf) |
 | AM5 | X870 | Gigabyte | X870 AORUS ELITE WIFI7 (also X870 AORUS ELITE WIFI7 ICE) | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_x870-aorus-elite-wifi7_1203_e.pdf) |
 | AM5 | X870 | MSI | MAG X870 TOMAHAWK WIFI | yes | [manual](https://download-2.msi.com/archive/mnu_exe/mb/MAGX870TOMAHAWKWIFI_English.pdf) |
@@ -100,8 +111,10 @@ button. Boards not listed still get the general guide for their brand and platfo
 | LGA1700 | B760 | ASUS | PRIME B760M-A WIFI | no | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/PRIME_B760M-A_WIFI/E21693_PRIME_B760M-A_WIFI_UM_WEB.pdf) |
 | LGA1700 | B760 | ASUS | ROG STRIX B760-F GAMING WIFI | yes | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/ROG_STRIX_B760-F_GAMING_WIFI/E21380_ROG_STRIX_B760-F_GAMING_WIFI_UM_V2_WEB.pdf) |
 | LGA1700 | B760 | ASUS | TUF GAMING B760M-PLUS WIFI | no | [manual](https://dlcdnets.asus.com/pub/ASUS/mb/LGA1700/TUF_GAMING_B760M-PLUS_WIFI/E21633_TUF_GAMING_B760M-PLUS_WIFI_UM_WEB.pdf) |
+| LGA1700 | B760 | Gigabyte | B760 GAMING X AX (also B760 GAMING X and both DDR4 versions) | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b760-gx-series_1302_e.pdf) |
 | LGA1700 | B760 | Gigabyte | B760M DS3H | yes | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b760m-ds3h-series_1304_e.pdf) |
 | LGA1700 | B760 | Gigabyte | B760M DS3H (AX and DDR4 variants) (also B760M DS3H AX, B760M DS3H DDR4, B760M DS3H AX DDR4) | no | [manual](https://download.gigabyte.com/FileList/Manual/mb_manual_b760m-ds3h-series_1304_e.pdf) |
+| LGA1700 | B760 | MSI | B760 GAMING PLUS WIFI | no | [manual](https://download-2.msi.com/archive/mnu_exe/mb/B760GAMINGPLUSWIFI.pdf) |
 | LGA1700 | B760 | MSI | MAG B760 TOMAHAWK WIFI | no | [manual](https://download.msi.com/archive/mnu_exe/mb/MAGB760TOMAHAWKWIFI.pdf) |
 | LGA1700 | B760 | MSI | PRO B760M-A WIFI | no | [manual](https://download.msi.com/archive/mnu_exe/mb/PROB760M-AWIFI.pdf) |
 | LGA1700 | Z790 | ASRock | Z790 Pro RS | no | [manual](https://download.asrock.com/Manual/Z790%20Pro%20RS.pdf) |
@@ -178,13 +191,44 @@ Warden names the exact chip and architecture from the card's PCI device ID for:
 
 | Maker | Generations |
 |---|---|
-| AMD | RDNA 2 (RX 6000), RDNA 3 (RX 7000), RDNA 4 (RX 9000) |
-| NVIDIA | Ampere (RTX 30), Ada Lovelace (RTX 40), Blackwell (RTX 50), desktop cards |
-| Intel | Arc Alchemist (A-series) and Battlemage (B-series) |
+| AMD | Polaris (RX 400/500), Vega (RX Vega, Radeon VII), RDNA 1 (RX 5000), RDNA 2 (RX 6000), RDNA 3 (RX 7000), RDNA 4 (RX 9000); laptop RX 5000M, 6000M and 7600M where they share the desktop chip's ID |
+| NVIDIA | Maxwell (GTX 750, GTX 900), Pascal (GTX 10, MX), Volta (TITAN V), Turing (GTX 16, RTX 20), Ampere (RTX 30), Ada Lovelace (RTX 40), Blackwell (RTX 50); desktop and laptop chips |
+| Intel | Arc Alchemist (A-series, laptop A-series M and Arc Pro) and Battlemage (B-series) |
 
-Other cards (for example GTX 16 and RTX 20 series, RX 5000, laptop GPUs) are still recognized by
-maker and name, just without the exact chip. Sources and ambiguities:
-[research_notes/gpu-pci-ids.md](../research_notes/gpu-pci-ids.md).
+Sources: the PCI ID Repository for the chip; every NVIDIA ID is also in NVIDIA's own driver README
+(supported products, legacy list included); AMD products from libdrm's amdgpu.ids; Intel Arc from
+Intel's dGPU documentation and the Linux kernel's pciids.h. Older cards (Kepler and earlier,
+pre-Polaris Radeon) and some rare IDs are still recognized by maker and name, without the exact
+chip. Built-in graphics are never named as a chip, and are told apart from cards as before.
+Sources and ambiguities: [research_notes/gpu-pci-ids.md](../research_notes/gpu-pci-ids.md).
+
+**Driver support status.** Only from the graphics maker's own notice, never from the driver's age.
+Shown as Informational on Diagnostics and on the Drivers page:
+
+| Cards | What the maker says | Source |
+|---|---|---|
+| GeForce on Maxwell, Pascal or Volta | Last Game Ready driver October 2025; quarterly security updates through October 2028 | [NVIDIA](https://www.nvidia.com/en-us/geforce/news/gfecnt/20257/mafia-the-old-country-geforce-game-ready-driver/), read 2026-12-17 |
+| Radeon RX 400/500, RX Vega, Radeon VII | Listed in a separate Adrenalin package "for Polaris & Vega", not the main one | [AMD 26.12.1 release notes](https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-26-12-1-POLARIS-VEGA.html), read 2026-12-17 |
+
+RDNA 1 and newer, Turing and newer and all Intel Arc cards are in the makers' main driver packages,
+so nothing is shown for them. Intel's support status for built-in graphics isn't covered (built-in
+graphics aren't identified by chip).
+
+## Handhelds
+
+| Device | Recognised from | Source | Level |
+|---|---|---|---|
+| ASUS ROG Ally (2023) | board name RC71L | ASUS support (model RC71L), Linux asus-wmi.c | From the maker's documentation |
+| ASUS ROG Ally X (2024) | board name RC72LA | ASUS support (model RC72LA), Linux asus-wmi.c | From the maker's documentation |
+| Lenovo Legion Go (8APU1) | machine type 83E1 | Lenovo PSREF | From the maker's documentation |
+| Lenovo Legion Go S (8APU1, 8ARP1) | machine types 83N6, 83L3 | Lenovo PSREF | From the maker's documentation |
+| Valve Steam Deck (LCD, OLED) | model Jupiter, Galileo | Linux drm_panel_orientation_quirks.c | Unverified (secondary source) |
+
+On these, the BIOS guide treats the PC like a laptop with the maker's own BIOS (no desktop board
+steps, even though the Ally reports ASUS as its board maker, and no memory profile advice: the
+memory is on the board), and graphics drivers point to the device maker, because AMD's Adrenalin
+release notes say the package doesn't support handheld gaming devices. Not recognised yet: the ROG
+Xbox Ally, Legion Go 2 and other handhelds; they get the general laptop treatment.
 
 ## Processors
 
@@ -202,9 +246,9 @@ These are the most common hardware Warden doesn't have specific knowledge for ye
 - **Boards:** many popular models are covered now, but most budget and regional variants aren't,
   nor are smaller brands. Older Intel boards (LGA1151, LGA1200) have recovery facts only, no menu
   paths.
-- **Graphics:** GTX 16, RTX 20 (Turing) and RX 5000 (RDNA 1) exact IDs; laptop GPUs.
+- **Graphics:** Kepler and older cards; Intel built-in graphics' support status.
 - **Prebuilts and laptops:** seven makers, four of them unverified; no Surface or Gigabyte laptops
-  yet; no handheld-specific knowledge.
+  yet. Handhelds: five devices; no ROG Xbox Ally or Legion Go 2 yet.
 - **No board is Confirmed yet.**
 
 Suggestions and corrections are welcome as GitHub issues.

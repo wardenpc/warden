@@ -47,6 +47,9 @@ impl<T> Default for Loader<T> {
 impl<T: Send + Sync + 'static> Loader<T> {
     fn request(&mut self, ctx: &egui::Context, what: &'static str, f: fn() -> T) {
         self.requested = true;
+        if crate::ui::READS_OFF {
+            return;
+        }
         let cell: Cell<T> = Arc::new(OnceLock::new());
         let out = Arc::clone(&cell);
         let ctx = ctx.clone();
@@ -501,24 +504,45 @@ pub(super) fn kv_sheet_from(
     let id = egui::Id::new(id);
     if rows.len() > 3 && ui.available_width() >= two_columns_from {
         let right = rows.split_off(rows.len().div_ceil(2));
-        two_columns(ui, |ui| kv_grid(ui, t, id.with(0), key_w, rows), |ui| kv_grid(ui, t, id.with(1), key_w, right));
+        // Both halves are as tall as the taller one (its height from the
+        // last frame), so the two boxes line up at the bottom.
+        let h_id = id.with("pair_height");
+        let min_h: f32 = ui.data(|d| d.get_temp(h_id)).unwrap_or(0.0);
+        let (mut hl, mut hr) = (0.0, 0.0);
+        two_columns(
+            ui,
+            |ui| hl = kv_grid(ui, t, id.with(0), key_w, rows, min_h),
+            |ui| hr = kv_grid(ui, t, id.with(1), key_w, right, min_h),
+        );
+        let h = f32::max(hl, hr);
+        if (h - min_h).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(h_id, h));
+            ui.ctx().request_repaint();
+        }
     } else {
-        kv_grid(ui, t, id, key_w, rows);
+        kv_grid(ui, t, id, key_w, rows, 0.0);
     }
 }
 
-fn kv_grid(ui: &mut Ui, t: &Theme, id: egui::Id, key_w: f32, rows: Vec<Kv>) {
+/// Returns the rows' own height (before `min_h` is applied).
+fn kv_grid(ui: &mut Ui, t: &Theme, id: egui::Id, key_w: f32, rows: Vec<Kv>, min_h: f32) -> f32 {
     let _ = id;
     // Wider sheets give their keys more room, so labels wrap less.
     let key_w = key_w.max((ui.available_width() * 0.34).min(200.0));
     widgets::prop_group(ui, t, |ui| {
+        // The rows' own height, measured from the cursor.
+        let top = ui.cursor().top();
         for (i, r) in rows.into_iter().enumerate() {
             if i > 0 {
                 widgets::group_rule(ui, t);
             }
             kv_row(ui, t, key_w, r);
         }
-    });
+        let natural = (ui.cursor().top() - ui.spacing().item_spacing.y - top).max(0.0);
+        // (Not set_min_height: that counts from the cursor, not the top.)
+        ui.expand_to_include_y(top + min_h);
+        natural
+    })
 }
 
 fn kv_row(ui: &mut Ui, t: &Theme, key_w: f32, r: Kv) {

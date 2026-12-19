@@ -1,0 +1,28 @@
+{
+  "description": "Handheld: ASUS ROG Ally X (RC72LA) with a Ryzen Z1 Extreme and its built-in Radeon graphics, 24 GB LPDDR5X soldered. Board names as the Linux asus-wmi quirk matches them (RC72L) and ASUS names the model (RC72LA); the other strings are simulated. Windows reports a battery.",
+  "battery": true,
+  "firmware": "uefi",
+  "secure_boot": true,
+  "cim": {
+    "err": [],
+    "cpu": [{ "Name": "AMD Ryzen Z1 Extreme", "Manufacturer": "AuthenticAMD", "NumberOfCores": 8, "NumberOfLogicalProcessors": 16 }],
+    "gpu": [
+      { "Name": "AMD Radeon(TM) Graphics", "DriverVersion": "32.0.12011.1036", "DriverDate": "2024-10-08", "PNPDeviceID": "PCI\\VEN_1002&DEV_15BF&SUBSYS_1EB31043&REV_C4\\4&2A3B4C5D&0&0041" }
+    ],
+    "cs": { "TotalPhysicalMemory": 25144164352, "Manufacturer": "ASUSTeK COMPUTER INC.", "Model": "ROG Ally X RC72LA_RC72LA", "PCSystemType": 2 },
+    "mem": [],
+    "memarr": [],
+    "board": { "Manufacturer": "ASUSTeK COMPUTER INC.", "Product": "RC72LA" },
+    "bios": { "Manufacturer": "American Megatrends International, LLC.", "SMBIOSBIOSVersion": "RC72LA.313", "ReleaseDate": "2026-10-14" },
+    "os": { "Caption": "Microsoft Windows 11 Home", "OSArchitecture": "64-bit" }
+  },
+  "vram": [["AMD Radeon(TM) Graphics", 4294967296]],
+  "expect": {
+    "cpu_vendor": "AMD", "cpu_model": "AMD Ryzen Z1 Extreme",
+    "gpus": ["AMD Radeon(TM) Graphics"], "integrated": [true],
+    "board_brand": "ASUS", "board_model": "RC72LA", "chipset": null, "socket": null,
+    "bios_version": "RC72LA.313", "memory_gb": 23, "modules": null, "slots": null, "channels": null, "kind": null,
+    "rated_mts": null, "running_mts": null, "form_factor": "Laptop", "system_model": "ROG Ally X RC72LA_RC72LA",
+    "handheld": "ROG Ally X (2024)"
+  }
+}

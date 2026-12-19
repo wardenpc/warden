@@ -1,9 +1,15 @@
 # Builds and tests Warden on GitHub's Windows machines, then builds the
 # installer and keeps it (with its SHA-256) as a downloadable artifact of the
-# run. It publishes nothing itself: on a version tag (v*) it only creates a
-# DRAFT pre-release with the installer, its SHA-256 and the changelog section,
+# run (plus the plain Inno installer, the fallback download for PCs whose
+# antivirus blocks the setup). It publishes nothing itself: on a version tag (v*) it only creates a
+# DRAFT pre-release with both installers, their SHA-256 and the changelog section,
 # and the owner reviews it and clicks Publish. A build made here can be traced to the exact commit it came from,
-# which open-source code signing (SignPath Foundation) requires.
+# which open-source code signing services require.
+# Every run also scans both Cargo.lock files for known-vulnerable crates
+# (cargo-audit) and the whole git history for committed secrets (gitleaks);
+# either finding fails the run and blocks the draft release. On a version tag
+# both installers also get a build provenance attestation. See
+# docs/security-scanning.md.
 name: Build
 
 on:
@@ -52,7 +58,9 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         shell: pwsh
         run: |
-          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-gnu
+          $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "([^"]+)"').Matches[0].Groups[1].Value
+          if (-not $channel) { throw "no channel in rust-toolchain.toml" }
+          rustup toolchain install $channel --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-gnu
           if ($LASTEXITCODE -ne 0) { throw "rustup toolchain install failed" }
           rustc --version; cargo --version
 
@@ -127,6 +135,10 @@ jobs:
           "SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
           "version=$version" >> $env:GITHUB_OUTPUT
 
+      - name: Check exploit mitigations (ASLR, DEP)
+        shell: pwsh
+        run: ./tools/check-pe-mitigations.ps1 -Path target\release\warden.exe, "dist\Warden-Setup-${{ steps.out.outputs.version }}.exe"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Warden-Setup-${{ steps.out.outputs.version }}
@@ -135,13 +147,203 @@ jobs:
             dist/Warden-Setup-${{ steps.out.outputs.version }}.exe.sha256
           if-no-files-found: error
 
+      # The plain Inno installer on its own (what build-installer.ps1 builds,
+      # the same warden.iss as the setup's payload). Released as the fallback
+      # download: some antivirus engines flag the unsigned setup (a program
+      # carrying a compressed installer) by machine learning; Microsoft
+      # Defender has flagged the setup but not the plain installer (0.9.0,
+      # VirusTotal).
+      - name: Build plain installer (fallback download)
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.out.outputs.version }}
+        run: |
+          $iscc = "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          # A different output name (/F), so it can't overwrite the custom setup.
+          # Same command as build-installer.ps1 (warden.exe is already built and
+          # tested above); output goes to dist\ via OutputDir in warden.iss.
+          & $iscc /Q "/DAppVersion=$env:VERSION" "/FWarden-Setup-$env:VERSION-plain" installer\warden.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed (plain installer)" }
+          $plain = "dist\Warden-Setup-$env:VERSION-plain.exe"
+          # Inno pads its version strings with spaces, hence Trim().
+          $v = (Get-Item $plain).VersionInfo
+          if ($v.ProductName.Trim() -ne 'Warden' -or $v.ProductVersion.Trim() -ne $env:VERSION) {
+            throw "$plain has no Warden $env:VERSION version info (got '$($v.ProductName)' '$($v.ProductVersion)')"
+          }
+          $hash = (Get-FileHash $plain -Algorithm SHA256).Hash
+          "$hash  Warden-Setup-$env:VERSION-plain.exe" | Out-File -Encoding ascii "$plain.sha256"
+          "SHA-256 (plain installer, fallback download): $hash" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Warden-Setup-${{ steps.out.outputs.version }}-plain
+          path: |
+            dist/Warden-Setup-${{ steps.out.outputs.version }}-plain.exe
+            dist/Warden-Setup-${{ steps.out.outputs.version }}-plain.exe.sha256
+          if-no-files-found: error
+
     outputs:
       version: ${{ steps.out.outputs.version }}
 
+  # Dependency scan: fails on any RustSec vulnerability in Warden's or the
+  # setup's Cargo.lock. Warnings (unmaintained, yanked, unsound) are listed in
+  # the log but do not fail the run, e.g. RUSTSEC-2026-0192 (ttf-parser
+  # unmaintained, no fixed version; known and accepted).
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      # rust-toolchain.toml names the Windows GNU toolchain, which can't run
+      # here. cargo-audit only reads Cargo.lock, so the runner's stable is enough.
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_AUDIT_VERSION: 0.23.0
+      CARGO_DENY_VERSION: 0.22.3
+      CARGO_CYCLONEDX_VERSION: 0.5.10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pinned version, built with its own Cargo.lock (--locked), whose
+      # crates.io checksums cargo verifies on download.
+      - name: Install cargo-audit ${{ env.CARGO_AUDIT_VERSION }}
+        run: |
+          cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+          cargo audit --version
+
+      # What Windows actually builds, with no exceptions at all.
+      - name: Audit the Windows build graph (Warden)
+        run: bash tools/audit-windows-graph.sh .
+
+      - name: Audit the Windows build graph (setup)
+        run: bash tools/audit-windows-graph.sh setup
+
+      # Every package in the lockfiles (all platforms). The one approved
+      # exception lives in the script and applies only while its checks pass.
+      - name: Audit the full lockfile (Warden)
+        run: bash tools/audit-full-lockfile.sh .
+
+      - name: Audit the full lockfile (setup)
+        run: bash tools/audit-full-lockfile.sh setup
+
+      # Licences, sources and banned crates (deny.toml). Advisories stay with
+      # cargo-audit above. Pinned version, built with its own Cargo.lock.
+      # Software bill of materials (CycloneDX 1.5 JSON) for the Windows builds:
+      # every crate compiled into warden.exe and the setup exe, with versions
+      # and licences. Uploaded as its own artifact; the draft-release job
+      # doesn't download it, so it isn't attached to a release.
+      - name: SBOM (cargo-cyclonedx ${{ env.CARGO_CYCLONEDX_VERSION }})
+        run: |
+          cargo install cargo-cyclonedx --locked --version "$CARGO_CYCLONEDX_VERSION"
+          mkdir -p sbom
+          cargo cyclonedx --format json --target x86_64-pc-windows-gnu --spec-version 1.5 --override-filename warden-sbom
+          (cd setup && cargo cyclonedx --format json --target x86_64-pc-windows-gnu --spec-version 1.5 --override-filename setup-sbom)
+          mv warden-sbom.json setup/setup-sbom.json sbom/
+          jq -e '.bomFormat == "CycloneDX" and (.components | length) > 0' sbom/warden-sbom.json sbom/setup-sbom.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: sbom/
+          if-no-files-found: error
+
+      - name: cargo-deny ${{ env.CARGO_DENY_VERSION }} (licences, sources, bans)
+        run: |
+          cargo install cargo-deny --locked --version "$CARGO_DENY_VERSION"
+          cargo deny check licenses sources bans
+          cargo deny --manifest-path setup/Cargo.toml check licenses sources bans
+
+  # Secret scan: gitleaks over every commit in the repository (all branches
+  # and tags) and over the checked-out files. Any finding fails the run; the
+  # log shows the file, line and rule with the secret itself redacted.
+  # Exceptions live in .gitleaks.toml (process: docs/security-scanning.md).
+  # The gitleaks CLI is free and needs no licence key or secret.
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      # From gitleaks_8.30.1_checksums.txt on the official release.
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Full history, not just the tip commit.
+          fetch-depth: 0
+
+      - name: Install gitleaks ${{ env.GITLEAKS_VERSION }}
+        run: |
+          set -euo pipefail
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL -o "$RUNNER_TEMP/$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
+          echo "$GITLEAKS_SHA256  $RUNNER_TEMP/$f" | sha256sum --check --strict -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          "$RUNNER_TEMP/gitleaks/gitleaks" version
+
+      - name: Scan git history
+        run: |
+          "$RUNNER_TEMP/gitleaks/gitleaks" git --config .gitleaks.toml --redact --no-banner --verbose --exit-code 1 .
+
+      - name: Scan checked-out files
+        run: |
+          "$RUNNER_TEMP/gitleaks/gitleaks" dir --config .gitleaks.toml --redact --no-banner --verbose --exit-code 1 .
+
+  # On a version tag only: a signed build provenance attestation for the setup
+  # exe (which workflow, commit and run built it), checked with
+  # `gh attestation verify` (docs/security-scanning.md). It runs in its own
+  # job so that only this job, which runs no repository code, can request
+  # the OIDC token and write attestations. For a public repository the
+  # attestation is public as soon as it is made (Sigstore's public log),
+  # even while the release is still a draft.
+  attest:
+    needs: [build, audit, secret-scan]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Warden-Setup-${{ needs.build.outputs.version }}
+          path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Warden-Setup-${{ needs.build.outputs.version }}-plain
+          path: dist
+
+      - name: Check the hashes before attesting
+        run: |
+          set -euo pipefail
+          for f in "Warden-Setup-$VERSION.exe" "Warden-Setup-$VERSION-plain.exe"; do
+            expected=$(cut -d' ' -f1 "dist/$f.sha256" | tr -d '\r' | tr 'A-F' 'a-f')
+            actual=$(sha256sum "dist/$f" | cut -d' ' -f1)
+            if [ "$expected" != "$actual" ]; then
+              echo "::error title=Attestation::$f hash $actual does not match its .sha256 ($expected)"
+              exit 1
+            fi
+            echo "Attesting $f, SHA-256 $actual"
+          done
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/Warden-Setup-${{ needs.build.outputs.version }}.exe
+            dist/Warden-Setup-${{ needs.build.outputs.version }}-plain.exe
+
   # On a version tag only: a draft pre-release from the artifact the build job
   # just tested. Draft means nobody sees it until the owner publishes it.
+  # It waits for the scans and the attestation, so a finding blocks it.
   draft-release:
-    needs: build
+    needs: [build, audit, secret-scan, attest]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -161,6 +363,11 @@ jobs:
           name: Warden-Setup-${{ needs.build.outputs.version }}
           path: dist
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Warden-Setup-${{ needs.build.outputs.version }}-plain
+          path: dist
+
       - name: Release notes from CHANGELOG.md
         run: |
           # The section under "## <version>", up to the next "## " heading.
@@ -171,6 +378,7 @@ jobs:
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then echo "::error title=Release notes::no CHANGELOG.md section for $VERSION"; exit 1; fi
           hash=$(cut -d' ' -f1 "dist/Warden-Setup-$VERSION.exe.sha256")
+          plain=$(cut -d' ' -f1 "dist/Warden-Setup-$VERSION-plain.exe.sha256")
           {
             echo
             echo "### Download"
@@ -178,10 +386,20 @@ jobs:
             echo
             echo "Builds are unsigned, so Windows SmartScreen will warn. Check the hash with"
             echo "\`Get-FileHash .\\Warden-Setup-$VERSION.exe -Algorithm SHA256\`."
+            echo
+            echo "**Fallback:** \`Warden-Setup-$VERSION-plain.exe\`, SHA-256: \`$plain\`"
+            echo
+            echo "This is the standard Inno Setup installer that the setup program above runs inside it:"
+            echo "the same Warden, install folder and uninstaller, without Warden's own setup window. Some"
+            echo "antivirus engines flag the setup program by machine learning, because it is an unsigned"
+            echo "program that carries a compressed installer inside it. In our tests Microsoft Defender has"
+            echo "flagged the setup program at times but not the standard installer. Use it only if your"
+            echo "antivirus blocks the setup program, and check its hash the same way."
           } >> notes.md
 
       - name: Create draft release
         run: |
           gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag \
             --title "Warden $VERSION" --notes-file notes.md \
-            "dist/Warden-Setup-$VERSION.exe" "dist/Warden-Setup-$VERSION.exe.sha256"
+            "dist/Warden-Setup-$VERSION.exe" "dist/Warden-Setup-$VERSION.exe.sha256" \
+            "dist/Warden-Setup-$VERSION-plain.exe" "dist/Warden-Setup-$VERSION-plain.exe.sha256"

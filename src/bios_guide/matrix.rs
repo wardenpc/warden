@@ -147,9 +147,25 @@ const MATRIX: &[Expect] = &[
         limited: true,
         keys: false,
         oem: Some("HP"),
-        rebar: None,
+        // 0.9.0: the RTX 4070 Laptop GPU is now named (Ada), so Resizable BAR is
+        // shown as for any Ada card; the laptop notice says what the maker allows.
+        rebar: Some(Class::Optional),
         shown: &["bios_update", "keep_security"],
         hidden: &["pbo", "curve_optimizer", "memory_context_restore", "intel_default", "power_limits"],
+    },
+    Expect {
+        // A handheld: ASUS is the board maker, but the BIOS is the device's
+        // own, so no ASUS desktop keys, paths or board facts.
+        file: "handheld-rog-ally-x.json",
+        vendor: None,
+        platform: None,
+        board: None,
+        limited: true,
+        keys: false,
+        oem: None,
+        rebar: None,
+        shown: &["bios_update", "keep_security"],
+        hidden: &["pbo", "curve_optimizer", "memory_context_restore", "x3d_preset", "memory_profile"],
     },
     Expect {
         file: "missing-bios-data.json",

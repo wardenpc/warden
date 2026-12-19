@@ -3022,3 +3022,118 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   check: Warden reads the Secure Boot state on this page.
   source: https://support.riotgames.com/en-us/riot/performance/vanguard-security-requirements
   source: https://support.faceit.com/hc/en-us/articles/23117181142556
+=== older card gtx 1080
+vendor: Some(Msi)
+platform: Some(Am4)
+limited: None
+keys: Msi | Delete at the start screen. | F6. | F9 saves your settings as a profile and F8 loads one (OC PROFILE menu). | https://download-2.msi.com/archive/mnu_exe/mb/B450TOMAHAWK.pdf
+oem: none
+board: Msi B450 TOMAHAWK MAX | JBAT1 jumper: switch off and unplug the PC, short JBAT1 with a jumper cap for about 5-10 seconds, remove the cap, then plug in and switch on (manual p.37). | None | Some("Flash BIOS button and Flash BIOS port on the back panel: rename the BIOS file MSI.ROM in the root of a FAT32 USB drive, connect the power supply to CPU_PWR1 and ATX_PWR1 (no other components needed), press the button; the LED next to it flashes and goes off when done (manual p.40-41).") | https://download.msi.com/archive/mnu_exe/mb/E7C02v1.5.pdf
+- bios_update (BIOS version) [Optional]
+  status: Unknown: BIOS 1.R0 from 2026-04-22. Warden can't check online whether a newer one exists; your board maker's support page for this exact model lists versions and what each fixes.
+  what: The board's firmware. Updates add support for newer processors and fix memory and stability problems (AMD's AGESA and Intel's microcode arrive this way).
+  benefit: Fixes and processor support; on dual-die X3D processors AMD's game steering needs a recent AGESA.
+  risks: A failed update can leave the board unable to start; follow the maker's instructions exactly, on mains power, and keep the PC on until it finishes. An update resets BIOS settings to defaults.
+  start: Update only when the maker's notes list a fix you need or support for your processor.
+  leave: If the PC is stable and the notes list nothing relevant to you, there's no need to update.
+  check: Warden shows the version and date on this page after the restart.
+  source: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-bios
+- memory_profile (Memory profile (EXPO or XMP)) [Recommended]
+  status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
+  what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
+  benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on Ryzen 9000 going from DDR5-5600 to DDR5-6000 at the same timings; from slower standard-speed memory the difference can be larger (PCGH: up to about 14% in single games on a Ryzen 7 9850X3D from DDR5-4800). On Ryzen 7000 and 9000, DDR5-6000 is the speed AMD and reviewers recommend.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS.
+  start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
+  leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
+  check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
+  source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
+  source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
+  source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
+  source: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-physicalmemory
+  nav: Msi EZ Mode: A-XMP switch, or OC > A-XMP (from the B450 TOMAHAWK manual) | https://download-2.msi.com/archive/mnu_exe/mb/B450TOMAHAWK.pdf p. 42, 53
+- pbo (Precision Boost Overdrive (boost override)) [Optional]
+  status: Keep: AMD launched the Ryzen 7 5800X3D without overclocking or Precision Boost Overdrive support (ComputerBase), so your board may not offer it for this processor. Leave it as it is.
+  what: Lets the processor boost higher and use more power than AMD's stock limits, within what the board and cooler allow.
+  benefit: About 2-4% in CPU-bound games on the Ryzen 7 9800X3D with +200 MHz (Tom's Hardware, TechPowerUp). Less on other X3D processors: PCGH measured little gain in games on the Ryzen 9 7950X3D.
+  risks: About 20 W more and higher temperatures. Not every processor is stable with it; crashes or errors under load mean it should be turned off.
+  start: Enabled, boost override +200 MHz, everything else on Auto.
+  leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
+  check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
+  source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
+  source: https://www.pcgameshardware.de/Ryzen-9-7950X3D-CPU-279466/Tests/Tuning-Benchmark-Review-Release-7800X3D-1414209/
+  source: https://www.computerbase.de/2022-04/amd-ryzen-7-5800x3d-test/3/
+- curve_optimizer (Curve Optimizer) [Advanced]
+  status: Keep: AMD didn't enable Curve Optimizer for the Ryzen 7 5800X3D (ComputerBase, reporting AMD), so your board may not offer it for this processor. Leave it as it is.
+  what: Lowers the voltage the processor uses at each clock, which lets it boost higher or run cooler.
+  benefit: Lower temperatures and sometimes higher boost. Reviewers used -10 to -20 on all cores.
+  risks: Too large an offset causes crashes, often only at light load or idle. Stability must be tested over hours with tools such as OCCT or CoreCycler.
+  start: All cores, negative, -10. Test before going further.
+  leave: Leave it at 0 unless you will test stability yourself.
+  check: Not readable from Windows; stability under your own testing is the check.
+  source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
+  source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
+- keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
+  status: AlreadySet: Secure Boot is on.
+  what: Security features of the firmware and processor.
+  benefit: Required by Windows 11 and by anti-cheat systems such as Riot Vanguard and FACEIT. They cost no meaningful performance on current hardware.
+  risks: Turning any of them off, or turning CSM on, can stop games with these anti-cheats from starting and can trigger BitLocker recovery.
+  start: Leave them on. Leave CSM off.
+  leave: Always.
+  check: Warden reads the Secure Boot state on this page.
+  source: https://support.riotgames.com/en-us/riot/performance/vanguard-security-requirements
+  source: https://support.faceit.com/hc/en-us/articles/23117181142556
+=== handheld rog ally x
+vendor: None
+platform: None
+limited: Some("This is an ASUS ROG Ally X (2024), a handheld gaming PC. Its BIOS is ASUS's own and desktop board manuals don't apply, so Warden shows only general advice. BIOS and driver updates come from ASUS's support page for this model: AMD says its own Adrenalin driver package doesn't support handhelds. ASUS's BIOS notes for this model say some BIOS features need Armoury Crate SE, its control app.")
+handheld: ROG Ally X (2024) | ASUS support names the model RC72LA; Linux asus-wmi.c matches the board name RC72L | Some("https://www.asus.com/us/supportonly/rc72la/helpdesk_bios/")
+keys: none
+oem: none
+board: none
+- bios_update (BIOS version) [Optional]
+  status: Unknown: BIOS 1.R0 from 2026-04-22. Warden can't check online whether a newer one exists; your board maker's support page for this exact model lists versions and what each fixes.
+  what: The board's firmware. Updates add support for newer processors and fix memory and stability problems (AMD's AGESA and Intel's microcode arrive this way).
+  benefit: Fixes and processor support; on dual-die X3D processors AMD's game steering needs a recent AGESA.
+  risks: A failed update can leave the board unable to start; follow the maker's instructions exactly, on mains power, and keep the PC on until it finishes. An update resets BIOS settings to defaults.
+  start: Update only when the maker's notes list a fix you need or support for your processor.
+  leave: If the PC is stable and the notes list nothing relevant to you, there's no need to update.
+  check: Warden shows the version and date on this page after the restart.
+  source: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-bios
+- keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
+  status: AlreadySet: Secure Boot is on.
+  what: Security features of the firmware and processor.
+  benefit: Required by Windows 11 and by anti-cheat systems such as Riot Vanguard and FACEIT. They cost no meaningful performance on current hardware.
+  risks: Turning any of them off, or turning CSM on, can stop games with these anti-cheats from starting and can trigger BitLocker recovery.
+  start: Leave them on. Leave CSM off.
+  leave: Always.
+  check: Warden reads the Secure Boot state on this page.
+  source: https://support.riotgames.com/en-us/riot/performance/vanguard-security-requirements
+  source: https://support.faceit.com/hc/en-us/articles/23117181142556
+=== handheld legion go, battery unread
+vendor: None
+platform: None
+limited: Some("This is a Lenovo Legion Go (8APU1), a handheld gaming PC. Its BIOS is Lenovo's own and desktop board manuals don't apply, so Warden shows only general advice. BIOS and driver updates come from Lenovo's support page for this model: AMD says its own Adrenalin driver package doesn't support handhelds.")
+handheld: Legion Go (8APU1) | Lenovo PSREF, Legion Go 8APU1 spec: machine type 83E1 | None
+keys: none
+oem: none
+board: none
+- bios_update (BIOS version) [Optional]
+  status: Unknown: BIOS 1.R0 from 2026-04-22. Warden can't check online whether a newer one exists; your board maker's support page for this exact model lists versions and what each fixes.
+  what: The board's firmware. Updates add support for newer processors and fix memory and stability problems (AMD's AGESA and Intel's microcode arrive this way).
+  benefit: Fixes and processor support; on dual-die X3D processors AMD's game steering needs a recent AGESA.
+  risks: A failed update can leave the board unable to start; follow the maker's instructions exactly, on mains power, and keep the PC on until it finishes. An update resets BIOS settings to defaults.
+  start: Update only when the maker's notes list a fix you need or support for your processor.
+  leave: If the PC is stable and the notes list nothing relevant to you, there's no need to update.
+  check: Warden shows the version and date on this page after the restart.
+  source: https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-bios
+- keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
+  status: AlreadySet: Secure Boot is on.
+  what: Security features of the firmware and processor.
+  benefit: Required by Windows 11 and by anti-cheat systems such as Riot Vanguard and FACEIT. They cost no meaningful performance on current hardware.
+  risks: Turning any of them off, or turning CSM on, can stop games with these anti-cheats from starting and can trigger BitLocker recovery.
+  start: Leave them on. Leave CSM off.
+  leave: Always.
+  check: Warden reads the Secure Boot state on this page.
+  source: https://support.riotgames.com/en-us/riot/performance/vanguard-security-requirements
+  source: https://support.faceit.com/hc/en-us/articles/23117181142556

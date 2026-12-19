@@ -90,14 +90,37 @@ roll-back, History):
 | ApplyTweak / RevertTweak `{id}` | Catalogue id (revert: active, retired or graphics preference id); never a per-user tweak |
 | SetDnsPreset `{preset}` | A provider name from Warden's list; the addresses come from that list. The old interface took any address list. |
 | RestoreDns | Backup only from the protected store |
-| SetGamePriority `{exe, high}` | File name rules and blocked list in the backend; only High or Above normal. The window checks the program is x64 (it reads the file); the helper is never given a path. |
+| SetGamePriority `{exe, high}` | File name rules and blocked list in the backend; only High or Above normal. The window checks the program is x64 (it reads the file); the helper is never given a path for this request. |
 | RemoveGamePriority / ForgetGamePriority `{exe}` | Backend ownership rules |
 | SetStartup `{id, enabled}` / RestoreStartup `{id}` | All-users locations only; the backend re-reads the entry and refuses protected ones |
 | Repair `{job}` | Checks always; a repair only if **this helper's own** check found it needed. The old code trusted `windows-checks.json` in the user's folder, which any program could edit to unlock a repair. |
 | CreateRestorePoint `{description}` | Backend filters the description |
-| LegacyRestore `{op}` (0.8.0, clean migration from Warden versions before 0.7.0, `legacy::LegacyOp`) | Machine-wide only (an HKCU value is refused); every field within the limits, no lists. Registry: acts only on a catalogue target whose live value is still one Warden writes, and writes only an original the catalogue knows or the Windows default, then reads it back. DNS: only an adapter id; set to automatic only while the adapter uses one of Warden's presets. Power plan: switches back only while Warden's plan is active, to a built-in or existing plan or Balanced. The answer is the outcome (restored, left, nothing to undo, failed); History is written by the window |
+| LegacyRestore `{op}` (0.8.0, clean migration from Warden versions before 0.7.0, `legacy::LegacyOp`) | Machine-wide only (an HKCU value is refused); every field within the limits, no lists. Registry: acts only on a catalogue target whose live value is still one Warden writes, and writes only an original the catalogue knows or the Windows default, then reads it back. DNS: only an adapter id; set to automatic only while the adapter uses one of Warden's presets. Power plan: switches back only while Warden's plan is active, to a built-in or existing plan or Balanced. Game priority (Warden 0.4 to 0.6): removes the IFEO value only while it is still High or Above normal and matches what that version wrote. The answer is the outcome (restored, left, nothing to undo, failed); History is written by the window |
+| StagePresentMon `{source}` (builds with auto-benchmarking only; refused with a message in every other build) | The one request that takes a path: the PresentMon file the user chose (`path_field` limits). The helper copies it into Warden's protected folder only if its SHA-256 is on the tested Intel allowlist (`helper/pmtrust.rs`, empty today), and never runs it here. The user's original is never changed |
 
 Every string field: non-empty, at most 260 characters, no control characters.
+
+### Rules for any new request (1.0 policy)
+
+The elevated-utility vulnerabilities published in 2025 (ASUS, MSI, Acer and Razer system utilities) all came
+from a privileged component that trusted its caller: a verb that took a path, URL or command line, a check
+done on the client side, or a check followed by a use the client could change in between. Warden's helper
+avoids each of these by design. To keep it that way, a change to `helper::Request` must follow these rules,
+and a reviewer checks them before it merges:
+
+1. **No generic actions.** No request runs a command line, opens a URL, or writes a registry path, file
+   path or value the window chose. A request names an item from a list compiled into Warden (a catalogue
+   id, a preset name, a startup entry id), and the helper looks up what that item means.
+2. **Every check is in the helper.** The window may check too, for a better message, but the helper never
+   relies on it. Anything the helper reads to decide (backups, earlier check results) comes from the
+   protected store, never from the user's folder.
+3. **No check-then-use on anything the user can change.** The helper re-reads the state it acts on and
+   acts through handles or link-safe writes (`safe_fs`), not by re-opening a path it checked earlier.
+4. **The one path exception stays the only one.** `StagePresentMon` takes the file the user chose, copies
+   it into the protected folder and checks the copy's SHA-256 against the allowlist; it never runs it
+   there. A second request that takes a path needs the owner's approval and a threat-model update.
+5. **Every new request type** gets a threat-model entry (`reports/` threat model, private), negative tests
+   for malformed and out-of-range fields, and a Windows Sandbox run with UAC on.
 
 ### The helper never uses per-user files ("sealed")
 

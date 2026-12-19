@@ -414,8 +414,8 @@ impl Marker for FileMarker {
 /// A change left unconfirmed by a previous run (Warden closed or crashed during
 /// the countdown). Only offered to the user, never acted on automatically.
 pub fn leftover() -> Option<Pending> {
-    let t = std::fs::read_to_string(data_file("display-pending.json")).ok()?;
-    serde_json::from_str(&crate::backup::strip_bom(t)).ok()
+    let t = crate::safe_fs::read_data_text(&data_file("display-pending.json"))?;
+    serde_json::from_str(&t).ok()
 }
 
 pub fn forget_leftover() {
@@ -432,15 +432,29 @@ pub struct Profile {
     pub target: Target,
 }
 
-pub fn load_profiles() -> Vec<Profile> {
-    std::fs::read_to_string(data_file("display-profiles.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&crate::backup::strip_bom(t)).ok())
-        .unwrap_or_default()
+const PROFILES_FILE: &str = "display-profiles.json";
+const PROFILES_WHAT: &str = "saved display modes";
+
+/// The saved modes. A damaged file loads as none, after a copy of it was
+/// kept (`display-profiles.corrupt-*.json`). `Err`: the file exists but
+/// couldn't be read (locked, access denied, too large); the list is unknown,
+/// so nothing may be saved over it (the message says why).
+pub fn load_profiles() -> Result<Vec<Profile>, String> {
+    use crate::backup::Lenient;
+    let path = data_file(PROFILES_FILE);
+    match crate::backup::read_lenient::<Vec<Profile>>(&path) {
+        Lenient::Parsed(list) => Ok(list),
+        Lenient::Missing | Lenient::Damaged { .. } => Ok(Vec::new()),
+        Lenient::Unreadable => Err(crate::backup::unreadable_message(&path, PROFILES_WHAT)),
+    }
 }
 
+/// Replace the saved modes with `p` (the list from [`load_profiles`] with
+/// the user's change). Refused, leaving the file as it is, when it exists
+/// but couldn't be read, or is damaged and no copy of it could be kept.
 pub fn save_profiles(p: &[Profile]) -> Result<(), String> {
-    let path = data_file("display-profiles.json");
+    let path = data_file(PROFILES_FILE);
+    crate::backup::may_replace_lenient::<Vec<Profile>>(&path, PROFILES_WHAT)?;
     let json = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
     crate::safe_fs::replace_file(&path, json.as_bytes()).map_err(|e| e.to_string())
 }
@@ -933,5 +947,86 @@ mod tests {
                 println!("  preset: {}", p.name);
             }
         }
+    }
+
+    fn lock(p: &std::path::Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(p).unwrap()
+    }
+
+    fn corrupt_copies(dir: &std::path::Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("display-profiles.corrupt-"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect()
+    }
+
+    fn preset(name: &str) -> Profile {
+        Profile {
+            name: name.into(),
+            monitor_path: Some("A".into()),
+            monitor: "AW".into(),
+            target: t(m(1280, 960, 360), Scaling::Stretch),
+        }
+    }
+
+    /// A damaged saved-modes file is copied aside, byte for byte, before the
+    /// next save replaces it (before, it was replaced with no copy).
+    #[test]
+    fn damaged_saved_modes_are_kept_before_they_are_replaced() {
+        let d = crate::util::scratch_data_dir("dm-profiles-damaged");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let p = d.0.join(PROFILES_FILE);
+        let damaged: [&[u8]; 4] = [b"[{\"name\":\"CS2\",", b"{\"name\":\"CS2\"}", b"[1,2]", &[0xFF, 0xFE, b'[', 0]];
+        for bytes in damaged {
+            std::fs::write(&p, bytes).unwrap();
+            assert_eq!(load_profiles().unwrap(), vec![], "a damaged file loads as none");
+            save_profiles(&[preset("New")]).unwrap();
+            assert_eq!(load_profiles().unwrap(), vec![preset("New")]);
+        }
+        let kept = corrupt_copies(&d.0);
+        assert_eq!(kept.len(), damaged.len(), "one copy of each");
+        for b in damaged {
+            assert!(kept.iter().any(|k| k == b), "{b:?} kept exactly");
+        }
+        // A good file, a byte-order mark and a missing file are not damage.
+        std::fs::write(&p, format!("\u{FEFF}{}", serde_json::to_string(&[preset("Bom")]).unwrap())).unwrap();
+        assert_eq!(load_profiles().unwrap(), vec![preset("Bom")]);
+        save_profiles(&[preset("Bom"), preset("Two")]).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(load_profiles().unwrap(), vec![]);
+        save_profiles(&[preset("First")]).unwrap();
+        assert_eq!(corrupt_copies(&d.0).len(), damaged.len());
+    }
+
+    /// Saved modes that exist but can't be read (locked by another program,
+    /// too large) are never replaced: the load says so and saves are
+    /// refused, so the modes Warden never saw are never lost.
+    #[test]
+    fn unreadable_saved_modes_are_never_replaced() {
+        let d = crate::util::scratch_data_dir("dm-profiles-unreadable");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let p = d.0.join(PROFILES_FILE);
+        save_profiles(&[preset("CS2")]).unwrap();
+        let before = std::fs::read(&p).unwrap();
+
+        let held = lock(&p);
+        let e = load_profiles().unwrap_err();
+        assert!(e.contains("couldn't read") && e.contains("left as it is"), "{e}");
+        let e = save_profiles(&[preset("New")]).unwrap_err();
+        assert!(e.contains("couldn't read"), "{e}");
+        drop(held);
+        assert_eq!(std::fs::read(&p).unwrap(), before, "untouched");
+        assert_eq!(load_profiles().unwrap(), vec![preset("CS2")], "nothing was lost");
+
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(crate::safe_fs::MAX_DATA_FILE_BYTES + 1).unwrap();
+        drop(f);
+        assert!(load_profiles().is_err());
+        assert!(save_profiles(&[preset("New")]).is_err());
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), crate::safe_fs::MAX_DATA_FILE_BYTES + 1, "untouched");
+        assert!(corrupt_copies(&d.0).is_empty(), "unreadable isn't damaged");
     }
 }

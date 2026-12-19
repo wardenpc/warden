@@ -62,6 +62,8 @@ pub struct Input<'a> {
     /// The PC maker Windows reports (Win32_ComputerSystem), for prebuilts and
     /// laptops.
     pub system_maker: Option<&'a str>,
+    /// The PC's model (Win32_ComputerSystem), for recognising handhelds.
+    pub system_model: Option<&'a str>,
     pub bios_version: Option<&'a str>,
     pub bios_date: Option<&'a str>,
     /// Memory: running and rated speed (MT/s), as the memory finding sees it.
@@ -84,6 +86,7 @@ pub fn input(s: &crate::snapshot::SystemSnapshot) -> Input<'_> {
         board_maker: inv.board_maker.as_deref(),
         board_model: inv.board_model.as_deref(),
         system_maker: inv.system_maker.as_deref(),
+        system_model: inv.system_model.as_deref(),
         bios_version: inv.bios_version.as_deref(),
         bios_date: inv.bios_date.as_deref(),
         memory: crate::findings::hardware::running_and_rated(&inv.memory_modules),
@@ -138,6 +141,8 @@ pub struct Guide<'c> {
     pub board: Option<&'c BoardManual>,
     /// Why the guide is limited on this PC (laptop, prebuilt, unknown board).
     pub limited: Option<String>,
+    /// A handheld gaming PC Warden recognises (its BIOS is the maker's own).
+    pub handheld: Option<&'static crate::knowledge::handheld::Handheld>,
     /// Hardware this guide now describes that changed since the last start.
     pub changes: Vec<String>,
     pub advice: Vec<Advice<'c>>,
@@ -259,15 +264,39 @@ pub fn change_notes(i: &Input, oem_maker: Option<&str>) -> Vec<String> {
 
 /// The guide for this PC from catalogue `cat`.
 pub fn build<'c>(cat: &'c Catalogue, i: &Input) -> Guide<'c> {
-    let f = facts(i);
-    let vendor = i.board_maker.and_then(crate::knowledge::board::vendor);
+    // A handheld reports a board maker (ASUS for the ROG Ally), but its BIOS
+    // is the device maker's own: treated like a laptop, no board vendor.
+    let handheld = crate::knowledge::handheld::identify(i.system_maker, i.system_model, i.board_maker, i.board_model);
+    let mut f = facts(i);
+    if handheld.is_some() {
+        f.board_vendor = None;
+        f.laptop = Some(true);
+    }
+    let vendor = if handheld.is_some() { None } else { i.board_maker.and_then(crate::knowledge::board::vendor) };
     let (chipset, platform) = board_platform(i);
-    let laptop = i.laptop == Some(true);
+    let laptop = i.laptop == Some(true) || handheld.is_some();
     // Board-specific steps need a board name Warden can trust.
     let conflict = board_conflicts(i);
     // A laptop's or prebuilt's own BIOS: only the maker's entry key.
-    let oem = if laptop || vendor.is_none() { oem_keys(cat, i) } else { None };
-    let limited = if laptop {
+    // Handhelds: no keyboard keys apply, so no PC maker's key either.
+    let oem = if handheld.is_none() && (laptop || vendor.is_none()) { oem_keys(cat, i) } else { None };
+    let limited = if let Some(h) = handheld {
+        let mut s = format!(
+            "This is {} {} {}, a handheld gaming PC. Its BIOS is {}'s own and desktop board manuals \
+             don't apply, so Warden shows only general advice. BIOS and driver updates come from {}'s \
+             support page for this model: AMD says its own Adrenalin driver package doesn't support handhelds.",
+            if h.maker.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" },
+            h.maker,
+            h.name,
+            h.maker,
+            h.maker
+        );
+        if let Some(tools) = h.tools {
+            s.push(' ');
+            s.push_str(tools);
+        }
+        Some(s)
+    } else if laptop {
         Some(
             "This is a laptop. Laptop BIOS menus usually hide memory and processor tuning, and the maker sets \
              power and cooling for that model; desktop board manuals don't apply. Warden shows only general \
@@ -306,6 +335,9 @@ pub fn build<'c>(cat: &'c Catalogue, i: &Input) -> Guide<'c> {
         }
         let (class, status) = match &setting.status {
             StatusRule::Computed(Computed::BiosUpdate) => (setting.class, bios_update_status(i)),
+            // Handhelds have their memory on board (ASUS and Lenovo spec pages):
+            // there is no memory profile to turn on.
+            StatusRule::Computed(Computed::MemoryProfile) if handheld.is_some() => continue,
             StatusRule::Computed(Computed::MemoryProfile) => match memory_profile_status(i, chipset) {
                 Some(s) => (setting.class, s),
                 None => continue,
@@ -361,6 +393,7 @@ pub fn build<'c>(cat: &'c Catalogue, i: &Input) -> Guide<'c> {
         oem,
         board,
         limited,
+        handheld,
         changes: change_notes(i, oem.map(|o| o.maker.as_str())),
         advice,
     }
@@ -432,13 +465,19 @@ fn rebar_status(i: &Input, class: Class) -> Option<(Class, Status)> {
             Class::Recommended,
             Status::Suggested(format!("Intel Arc graphics need Resizable BAR for their normal performance. {check}")),
         ),
-        _ => (
+        Arch::Rdna2 | Arch::Rdna3 | Arch::Rdna4 | Arch::Ampere | Arch::Ada | Arch::Blackwell => (
             class,
             Status::Suggested(format!(
                 "Your graphics card supports it. The effect depends on the game: from a small loss to about \
                  6% more in tests of earlier cards. {check}"
             )),
         ),
+        // Older generations (Polaris to RDNA 1, Maxwell to Turing): Warden has
+        // no source that they support Resizable BAR, so nothing is said, as
+        // for a card it doesn't know (the behaviour before 0.9.0 named them).
+        Arch::Polaris | Arch::Vega | Arch::Rdna1 | Arch::Maxwell | Arch::Pascal | Arch::Volta | Arch::Turing => {
+            return None
+        }
     })
 }
 

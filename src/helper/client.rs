@@ -4,6 +4,7 @@
 //! Tests never start a helper (see `elevated::send`), so in test builds
 //! this module is unused.
 #![cfg_attr(test, allow(dead_code))]
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
@@ -60,7 +61,11 @@ pub fn end() {
 
 fn alive(p: &Owned) -> bool {
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
-    // SAFETY: valid process handle; zero timeout.
+    // SAFETY: `p` is the helper's process handle from the elevation call
+    // (SEE_MASK_NOCLOSEPROCESS: full access, so SYNCHRONIZE), owned by the
+    // Session and borrowed across the call; WaitForSingleObject takes no
+    // pointers, and a zero timeout only polls. 0x102 is WAIT_TIMEOUT
+    // (still running); a failed wait counts as not alive.
     unsafe { WaitForSingleObject(p.0, 0) == 0x102 }
 }
 
@@ -91,7 +96,9 @@ fn launch() -> Result<Session, String> {
     let verb = w("runas");
     let file = w(&exe.to_string_lossy());
     let params = w(&format!("{} {token} {}", super::FLAG, std::process::id()));
-    // SAFETY: zeroed is a valid SHELLEXECUTEINFOW; all strings outlive the call.
+    // SAFETY: SHELLEXECUTEINFOW is a plain C struct (integers, nullable
+    // pointers and handles, a union of handles); all-zero bytes is a valid
+    // value and means "not set" for every optional field.
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
     info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
@@ -99,10 +106,19 @@ fn launch() -> Result<Session, String> {
     info.lpFile = file.as_ptr();
     info.lpParameters = params.as_ptr();
     info.hwnd = OWNER.load(Ordering::Relaxed) as windows_sys::Win32::Foundation::HWND;
-    info.nShow = 0; // SW_HIDE: the helper has no window.
-                    // SAFETY: valid structure.
+    // SW_HIDE: the helper has no window.
+    info.nShow = 0;
+    // SAFETY: `info` is initialised with cbSize set to its own size. lpVerb,
+    // lpFile and lpParameters point to NUL-terminated buffers (`verb`,
+    // `file`, `params`) that live until the end of this function, past the
+    // call; SEE_MASK_NOASYNC makes the call finish using them before it
+    // returns. `hwnd` is only a parent-window hint (a stale value is
+    // validated by Windows, not dereferenced). With SEE_MASK_NOCLOSEPROCESS
+    // the returned hProcess is ours to close; it is null-checked and owned
+    // below.
     if unsafe { ShellExecuteExW(&mut info) } == 0 {
-        // SAFETY: no preconditions.
+        // SAFETY: GetLastError takes no arguments and has no preconditions;
+        // it is read right after the failed call, before anything else.
         let e = unsafe { windows_sys::Win32::Foundation::GetLastError() };
         return Err(if e == 1223 {
             "Windows didn't give Warden administrator permission (the prompt was cancelled, or this PC doesn't allow it), so \
@@ -124,7 +140,9 @@ fn launch() -> Result<Session, String> {
 /// process that connected is `process` (the one Windows started).
 pub(super) fn accept_helper(server: &Server, process: &Owned, timeout_ms: u32) -> Result<(), String> {
     use windows_sys::Win32::System::Threading::GetProcessId;
-    // SAFETY: valid process handle.
+    // SAFETY: `process` is an open process handle owned by the caller and
+    // borrowed across the call; GetProcessId takes no pointers. On failure it
+    // returns 0, which never equals a real client's id, so the check refuses.
     let expected = unsafe { GetProcessId(process.0) };
     let pid = server.accept(process.0, timeout_ms)?;
     if pid != expected {

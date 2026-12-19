@@ -1,6 +1,7 @@
 //! Findings from the System event log (v0.6, phase 3): unexpected restarts
-//! and stop errors, hardware errors (WHEA), display driver resets and storage
-//! errors from the last 30 days.
+//! and stop errors, display driver resets and storage errors from the last
+//! 30 days. Hardware errors (WHEA) are tiered by the stability check
+//! (`super::stability`, 0.9.0) over the last 14 days.
 //!
 //! That an event happened is a fact (Confirmed). Why it happened usually
 //! isn't knowable from the log, so causes are listed as possibilities and
@@ -11,13 +12,13 @@ use crate::probe::events::{Event, DAYS};
 use crate::probe::storage::WriteCache;
 use crate::sysinfo::MemoryModule;
 
-fn base(key: impl Into<String>, title: impl Into<String>, severity: Severity) -> Finding {
+pub(super) fn base(key: impl Into<String>, title: impl Into<String>, severity: Severity) -> Finding {
     let mut f = super::hardware::base_finding(key, Area::Stability, title, severity);
     f.key = format!("ev:{}", f.key.trim_start_matches("hw:"));
     f
 }
 
-const LOGGED: &str = "Recorded by Windows in the System event log.";
+pub(super) const LOGGED: &str = "Recorded by Windows in the System event log.";
 const RECHECK: &str = "Warden reads the last 30 days each time it reads the hardware. After a fix, the count \
                        should stop growing; older events drop out after 30 days.";
 
@@ -47,7 +48,7 @@ pub(crate) fn stop_code(code: u32) -> (String, bool) {
 }
 
 /// A number from an event field, decimal or "0x" hex.
-fn num(s: Option<&str>) -> Option<u32> {
+pub(super) fn num(s: Option<&str>) -> Option<u32> {
     let s = s?.trim();
     match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
         Some(h) => u32::from_str_radix(h, 16).ok(),
@@ -55,13 +56,13 @@ fn num(s: Option<&str>) -> Option<u32> {
     }
 }
 
-fn is(e: &Event, provider: &str, ids: &[u32]) -> bool {
+pub(super) fn is(e: &Event, provider: &str, ids: &[u32]) -> bool {
     e.provider.eq_ignore_ascii_case(provider) && ids.contains(&e.id)
 }
 
 /// Memory running faster than the highest JEDEC standard speed its type
 /// commonly ships at without a profile: a hint that EXPO or XMP is on.
-fn memory_profile_hint(mods: &[MemoryModule]) -> Option<u32> {
+pub(super) fn memory_profile_hint(mods: &[MemoryModule]) -> Option<u32> {
     let mts = mods.iter().filter_map(|m| m.configured_mts).max()?;
     let ddr5 = mods.iter().any(|m| m.mem_type == Some(34));
     let standard = if ddr5 { 5600 } else { 3200 };
@@ -159,62 +160,6 @@ fn unexpected_restarts(events: &[Event], mods: &[MemoryModule]) -> Option<Findin
     f.todo = Some(steps.join(" "));
     f.validation = Some(RECHECK.into());
     Some(f)
-}
-
-fn hardware_errors(events: &[Event]) -> Vec<Finding> {
-    let whea: Vec<&Event> =
-        events.iter().filter(|e| is(e, "Microsoft-Windows-WHEA-Logger", &[1, 17, 18, 19, 47])).collect();
-    let fatal: Vec<&&Event> = whea.iter().filter(|e| e.id == 18 || e.id == 1).collect();
-    let corrected: Vec<&&Event> = whea.iter().filter(|e| e.id == 19 || e.id == 47).collect();
-    let pcie: Vec<&&Event> = whea.iter().filter(|e| e.id == 17).collect();
-    let dates = |v: &[&&Event]| {
-        let mut d: Vec<String> = v.iter().map(|e| e.date()).collect();
-        d.dedup();
-        d.join(", ")
-    };
-    let mut out = Vec::new();
-    if !fatal.is_empty() {
-        let mut f = base("whea_fatal", "Fatal hardware errors", Severity::Critical);
-        f.confidence = Some((Confidence::Confirmed, LOGGED));
-        f.found = format!("The processor reported {} fatal hardware error(s) in the last {DAYS} days.", fatal.len());
-        f.why = "A fatal hardware error stops the PC. It comes from the processor, memory or a device failing or \
-                 running unstably, often an overclock, undervolt or memory profile, sometimes failing hardware."
-            .into();
-        f.evidence = vec![format!("Dates: {}.", dates(&fatal))];
-        f.todo = Some(
-            "Return processor and memory tuning to BIOS defaults and see whether the errors stop. If they continue \
-             at defaults, test the memory and contact the manufacturer of the processor or board."
-                .into(),
-        );
-        f.validation = Some(RECHECK.into());
-        out.push(f);
-    }
-    if !corrected.is_empty() {
-        let n = corrected.len();
-        let sev = if n >= 3 { Severity::NeedsAttention } else { Severity::Informational };
-        let mut f = base("whea_corrected", "Corrected hardware errors", sev);
-        f.confidence = Some((Confidence::Confirmed, LOGGED));
-        f.found = format!("The processor or memory corrected {n} hardware error(s) in the last {DAYS} days.");
-        f.why = "Corrected errors don't crash the PC, but they are an early sign of unstable tuning (memory \
-                 profile, overclock, undervolt) or failing hardware. A healthy PC at stock settings logs none."
-            .into();
-        f.evidence = vec![format!("Dates: {}.", dates(&corrected))];
-        f.todo = Some("Try processor and memory at BIOS defaults for a while, and see whether the errors stop.".into());
-        f.validation = Some(RECHECK.into());
-        out.push(f);
-    }
-    if !pcie.is_empty() {
-        let mut f = base("whea_pcie", "Corrected PCI Express errors", Severity::Informational);
-        f.confidence = Some((Confidence::Confirmed, LOGGED));
-        f.found = format!("A PCI Express link reported {} corrected error(s) in the last {DAYS} days.", pcie.len());
-        f.why = "These are corrected by the link itself. Some boards log them regularly with PCIe power saving \
-                 and they're harmless; a sudden increase can point to a riser cable, a poorly seated card or a \
-                 forced PCIe generation in the BIOS."
-            .into();
-        f.evidence = vec![format!("Dates: {}.", dates(&pcie))];
-        out.push(f);
-    }
-    out
 }
 
 fn driver_resets(events: &[Event], gpu: Option<(&str, Option<&str>)>) -> Option<Finding> {
@@ -322,17 +267,18 @@ pub(super) fn evaluate(
     mods: &[MemoryModule],
     caches: &[WriteCache],
     gpu: Option<(&str, Option<&str>)>,
+    now: u64,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     out.extend(unexpected_restarts(events, mods));
-    out.extend(hardware_errors(events));
+    out.push(super::stability::evaluate(events, mods, now));
     out.extend(driver_resets(events, gpu));
     out.extend(storage_errors(events, caches));
-    let problems = ["ev:whea_fatal", "ev:whea_corrected", "ev:tdr", "ev:disk_bad", "ev:disk_io"];
+    let problems = ["ev:tdr", "ev:disk_bad", "ev:disk_io"];
     if !out.iter().any(|f| problems.contains(&f.key.as_str())) {
-        let mut f = base("errors", "Hardware and driver errors", Severity::Healthy);
-        f.found = format!("No hardware errors, display driver resets or storage errors in the last {DAYS} days.");
-        f.why = "Windows logs these when hardware or drivers misbehave. None were logged.".into();
+        let mut f = base("errors", "Display driver and storage errors", Severity::Healthy);
+        f.found = format!("No display driver resets or storage errors in the last {DAYS} days.");
+        f.why = "Windows logs these when drivers or drives misbehave. None were logged.".into();
         out.push(f);
     }
     out
@@ -341,6 +287,9 @@ pub(super) fn evaluate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-17 12:00 UTC.
+    const NOW: u64 = 1_797_508_800;
 
     fn ev(provider: &str, id: u32, date: &str, data: &[(&str, &str)]) -> Event {
         Event {
@@ -370,7 +319,7 @@ mod tests {
             kp41("2026-11-24", "0"),
             kp41("2026-11-13", "0"),
         ];
-        let out = evaluate(&events, &ddr5(6000), &[], None);
+        let out = evaluate(&events, &ddr5(6000), &[], None, NOW);
         let f = out.iter().find(|f| f.key == "ev:restarts").unwrap();
         assert_eq!(f.severity, Severity::NeedsAttention);
         assert_eq!(f.confidence.unwrap().0, Confidence::Confirmed);
@@ -385,27 +334,25 @@ mod tests {
 
     #[test]
     fn single_restart_is_information_and_cause_wording_follows_evidence() {
-        let one = evaluate(&[kp41("2026-12-01", "0")], &ddr5(4800), &[], None);
+        let one = evaluate(&[kp41("2026-12-01", "0")], &ddr5(4800), &[], None, NOW);
         let f = one.iter().find(|f| f.key == "ev:restarts").unwrap();
         assert_eq!(f.severity, Severity::Informational);
         assert!(!f.why.contains("unstable memory"), "no memory code, no memory claim");
         assert!(!f.why.contains("MT/s"), "standard speed: no profile hint");
-        assert!(evaluate(&[], &[], &[], None).iter().all(|f| f.severity == Severity::Healthy));
+        assert!(evaluate(&[], &[], &[], None, NOW).iter().all(|f| f.severity == Severity::Healthy));
     }
 
     #[test]
     fn hardware_errors_tdr_and_disk() {
-        let w = |id| ev("Microsoft-Windows-WHEA-Logger", id, "2026-12-01", &[]);
-        let out = evaluate(&[w(18)], &[], &[], None);
-        assert_eq!(out.iter().find(|f| f.key == "ev:whea_fatal").unwrap().severity, Severity::Critical);
-        assert!(!out.iter().any(|f| f.key == "ev:errors"));
-        let c = evaluate(&[w(19), w(19), w(47)], &[], &[], None);
-        assert_eq!(c.iter().find(|f| f.key == "ev:whea_corrected").unwrap().severity, Severity::NeedsAttention);
-        let p = evaluate(&[w(17)], &[], &[], None);
-        assert_eq!(p.iter().find(|f| f.key == "ev:whea_pcie").unwrap().severity, Severity::Informational);
+        // Hardware errors are the stability check's (tested in `super::stability`); they never mark this part.
+        let w = ev("Microsoft-Windows-WHEA-Logger", 18, "2026-12-10", &[]);
+        let out = evaluate(&[w], &[], &[], None, NOW);
+        // One fatal hardware error alone is a lead, not proof: it needs attention, never Critical.
+        assert_eq!(out.iter().find(|f| f.key == "ev:stability").unwrap().severity, Severity::NeedsAttention);
+        assert_eq!(out.iter().find(|f| f.key == "ev:errors").unwrap().severity, Severity::Healthy);
 
         let t = vec![ev("Display", 4101, "2026-12-01", &[]), ev("Display", 4101, "2026-12-02", &[])];
-        let out = evaluate(&t, &[], &[], Some(("AMD Radeon RX 9070 XT", Some("32.0.21025.1003"))));
+        let out = evaluate(&t, &[], &[], Some(("AMD Radeon RX 9070 XT", Some("32.0.21025.1003"))), NOW);
         let f = out.iter().find(|f| f.key == "ev:tdr").unwrap();
         assert_eq!(f.severity, Severity::NeedsAttention);
         assert!(f.evidence.iter().any(|e| e.contains("RX 9070 XT, driver 32.0")));
@@ -417,8 +364,13 @@ mod tests {
             changeable: false,
             removable: false,
         };
-        let d =
-            evaluate(&[ev("disk", 7, "2026-12-01", &[("DeviceName", "\\Device\\Harddisk1\\DR1")])], &[], &[wc], None);
+        let d = evaluate(
+            &[ev("disk", 7, "2026-12-01", &[("DeviceName", "\\Device\\Harddisk1\\DR1")])],
+            &[],
+            &[wc],
+            None,
+            NOW,
+        );
         let f = d.iter().find(|f| f.key == "ev:disk_bad").unwrap();
         assert_eq!(f.evidence, vec!["Drive: Timetec MS10.".to_string()]);
     }

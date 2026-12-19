@@ -46,6 +46,9 @@ impl WardenApp {
 
     /// Start or pause the monitor for `page` per the lifecycle rule.
     fn ping_sync(&mut self, page: Page) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         let c = self.ctx.clone();
         self.ping.sync_lifecycle(is_ping_page(page), move || c.request_repaint());
     }

@@ -15,7 +15,6 @@
 //!   Space / Enter on the focused switch into a click (`Response::clicked`).
 //! * Accessibility: exposed as a checkbox with the given label and on state.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::OnceLock;
 
 use eframe::egui::{
@@ -204,7 +203,7 @@ pub(in crate::ui) fn colors(t: &Theme, pos: f32, hover: f32) -> SwitchColors {
     // Hover nudges surfaces slightly towards the text colour (lighter on dark
     // themes, darker on Light): subtle, no glow.
     let off_track = mix(t.elevated, t.text, 0.06 * hover);
-    let off_outline = mix(t.border, t.text, 0.25 * hover);
+    let off_outline = mix(t.control_border(), t.text, 0.25 * hover);
     let on_track = mix(t.accent, t.text, 0.10 * hover);
     SwitchColors {
         track: mix(off_track, on_track, pos),
@@ -213,8 +212,48 @@ pub(in crate::ui) fn colors(t: &Theme, pos: f32, hover: f32) -> SwitchColors {
     }
 }
 
-/// Process-wide Motion preference (Settings > Motion), as `motion_code`.
-static MOTION: AtomicU8 = AtomicU8::new(0);
+/// Where the Motion and Performance Mode preferences live: process-wide in the
+/// app. Tests run in parallel and the headless UI tests build whole apps, which
+/// set both at start-up, so in a test build each thread has its own.
+#[cfg(not(test))]
+mod prefs {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    static MOTION: AtomicU8 = AtomicU8::new(0);
+    static PERFORMANCE: AtomicBool = AtomicBool::new(false);
+    pub fn set_motion(code: u8) {
+        MOTION.store(code, Ordering::Relaxed);
+    }
+    pub fn motion() -> u8 {
+        MOTION.load(Ordering::Relaxed)
+    }
+    pub fn set_performance(on: bool) {
+        PERFORMANCE.store(on, Ordering::Relaxed);
+    }
+    pub fn performance() -> bool {
+        PERFORMANCE.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod prefs {
+    use std::cell::Cell;
+    thread_local! {
+        static MOTION: Cell<u8> = const { Cell::new(0) };
+        static PERFORMANCE: Cell<bool> = const { Cell::new(false) };
+    }
+    pub fn set_motion(code: u8) {
+        MOTION.with(|c| c.set(code));
+    }
+    pub fn motion() -> u8 {
+        MOTION.with(|c| c.get())
+    }
+    pub fn set_performance(on: bool) {
+        PERFORMANCE.with(|c| c.set(on));
+    }
+    pub fn performance() -> bool {
+        PERFORMANCE.with(|c| c.get())
+    }
+}
 
 fn motion_code(m: Motion) -> u8 {
     match m {
@@ -227,29 +266,27 @@ fn motion_code(m: Motion) -> u8 {
 /// Apply the Motion preference to every switch (call at start-up and when
 /// the setting changes).
 pub(in crate::ui) fn set_motion(m: Motion) {
-    MOTION.store(motion_code(m), Ordering::Relaxed);
+    prefs::set_motion(motion_code(m));
 }
 
 /// Current Motion preference.
 pub(in crate::ui) fn motion() -> Motion {
-    match MOTION.load(Ordering::Relaxed) {
+    match prefs::motion() {
         1 => Motion::On,
         2 => Motion::Reduced,
         _ => Motion::FollowWindows,
     }
 }
 
-/// Process-wide Performance Mode (Settings > Appearance).
-static PERFORMANCE: AtomicBool = AtomicBool::new(false);
-
-/// Apply Performance Mode to every animated control (start-up and on change).
+/// Apply Performance Mode (Settings > Appearance) to every animated control
+/// (start-up and on change).
 pub(in crate::ui) fn set_performance_mode(on: bool) {
-    PERFORMANCE.store(on, Ordering::Relaxed);
+    prefs::set_performance(on);
 }
 
 /// Performance Mode is on: no animation and as few repaints as possible.
 pub(in crate::ui) fn performance_mode() -> bool {
-    PERFORMANCE.load(Ordering::Relaxed)
+    prefs::performance()
 }
 
 /// Whether anything animates: off in Performance Mode, otherwise the Motion
@@ -365,6 +402,7 @@ pub(in crate::ui) fn caption(ui: &mut Ui, t: &Theme, text: &str) -> Response {
     let area_w = ui.available_width().max(0.0);
     let h = galley.size().y;
     let (rect, resp) = ui.allocate_exact_size(vec2(area_w, h), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     // When the pointer arrived: the scroll is timed from then, so it always
     // starts with the rest at the start. Forgotten when the pointer leaves.
     let since_id = resp.id.with("caption_hover_since");
@@ -585,7 +623,7 @@ mod tests {
             let t = Theme::build(id, None);
             let off = colors(&t, 0.0, 0.0);
             assert_eq!(off.track, t.elevated);
-            assert_eq!(off.outline, t.border);
+            assert_eq!(off.outline, t.control_border());
             assert_eq!(off.thumb, t.text_muted);
             let on = colors(&t, 1.0, 0.0);
             assert_eq!(on.track, t.accent);

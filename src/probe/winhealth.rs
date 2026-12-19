@@ -32,6 +32,102 @@ const PRIORITY_CONTROL: &str = r"SYSTEM\CurrentControlSet\Control\PriorityContro
 const SYSTEM_PROFILE: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile";
 const KERNEL: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
 const AFD_PARAMETERS: &str = r"SYSTEM\CurrentControlSet\Services\AFD\Parameters";
+const TCPIP6_PARAMETERS: &str = r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters";
+const WU_UX_SETTINGS: &str = r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings";
+const WU_POLICY_AU: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU";
+const UAC_POLICY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+
+/// Windows Update held back: a pause (Settings writes these dates) or the
+/// "no automatic updates" policy. Read only; Warden never writes these.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateHold {
+    /// The latest pause end date ("YYYY-MM-DD..."), if any pause is recorded.
+    pub pause_until: Option<String>,
+    /// Policy `NoAutoUpdate` (1 = automatic updates off).
+    pub no_auto_update: Option<u32>,
+}
+
+/// Entries in the hosts file that send a name nowhere (0.0.0.0, 127.0.0.1,
+/// ::1), and those among them for Microsoft's update, Store, activation,
+/// sign-in or Xbox services. Read only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostsBlocks {
+    pub total: usize,
+    pub microsoft: Vec<String>,
+}
+
+/// Microsoft service domains Windows Update, the Store, activation, sign-in
+/// and Xbox need. A name matches the domain or any subdomain of it.
+pub const MICROSOFT_SERVICE_DOMAINS: &[&str] = &[
+    "windowsupdate.com",
+    "update.microsoft.com",
+    "windowsupdate.microsoft.com",
+    "delivery.mp.microsoft.com",
+    "displaycatalog.mp.microsoft.com",
+    "storeedgefd.dsx.mp.microsoft.com",
+    "licensing.mp.microsoft.com",
+    "sls.microsoft.com",
+    "login.live.com",
+    "login.microsoftonline.com",
+    "xboxlive.com",
+];
+
+/// Windows' own entries at the start of a fresh install's system PATH.
+#[cfg(any(test, feature = "test-instance"))]
+pub const DEFAULT_SYSTEM_PATH: &str = r"%SystemRoot%\system32;%SystemRoot%;%SystemRoot%\System32\Wbem;%SYSTEMROOT%\System32\WindowsPowerShell\v1.0\;%SYSTEMROOT%\System32\OpenSSH\";
+
+/// Largest hosts file Warden reads (ad-blocking lists can be a few MB).
+const HOSTS_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Parses hosts file text. Names after a blocking address count; comments,
+/// localhost names and real redirects (any other address) don't.
+pub fn parse_hosts(text: &str) -> HostsBlocks {
+    let mut out = HostsBlocks::default();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("");
+        let mut parts = line.split_whitespace();
+        let Some(addr) = parts.next() else { continue };
+        if !matches!(addr, "0.0.0.0" | "127.0.0.1" | "::1" | "::" | "0:0:0:0:0:0:0:0" | "0:0:0:0:0:0:0:1") {
+            continue;
+        }
+        for name in parts {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            if matches!(name.as_str(), "localhost" | "localhost.localdomain" | "local" | "broadcasthost" | "0.0.0.0") {
+                continue;
+            }
+            out.total += 1;
+            let ms = MICROSOFT_SERVICE_DOMAINS.iter().any(|d| name == *d || name.ends_with(&format!(".{d}")));
+            if ms && !out.microsoft.contains(&name) {
+                out.microsoft.push(name);
+            }
+        }
+    }
+    out
+}
+
+fn read_hosts() -> Result<HostsBlocks, String> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let path = std::path::Path::new(&root).join(r"System32\drivers\etc\hosts");
+    let f = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        // No hosts file is fine: nothing is blocked.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HostsBlocks::default()),
+        Err(e) => return Err(format!("couldn't read the hosts file: {e}")),
+    };
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    f.take(HOSTS_MAX_BYTES).read_to_end(&mut bytes).map_err(|e| format!("couldn't read the hosts file: {e}"))?;
+    Ok(parse_hosts(&String::from_utf8_lossy(&bytes)))
+}
+
+/// User Account Control settings (Windows' defaults: EnableLUA 1,
+/// ConsentPromptBehaviorAdmin 5, PromptOnSecureDesktop 1). Read only.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Uac {
+    pub enable_lua: Option<u32>,
+    pub consent_admin: Option<u32>,
+    pub secure_desktop: Option<u32>,
+}
 
 /// Most events kept per query.
 pub const EVENT_CAP: usize = 500;
@@ -149,6 +245,11 @@ pub struct WinHealth {
     pub global_timer_resolution: RegDword,
     /// AFD `FastSendDatagramThreshold` (0.8.4): absent means Windows' default, 1024.
     pub fast_send_datagram: RegDword,
+    /// MMCSS `NetworkThrottlingIndex` (0.9.0): absent or 10 is Windows' default.
+    pub network_throttling: RegDword,
+    /// Warden holds a backup for its own `network_throttling` tweak, so a
+    /// changed value is Warden's (the user chose it there), not another tool's.
+    pub network_throttling_by_warden: bool,
     /// Core services set to Disabled (names from CORE_SERVICES).
     pub disabled_services: Result<Vec<&'static str>, String>,
     /// System Restore events (newest first, last RESTORE_DAYS days).
@@ -161,6 +262,19 @@ pub struct WinHealth {
     pub read_at: u64,
     /// Always Err(BOOT_OPTIONS_NEED_ADMIN) from `read`.
     pub boot_options: Result<BootOptions, String>,
+    /// Windows Update paused or turned off (0.9.0).
+    pub update_hold: Result<UpdateHold, String>,
+    /// User Account Control settings (0.9.0).
+    pub uac: Result<Uac, String>,
+    /// Windows build and update revision (`CurrentBuild`, `UBR`), for
+    /// fixes Microsoft ships in a known cumulative update. None if unread.
+    pub os_build: Option<(u32, u32)>,
+    /// IPv6 `DisabledComponents` (0.9.0): absent or 0 is Windows' default.
+    pub ipv6_disabled: RegDword,
+    /// The system PATH as stored (unexpanded; None if the value is missing).
+    pub system_path: Result<Option<String>, String>,
+    /// Blocking entries in the hosts file (0.9.0).
+    pub hosts: Result<HostsBlocks, String>,
 }
 
 impl WinHealth {
@@ -176,6 +290,8 @@ impl WinHealth {
             system_responsiveness: read_dword(SYSTEM_PROFILE, "SystemResponsiveness"),
             global_timer_resolution: read_dword(KERNEL, "GlobalTimerResolutionRequests"),
             fast_send_datagram: read_dword(AFD_PARAMETERS, "FastSendDatagramThreshold"),
+            network_throttling: read_dword(SYSTEM_PROFILE, "NetworkThrottlingIndex"),
+            network_throttling_by_warden: crate::tweaks::has_backup("network_throttling"),
             disabled_services: read_disabled_services(),
             restore_events: read_events("Application", &restore_query())
                 .map(|v| v.iter().filter_map(restore_event).collect()),
@@ -186,8 +302,75 @@ impl WinHealth {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
             boot_options: Err(BOOT_OPTIONS_NEED_ADMIN.into()),
+            update_hold: read_update_hold(),
+            uac: read_uac(),
+            os_build: read_os_build(),
+            ipv6_disabled: read_dword(TCPIP6_PARAMETERS, "DisabledComponents"),
+            system_path: read_system_path(),
+            hosts: read_hosts(),
         }
     }
+}
+
+fn string_in(key: &RegKey, path: &str, name: &str) -> Result<Option<String>, String> {
+    match key.get_value::<String, _>(name) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if not_found(&e) => Ok(None),
+        Err(e) => Err(format!("HKLM\\{path}\\{name}: {e}")),
+    }
+}
+
+/// The latest of the pause end dates Settings records (ISO strings compare
+/// by date when they share the "YYYY-MM-DD" start).
+fn read_update_hold() -> Result<UpdateHold, String> {
+    let mut pause_until: Option<String> = None;
+    if let Some(k) = open(WU_UX_SETTINGS)? {
+        for name in ["PauseUpdatesExpiryTime", "PauseQualityUpdatesEndTime", "PauseFeatureUpdatesEndTime"] {
+            if let Some(v) = string_in(&k, WU_UX_SETTINGS, name)? {
+                if is_iso_date(&v) && pause_until.as_deref().is_none_or(|p| v.as_str() > p) {
+                    pause_until = Some(v);
+                }
+            }
+        }
+    }
+    Ok(UpdateHold { pause_until, no_auto_update: read_dword(WU_POLICY_AU, "NoAutoUpdate")? })
+}
+
+/// The machine-wide PATH, unexpanded (REG_EXPAND_SZ keeps %SystemRoot%).
+fn read_system_path() -> Result<Option<String>, String> {
+    const ENV: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    let Some(k) = open(ENV)? else { return Ok(None) };
+    match k.get_raw_value("Path") {
+        Ok(v) => {
+            let units: Vec<u16> = v.bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            Ok(Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("couldn't read the system PATH: {e}")),
+    }
+}
+
+/// `CurrentBuild` (a string) and `UBR` from the Windows version key.
+fn read_os_build() -> Option<(u32, u32)> {
+    let k = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", KEY_READ)
+        .ok()?;
+    let build = k.get_value::<String, _>("CurrentBuild").ok()?.trim().parse().ok()?;
+    Some((build, k.get_value::<u32, _>("UBR").ok()?))
+}
+
+fn read_uac() -> Result<Uac, String> {
+    Ok(Uac {
+        enable_lua: read_dword(UAC_POLICY, "EnableLUA")?,
+        consent_admin: read_dword(UAC_POLICY, "ConsentPromptBehaviorAdmin")?,
+        secure_desktop: read_dword(UAC_POLICY, "PromptOnSecureDesktop")?,
+    })
+}
+
+/// Starts with "YYYY-MM-DD".
+pub(crate) fn is_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 10 && b[4] == b'-' && b[7] == b'-' && [0, 1, 2, 3, 5, 6, 8, 9].iter().all(|&i| b[i].is_ascii_digit())
 }
 
 fn local_date(time: &str) -> String {

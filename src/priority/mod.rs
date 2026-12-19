@@ -734,7 +734,8 @@ fn ledger_path() -> std::path::PathBuf {
 /// Best effort (a failure only weakens downgrade detection). Never in the
 /// administrator helper: the window writes it after the helper's change.
 fn write_ledger(book: &Book) {
-    if crate::helper::sealed() {
+    // Tests never write the real data folder (they run with the real LOCALAPPDATA).
+    if cfg!(test) || crate::helper::sealed() {
         return;
     }
     let path = ledger_path();

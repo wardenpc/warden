@@ -1,0 +1,26 @@
+<Configuration>
+  <!-- Upgrade from 0.8.4 (upgrade084-host.ps1 writes a copy with the real folders).
+       Networking on: the DNS change needs the Sandbox's Hyper-V adapter. -->
+  <Networking>Enable</Networking>
+  <vGPU>Disable</vGPU>
+  <ClipboardRedirection>Disable</ClipboardRedirection>
+  <PrinterRedirection>Disable</PrinterRedirection>
+  <AudioInput>Disable</AudioInput>
+  <VideoInput>Disable</VideoInput>
+  <MemoryInMB>4096</MemoryInMB>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>C:\path\to\sbx\in</HostFolder>
+      <SandboxFolder>C:\sbx\in</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+    <MappedFolder>
+      <HostFolder>C:\path\to\sbx\out</HostFolder>
+      <SandboxFolder>C:\sbx\out</SandboxFolder>
+      <ReadOnly>false</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\sbx\in\upgrade084.ps1</Command>
+  </LogonCommand>
+</Configuration>

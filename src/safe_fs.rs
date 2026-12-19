@@ -22,6 +22,7 @@
 //!
 //! Reads that feed elevated decisions use [`read_plain_file`]: one handle, no
 //! link followed, refused unless it's an ordinary file with a single name.
+#![deny(clippy::undocumented_unsafe_blocks)]
 
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
@@ -46,7 +47,12 @@ const SHARE_NO_DELETE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
 pub(crate) struct Handle(pub(crate) HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: a handle this module opened and still owns.
+        // SAFETY: every Handle is built from a handle that was just checked to
+        // be valid and is owned by nothing else (`open_no_follow`: not
+        // INVALID_HANDLE_VALUE; pmtrust: the process handle of a successful
+        // process creation), and a Handle whose raw value is moved elsewhere
+        // is forgotten, not dropped (`read_plain_file`). So CloseHandle runs
+        // exactly once, on an open handle.
         unsafe { CloseHandle(self.0) };
     }
 }
@@ -86,7 +92,9 @@ fn strict() -> bool {
 /// nothing there.
 pub(crate) fn open_no_follow(path: &Path, access: u32, share: u32) -> io::Result<Option<Handle>> {
     let w = wide(path);
-    // SAFETY: NUL-terminated path; the handle is owned by `Handle`.
+    // SAFETY: `w` is a NUL-terminated path that lives across the call; null
+    // security attributes and template are allowed by CreateFileW. The result
+    // is checked against INVALID_HANDLE_VALUE before `Handle` takes it.
     let h = unsafe {
         CreateFileW(
             w.as_ptr(),
@@ -118,8 +126,12 @@ pub(crate) struct Info {
 }
 
 pub(crate) fn info(h: HANDLE) -> io::Result<Info> {
-    // SAFETY: valid handle and output struct.
+    // SAFETY: BY_HANDLE_FILE_INFORMATION is plain integers and FILETIMEs;
+    // all-zero is a valid value.
     let mut i: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `i` is a valid, correctly typed out struct for
+    // GetFileInformationByHandle. `h` is a handle the caller keeps open
+    // across the call; a wrong or closed handle only makes the call fail.
     if unsafe { GetFileInformationByHandle(h, &mut i) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -195,13 +207,16 @@ pub(crate) fn lock_parent(path: &Path) -> io::Result<Handle> {
 
 fn dispose(h: &Handle) -> io::Result<()> {
     let d = FILE_DISPOSITION_INFO { DeleteFile: 1 };
-    // SAFETY: valid handle opened with DELETE; correctly sized struct.
+    // SAFETY: `h` is an open Handle (callers open it with DELETE) borrowed
+    // across the call. For FileDispositionInfo, SetFileInformationByHandle
+    // reads a FILE_DISPOSITION_INFO: `d` is one, alive on this frame, and the
+    // size passed is its own size, so the API reads only inside it.
     let ok = unsafe {
         SetFileInformationByHandle(
             h.0,
             FileDispositionInfo,
             &d as *const FILE_DISPOSITION_INFO as *const core::ffi::c_void,
-            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+            std::mem::size_of_val(&d) as u32,
         )
     };
     if ok == 0 {
@@ -240,7 +255,6 @@ pub(crate) fn delete_plain_file(path: &Path) -> io::Result<()> {
 /// missing. A link, a folder, or a file with more than one name (a hard link
 /// another program could have made to a file elsewhere) is refused.
 pub(crate) fn read_plain_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
     let Some(h) = open_no_follow(path, FILE_GENERIC_READ, FILE_SHARE_READ)? else {
         return Ok(None);
     };
@@ -248,21 +262,74 @@ pub(crate) fn read_plain_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     if i.attrs & (REPARSE | DIRECTORY) != 0 || i.links != 1 {
         return Err(other(format!("{} isn't an ordinary file, so Warden won't read it", path.display())));
     }
-    // SAFETY: ownership of the handle moves to the File, which closes it.
-    let mut f = unsafe { std::fs::File::from_raw_handle(h.0 as _) };
+    // SAFETY: `h.0` is a valid file handle from `open_no_follow`, owned only
+    // by `h`. Ownership moves to the File (which closes it once on drop), and
+    // `h` is forgotten on the next line, with nothing that can panic between,
+    // so its Drop never closes the same handle: from_raw_handle's
+    // sole-owner requirement holds.
+    let f = unsafe { std::fs::File::from_raw_handle(h.0 as _) };
     std::mem::forget(h);
+    read_file_capped(f, path, MAX_DATA_FILE_BYTES).map(Some)
+}
+
+/// The largest data file Warden reads into memory. Its own records (backups,
+/// History, settings, profiles, saved states) are a few megabytes at most; a
+/// larger file wasn't written by Warden, and reading it whole could exhaust
+/// memory. Refused with [`io::ErrorKind::FileTooLarge`], which every loader
+/// handles like any other read error: the file is never saved over.
+pub const MAX_DATA_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn too_large(path: &Path, cap: u64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        format!("{} is larger than {} MB, so Warden didn't read it", path.display(), cap / (1024 * 1024)),
+    )
+}
+
+/// Read an open file whole, refusing one over `cap` bytes: by its size
+/// first, then by what was actually read (a file that grows meanwhile).
+fn read_file_capped(f: std::fs::File, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    if f.metadata()?.len() > cap {
+        return Err(too_large(path, cap));
+    }
     let mut buf = Vec::new();
-    f.read_to_end(&mut buf)?;
-    Ok(Some(buf))
+    f.take(cap + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > cap {
+        return Err(too_large(path, cap));
+    }
+    Ok(buf)
+}
+
+/// `std::fs::read` for Warden's data files, refusing one larger than
+/// [`MAX_DATA_FILE_BYTES`] before reading it. Follows links as
+/// `std::fs::read` does (reads that feed elevated decisions use
+/// [`read_user_file`]).
+pub fn read_data_file(path: &Path) -> io::Result<Vec<u8>> {
+    read_data_file_with_cap(path, MAX_DATA_FILE_BYTES)
+}
+
+/// [`read_data_file`] as text without a leading byte-order mark, for small
+/// files whose loss costs nothing. None: missing, unreadable, too large or
+/// not UTF-8.
+pub fn read_data_text(path: &Path) -> Option<String> {
+    let t = String::from_utf8(read_data_file(path).ok()?).ok()?;
+    Some(crate::backup::strip_bom(t))
+}
+
+/// [`read_data_file`] with another limit (tests use a small one).
+pub(crate) fn read_data_file_with_cap(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    read_file_capped(std::fs::File::open(path)?, path, cap)
 }
 
 /// Read a file from a folder other programs can change. Elevated, only an
 /// ordinary file is read (no link of any kind is followed, see
 /// [`read_plain_file`]); unelevated, a link can only lead where the user could
-/// read anyway, so it is read normally.
+/// read anyway, so it is read normally. Either way a file larger than
+/// [`MAX_DATA_FILE_BYTES`] is refused.
 pub fn read_user_file(path: &Path) -> io::Result<Vec<u8>> {
     if !strict() {
-        return std::fs::read(path);
+        return read_data_file(path);
     }
     read_plain_file(path)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("{} doesn't exist", path.display())))
@@ -282,7 +349,8 @@ fn tmp_path(path: &Path) -> PathBuf {
 
 fn move_replace(from: &Path, to: &Path) -> io::Result<()> {
     let (f, t) = (wide(from), wide(to));
-    // SAFETY: NUL-terminated paths.
+    // SAFETY: `f` and `t` are NUL-terminated paths that live across the call;
+    // MoveFileExW only reads them.
     if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -341,7 +409,8 @@ pub fn rename_to_new(from: &Path, to: &Path) -> io::Result<()> {
         return Err(other("rename_to_new only renames within one folder".into()));
     }
     let (f, t) = (wide(from), wide(to));
-    // SAFETY: NUL-terminated paths. No REPLACE flag: fails if `to` exists.
+    // SAFETY: `f` and `t` are NUL-terminated paths that live across the call;
+    // MoveFileExW only reads them. (No REPLACE flag: fails if `to` exists.)
     if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
         return Err(io::Error::last_os_error());
     }

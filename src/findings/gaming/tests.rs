@@ -21,9 +21,17 @@ fn healthy() -> GamingReadings {
                 antivirus_enabled: Some(true),
                 scan_only_if_idle: Some(true),
                 scan_avg_cpu_load: Some(50),
+                real_time: Some(true),
+                other_antivirus: Some(Vec::new()),
             }),
             mem_compression: Ok(MemCompression::Reported(true)),
             memory_integrity: Ok(false),
+            store_package: Ok(true),
+            gaming_services_package: Ok(true),
+            gaming_services: Ok(vec![
+                ("GamingServices", Some("Automatic".into())),
+                ("GamingServicesNet", Some("Automatic".into())),
+            ]),
         },
         shader_caches: Ok(vec![]),
     }
@@ -44,6 +52,9 @@ fn failed() -> GamingReadings {
             defender: e().map(|_| DefenderPrefs::default()),
             mem_compression: e().map(|_| MemCompression::Reported(true)),
             memory_integrity: e().map(|_| false),
+            store_package: e().map(|_| true),
+            gaming_services_package: e().map(|_| true),
+            gaming_services: e().map(|_| vec![]),
         },
         shader_caches: e().map(|_| vec![]),
     }
@@ -222,6 +233,90 @@ fn power_mode_on_balanced_windows_11_only() {
 }
 
 #[test]
+fn store_missing_is_information_only() {
+    let with = |r: Result<bool, String>| {
+        let mut g = healthy();
+        g.ps.store_package = r;
+        find(&evaluate(&g, &x3d()), "store_missing").cloned()
+    };
+    assert!(with(Ok(true)).is_none(), "installed");
+    assert!(with(Err("Access denied".into())).is_none(), "unreadable: quiet, never a false alarm");
+    let f = with(Ok(false)).expect("not installed");
+    assert_eq!(f.severity, Severity::Informational);
+    assert!(f.why.contains("LTSC") && f.why.contains("never removes the Store"));
+    assert!(f.todo.unwrap().contains("doesn't change it") && f.fix.is_none(), "explains, never fixes");
+    assert_eq!(f.link, Some(STORE_MISSING_PAGE));
+}
+
+#[test]
+fn gaming_services_flagged_only_when_half_present() {
+    type Svcs = Result<Vec<(&'static str, Option<String>)>, String>;
+    let svcs = |a: Option<&str>, b: Option<&str>| -> Svcs {
+        Ok(vec![("GamingServices", a.map(String::from)), ("GamingServicesNet", b.map(String::from))])
+    };
+    let with = |pkg: Result<bool, String>, s: Svcs| {
+        let mut g = healthy();
+        g.ps.gaming_services_package = pkg;
+        g.ps.gaming_services = s;
+        let out = evaluate(&g, &x3d());
+        let hits: Vec<Finding> = out.into_iter().filter(|f| f.key.starts_with("game:gaming_services")).collect();
+        assert!(hits.len() <= 1, "one card at most");
+        hits.into_iter().next()
+    };
+    let auto = Some("Automatic");
+    // Present and working, or absent altogether (normal without the Xbox app).
+    assert!(with(Ok(true), svcs(auto, auto)).is_none());
+    assert!(with(Ok(true), svcs(Some("Manual"), auto)).is_none(), "Manual isn't broken");
+    assert!(with(Ok(false), svcs(None, None)).is_none(), "absent is normal");
+    // Unreadable: quiet.
+    assert!(with(Err("x".into()), svcs(None, None)).is_none());
+    assert!(with(Err("x".into()), svcs(Some("Disabled"), None)).is_none());
+    assert!(with(Ok(true), Err("RPC unavailable".into())).is_none());
+    assert!(with(Ok(false), Err("RPC unavailable".into())).is_none());
+    // Package present, a service disabled or missing.
+    let f = with(Ok(true), svcs(Some("Disabled"), auto)).expect("disabled service");
+    assert_eq!(f.key, "game:gaming_services_broken");
+    assert_eq!(f.severity, Severity::NeedsAttention);
+    assert!(f.found.contains("GamingServices service is set to Disabled"), "{}", f.found);
+    assert!(f.evidence[0].contains("GamingServicesNet Automatic"));
+    assert!(f.fix.is_none() && f.todo.unwrap().contains("Xbox app"));
+    let f = with(Ok(true), svcs(None, Some("Disabled"))).unwrap();
+    assert!(f.found.contains("GamingServices service isn't installed") && f.found.contains("GamingServicesNet"));
+    let f = with(Ok(true), svcs(None, None)).unwrap();
+    assert!(f.found.contains("GamingServices and GamingServicesNet services aren't installed"), "{}", f.found);
+    // Services present, package missing for this account.
+    let f = with(Ok(false), svcs(auto, None)).expect("leftover services");
+    assert_eq!(f.key, "game:gaming_services_leftover");
+    assert_eq!(f.severity, Severity::Informational);
+    assert!(f.why.contains("another account"));
+    assert_eq!(f.link, Some(GAMING_SERVICES_KB));
+}
+
+#[test]
+fn no_antivirus_flagged_only_when_defender_is_in_charge_and_off() {
+    let with = |rtp: Option<bool>, mode: &str, others: Option<Vec<String>>| {
+        let mut g = healthy();
+        if let Ok(d) = g.ps.defender.as_mut() {
+            d.real_time = rtp;
+            d.running_mode = mode.into();
+            d.other_antivirus = others;
+        }
+        find(&evaluate(&g, &x3d()), "antivirus_off").cloned()
+    };
+    assert!(with(Some(true), "Normal", Some(vec![])).is_none(), "protection on");
+    let f = with(Some(false), "Normal", Some(vec![])).expect("Defender in charge, real-time off, nothing else");
+    assert_eq!(f.severity, Severity::NeedsAttention);
+    assert!(f.todo.unwrap().contains("Real-time protection") && f.fix.is_none(), "explains, never changes Defender");
+    assert!(with(Some(false), "Normal", Some(vec!["Norton 360".into()])).is_none(), "another antivirus listed");
+    assert!(with(Some(false), "Passive Mode", Some(vec![])).is_none(), "passive: another product is in charge");
+    assert!(with(Some(false), "Normal", None).is_none(), "Security Center unreadable: quiet");
+    assert!(with(None, "Normal", Some(vec![])).is_none(), "real-time state unknown: quiet");
+    let mut g = healthy();
+    g.ps.defender = Err("Invalid class".into());
+    assert!(find(&evaluate(&g, &x3d()), "antivirus_off").is_none());
+}
+
+#[test]
 fn memory_integrity_is_information_only() {
     let mut g = healthy();
     let facts = x3d();
@@ -229,6 +324,9 @@ fn memory_integrity_is_information_only() {
     let off = find(&all, "memory_integrity").unwrap();
     assert_eq!(off.severity, Severity::Informational);
     assert!(off.found.contains("isn't running"));
+    assert!(off.why.contains("VAN: RESTRICTION 5"), "off: the anti-cheat consequence is named");
+    assert_eq!(off.link, Some("https://support.riotgames.com/riot/penalties/error-van-restriction-5"));
+    assert!(off.fix.is_none() && off.todo.is_none(), "never offers to change it");
     g.ps.memory_integrity = Ok(true);
     let all = evaluate(&g, &facts);
     let on = find(&all, "memory_integrity").unwrap();

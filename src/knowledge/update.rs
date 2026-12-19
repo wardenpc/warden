@@ -279,6 +279,11 @@ pub fn check(
         return Err("the catalogue's signature isn't valid".into());
     }
     let index = Index::parse(&index_bytes)?;
+    // Before the version check: an old signed index replayed by the network
+    // or a stale mirror must not read as "no newer catalogue".
+    if let Some(e) = index.expires.as_deref().filter(|e| *e < today) {
+        return Err(format!("the published catalogue expired on {e}"));
+    }
     if index.version <= active.version {
         return Ok(Outcome::UpToDate { published: index.version });
     }
@@ -336,11 +341,28 @@ pub fn status_text(enabled: bool) -> String {
     if !enabled {
         return "Online updates are off; Warden uses the catalogue it has.".into();
     }
-    match &*STATUS.lock().unwrap_or_else(|p| p.into_inner()) {
-        Status::Idle => "Not checked yet. Warden checks at most once a day, when it starts.".into(),
-        Status::Checking => "Checking for a newer catalogue…".into(),
+    let line = match &*STATUS.lock().unwrap_or_else(|p| p.into_inner()) {
+        Status::Idle => "Not checked yet. Warden checks at most once a day, when it starts.".to_string(),
+        Status::Checking => "Checking for a newer catalogue…".to_string(),
         Status::Done { at, text } => format!("Last check {}: {text}", date(*at)),
+    };
+    match stale_note(&super::catalogue::active(), &date(now_unix())) {
+        Some(note) => format!("{line} {note}"),
+        None => line,
     }
+}
+
+/// A downloaded catalogue past its signed expiry date is still used (it is
+/// newer than the built-in one), but the user is told it may be out of date.
+fn stale_note(c: &super::catalogue::Catalogue, today: &str) -> Option<String> {
+    if !matches!(c.origin, super::catalogue::Origin::Downloaded { .. }) {
+        return None;
+    }
+    let e = c.index.expires.as_deref().filter(|e| *e < today)?;
+    Some(format!(
+        "The catalogue in use was valid until {e} and Warden couldn't get a newer one, so some hardware details may be \
+         out of date."
+    ))
 }
 
 fn result_text(r: &Result<Outcome, String>) -> String {
@@ -451,6 +473,10 @@ mod tests {
     /// A published catalogue: the built-in shards with `changes` applied,
     /// indexed as `version` and signed with `key`.
     fn publish(key: &TestKey, version: u64, changes: &[(&str, Vec<u8>)]) -> (Mem, Vec<u8>) {
+        publish_with(key, version, changes, None)
+    }
+
+    fn publish_with(key: &TestKey, version: u64, changes: &[(&str, Vec<u8>)], expires: Option<&str>) -> (Mem, Vec<u8>) {
         let base = built_in().unwrap();
         let mut files = base.files.clone();
         for (n, b) in changes {
@@ -460,9 +486,12 @@ mod tests {
             .iter()
             .map(|(n, b)| format!(r#"{{"name":"{n}","size":{},"sha256":"{}"}}"#, b.len(), sig::sha256_hex(b).unwrap()))
             .collect();
-        let index =
-            format!(r#"{{"schema":1,"version":{version},"generated":"2026-12-20","shards":[{}]}}"#, shards.join(","))
-                .into_bytes();
+        let index = format!(
+            r#"{{"schema":1,"version":{version},"generated":"2026-12-20",{}"shards":[{}]}}"#,
+            expires.map(|e| format!(r#""expires":"{e}","#)).unwrap_or_default(),
+            shards.join(",")
+        )
+        .into_bytes();
         let mut m = Mem::default();
         m.files.insert(format!("{BASE}index.json"), index.clone());
         m.files.insert(format!("{BASE}index.sig"), key.sign(&index));
@@ -482,11 +511,11 @@ mod tests {
         let _dir = crate::util::scratch_data_dir("catalogue-update");
         let root = cache_root();
         let key = TestKey::generate();
-        let (m, _) = publish(&key, 5, &[("settings.json", changed_settings())]);
+        let (m, _) = publish(&key, 15, &[("settings.json", changed_settings())]);
         let active = built_in().unwrap();
         let out = check(&m, BASE, &key.public_b64(), &active, &root, "2026-12-21").unwrap();
         let Outcome::Updated(c) = out else { panic!("not updated") };
-        assert_eq!(c.version, 5);
+        assert_eq!(c.version, 15);
         assert_eq!(c.origin, Origin::Downloaded { installed: "2026-12-21".into() });
         assert_eq!(c.setting("curve_optimizer").unwrap().name, "Curve Optimizer (updated)");
         assert_eq!(
@@ -499,17 +528,17 @@ mod tests {
 
         // Next start: the cache verifies and is used...
         let cached = load_cache(&root, &key.public_b64(), active.version).unwrap();
-        assert_eq!(cached.version, 5);
+        assert_eq!(cached.version, 15);
         assert_eq!(cached.setting("curve_optimizer").unwrap().name, "Curve Optimizer (updated)");
         // ...but never with another key (the production key rejects test signatures)...
         assert!(load_cache(&root, sig::PRODUCTION_KEY_B64, active.version).is_err());
         // ...and never if it isn't newer than the built-in catalogue.
-        assert!(load_cache(&root, &key.public_b64(), 5).is_err());
+        assert!(load_cache(&root, &key.public_b64(), 15).is_err());
 
         // The same version again is "up to date": no shard is fetched.
         m.asked.borrow_mut().clear();
         let out = check(&m, BASE, &key.public_b64(), &cached, &root, "2026-12-22").unwrap();
-        assert!(matches!(out, Outcome::UpToDate { published: 5 }));
+        assert!(matches!(out, Outcome::UpToDate { published: 15 }));
         assert_eq!(m.asked.borrow().len(), 2);
     }
 
@@ -518,14 +547,43 @@ mod tests {
         let _dir = crate::util::scratch_data_dir("catalogue-rollback");
         let key = TestKey::generate();
         let (m, _) = publish(&key, 3, &[]);
-        let (m6, _) = publish(&key, 6, &[]);
+        let (m6, _) = publish(&key, 16, &[]);
         let active = built_in().unwrap();
         let Outcome::Updated(v6) = check(&m6, BASE, &key.public_b64(), &active, &cache_root(), "d").unwrap() else {
             panic!()
         };
         let out = check(&m, BASE, &key.public_b64(), &v6, &cache_root(), "d").unwrap();
         assert!(matches!(out, Outcome::UpToDate { published: 3 }));
-        assert_eq!(load_cache(&cache_root(), &key.public_b64(), 1).unwrap().version, 6);
+        assert_eq!(load_cache(&cache_root(), &key.public_b64(), 1).unwrap().version, 16);
+    }
+
+    #[test]
+    fn an_expired_index_is_refused_even_when_not_newer() {
+        let _dir = crate::util::scratch_data_dir("catalogue-expiry");
+        let key = TestKey::generate();
+        let active = built_in().unwrap();
+        // Valid until 2026-12-31: installed on the 30th.
+        let (m, _) = publish_with(&key, 20, &[], Some("2026-12-31"));
+        let Outcome::Updated(v20) = check(&m, BASE, &key.public_b64(), &active, &cache_root(), "2026-12-30").unwrap()
+        else {
+            panic!("not installed while valid")
+        };
+        assert_eq!(stale_note(&v20, "2026-12-31"), None, "valid through its last day");
+        // A replay of the same signed index after it expired: an error, not "up to date".
+        let e = check(&m, BASE, &key.public_b64(), &v20, &cache_root(), "2027-01-05").unwrap_err();
+        assert!(e.contains("expired on 2026-12-31"), "{e}");
+        // The catalogue in use stays, and is named as stale.
+        assert!(stale_note(&v20, "2027-01-05").unwrap().contains("valid until 2026-12-31"));
+        // The built-in catalogue never expires.
+        assert_eq!(stale_note(&active, "2099-01-01"), None);
+        // Bad dates are refused when the index is read.
+        for bad in [r#""expires":"soon","#, r#""expires":"2026-12-01","#] {
+            let i = format!(
+                r#"{{"schema":1,"version":2,"generated":"2026-12-20",{bad}"shards":[{{"name":"a.json","size":1,"sha256":"{}"}}]}}"#,
+                "0".repeat(64)
+            );
+            assert!(Index::parse(i.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -536,15 +594,15 @@ mod tests {
         let active = built_in().unwrap();
 
         // Signed by another key.
-        let (m, _) = publish(&TestKey::generate(), 5, &[]);
+        let (m, _) = publish(&TestKey::generate(), 15, &[]);
         assert!(check(&m, BASE, &key.public_b64(), &active, &root, "d").unwrap_err().contains("signature"));
         // Signed index, but a shard on the server differs from it.
-        let (mut m, _) = publish(&key, 5, &[("settings.json", changed_settings())]);
+        let (mut m, _) = publish(&key, 15, &[("settings.json", changed_settings())]);
         m.files.insert(format!("{BASE}shards/settings.json"), built_in().unwrap().files["settings.json"].clone());
         assert!(check(&m, BASE, &key.public_b64(), &active, &root, "d").is_err());
         // An index changed after signing.
-        let (mut m, index) = publish(&key, 5, &[]);
-        let tampered = String::from_utf8(index).unwrap().replace("\"version\":5", "\"version\":9");
+        let (mut m, index) = publish(&key, 15, &[]);
+        let tampered = String::from_utf8(index).unwrap().replace("\"version\":15", "\"version\":19");
         m.files.insert(format!("{BASE}index.json"), tampered.into_bytes());
         assert!(check(&m, BASE, &key.public_b64(), &active, &root, "d").unwrap_err().contains("signature"));
         // Offline.
@@ -558,9 +616,9 @@ mod tests {
         let _dir = crate::util::scratch_data_dir("catalogue-tamper");
         let root = cache_root();
         let key = TestKey::generate();
-        let (m, _) = publish(&key, 5, &[("settings.json", changed_settings())]);
+        let (m, _) = publish(&key, 15, &[("settings.json", changed_settings())]);
         check(&m, BASE, &key.public_b64(), &built_in().unwrap(), &root, "d").unwrap();
-        let shard = root.join("v5").join("shards").join("settings.json");
+        let shard = root.join("v15").join("shards").join("settings.json");
         let mut bytes = std::fs::read(&shard).unwrap();
         bytes[100] ^= 1;
         std::fs::write(&shard, bytes).unwrap();

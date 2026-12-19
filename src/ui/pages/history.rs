@@ -269,6 +269,9 @@ impl WardenApp {
 
     /// Navigated to History (reload entries + backup info).
     pub(in crate::ui) fn history_enter(&mut self) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         if self.hist.loading {
             self.hist.reload_pending = true;
             return;

@@ -922,7 +922,7 @@ them.
 - **fix_fast_send_datagram, "Restore Windows' datagram send threshold"**. Writes
   `HKLM\SYSTEM\CurrentControlSet\Services\AFD\Parameters\FastSendDatagramThreshold` = 1024, the
   documented default (the same as the value absent). Offered only when another value is set (often
-  64000 from FrameSync-style guides, no measurement). Microsoft: the default "was found by testing to
+  64000 from some optimizer guides, no measurement). Microsoft: the default "was found by testing to
   be the best overall value" and changing it "is not generally recommended" (Appendix C: Windows Sockets
   and DNS Registry Parameters, Windows Server 2003 documentation). VMware's 1500 for large UDP sends in
   virtual machines is named as a reason to keep a value. Needs a restart (AFD reads it at start).

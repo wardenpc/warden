@@ -11,8 +11,8 @@
 use super::{Area, Confidence, Finding, Fix, Origin, Severity};
 use crate::probe::events::DAYS;
 use crate::probe::winhealth::{
-    BootOptions, CoreService, RestoreEvent, RestoreEventKind, ServiceFailure, SystemProtection, UpdateResult,
-    WinHealth, CORE_SERVICES, RESTORE_DAYS,
+    BootOptions, CoreService, RestoreEvent, RestoreEventKind, ServiceFailure, SystemProtection, Uac, UpdateHold,
+    UpdateResult, WinHealth, CORE_SERVICES, RESTORE_DAYS,
 };
 use crate::repair::{FilesResult, Saved, StoreHealth};
 
@@ -366,6 +366,183 @@ fn priority_separation(r: &crate::probe::winhealth::RegDword) -> Option<Finding>
 // AFD FastSendDatagramThreshold (0.8.4)
 // ---------------------------------------------------------------------------
 
+/// Windows' NetworkThrottlingIndex default (a fresh Windows 10 22H2 and 11 25H2
+/// install read 10 in Windows Sandbox, 2026-12-18; absent means the same).
+const NETWORK_THROTTLING_DEFAULT: u32 = 10;
+
+/// NetworkThrottlingIndex changed by another tool (0.9.0, read only). Quiet
+/// when it is Windows' default, absent, or Warden's own Experimental tweak set
+/// it (Warden holds its backup; the Optimize card owns that case).
+fn network_throttling(r: &crate::probe::winhealth::RegDword, by_warden: bool) -> Option<Finding> {
+    let v = match r {
+        // Not set (Windows' default) or unreadable (rare: readable without
+        // admin): nothing to say, like FastSendDatagramThreshold.
+        Ok(Some(v)) => *v,
+        _ => return None,
+    };
+    if v == NETWORK_THROTTLING_DEFAULT || by_warden {
+        return None;
+    }
+    let mut f = base("network_throttling", "Network throttling changed by another tool", Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = if v == 0xFFFF_FFFF {
+        "NetworkThrottlingIndex is 0xFFFFFFFF (the limit is off). Windows' default is 10, and Warden didn't change \
+         it."
+        .into()
+    } else {
+        format!("NetworkThrottlingIndex is {v}. Windows' default is 10, and Warden didn't change it.")
+    };
+    f.why = "This limit only applies while audio or video plays through Windows' multimedia scheduler, and only \
+             above about 10,000 incoming packets a second, far more than a game sends or receives. So it doesn't \
+             affect ping. Optimizer tools often turn it off; one published measurement found higher network-driver \
+             latency with it off."
+        .into();
+    f.evidence = vec!["A fresh Windows 10 and Windows 11 install both have NetworkThrottlingIndex 10.".into()];
+    f.todo = Some(REPORT_ONLY.into());
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// System PATH and hosts file changed by another tool (0.9.0)
+// ---------------------------------------------------------------------------
+
+/// Windows' own folders in the system PATH, most important first, with
+/// what goes missing without each.
+const PATH_FOLDERS: [(&str, &str); 4] = [
+    (r"%SystemRoot%\system32", "most built-in commands (cmd tools, PowerShell launches, installers that call them)"),
+    (r"%SystemRoot%", "programs that start Windows tools by name"),
+    (r"%SystemRoot%\System32\Wbem", "WMI tools (wmic) that some installers and drivers use"),
+    (r"%SystemRoot%\System32\WindowsPowerShell\v1.0\", "starting PowerShell by name"),
+];
+
+fn norm_path(entry: &str, root: &str) -> String {
+    let mut s = entry.trim().trim_matches('"').to_ascii_lowercase();
+    for var in ["%systemroot%", "%windir%"] {
+        s = s.replace(var, &root.to_ascii_lowercase());
+    }
+    s.trim_end_matches('\\').to_string()
+}
+
+/// Windows' own folders missing from the system PATH: a known side effect
+/// of tools that rewrite environment variables (LTT Labs, Nov 2026: a
+/// debloat tool reset them and installed tools stopped being found).
+fn system_path(r: &Result<Option<String>, String>, root: &str) -> Option<Finding> {
+    let path = match r {
+        Ok(p) => p.as_deref().unwrap_or(""),
+        Err(e) => return Some(unreadable("system_path", "System PATH", "the system PATH", e)),
+    };
+    let have: Vec<String> = path.split(';').map(|e| norm_path(e, root)).collect();
+    let missing: Vec<&(&str, &str)> =
+        PATH_FOLDERS.iter().filter(|(f, _)| !have.contains(&norm_path(f, root))).collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let core = missing.iter().any(|(f, _)| f.ends_with("system32"));
+    let mut f = base(
+        "system_path",
+        "Windows folders missing from the system PATH",
+        if core { Severity::NeedsAttention } else { Severity::Informational },
+    );
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = match missing.len() {
+        1 => "The machine-wide PATH is missing one of Windows' own folders.".into(),
+        n => format!("The machine-wide PATH is missing {n} of Windows' own folders."),
+    };
+    f.evidence = missing.iter().map(|(folder, what)| format!("{folder} is missing: affects {what}.")).collect();
+    f.why = "Windows includes these folders by default. Some tools that rewrite environment variables drop them, \
+             and then commands, installers and scripts that rely on them stop working."
+        .into();
+    f.todo = Some(
+        "Open Start, type \"environment variables\", choose Edit the system environment variables > Environment \
+         Variables, select Path under System variables, choose Edit and add the missing folders back exactly as \
+         listed. Then sign out and back in. Warden only reports this and doesn't change it."
+            .into(),
+    );
+    f.validation = Some("After adding them back, press Refresh. The finding should go away.".into());
+    Some(f)
+}
+
+/// Hosts file entries that block Microsoft's update, Store, activation,
+/// sign-in or Xbox servers. Ordinary ad-blocking entries are the user's
+/// choice and stay quiet.
+fn hosts_blocks(r: &Result<crate::probe::winhealth::HostsBlocks, String>) -> Option<Finding> {
+    let h = r.as_ref().ok()?;
+    if h.microsoft.is_empty() {
+        return None;
+    }
+    let mut f = base(
+        "hosts_microsoft",
+        "Hosts file blocks Microsoft update, Store or sign-in servers",
+        Severity::Informational,
+    );
+    f.confidence = Some((Confidence::Confirmed, "Read directly from the hosts file."));
+    f.found = format!(
+        "The hosts file sends {} away. In total it blocks {}.",
+        plural(h.microsoft.len(), "Microsoft service address", "Microsoft service addresses"),
+        plural(h.total, "address", "addresses")
+    );
+    const SHOWN: usize = 6;
+    f.evidence = h.microsoft.iter().take(SHOWN).cloned().collect();
+    if h.microsoft.len() > SHOWN {
+        f.evidence.push(format!("and {} more", h.microsoft.len() - SHOWN));
+    }
+    f.why = "Privacy and \"anti-telemetry\" tools often block these. Blocking update, Store, activation or Xbox \
+             servers can stop Windows Update, Store downloads, Game Pass or sign-in from working, and removing \
+             the lines afterwards doesn't always fix an app that already failed to set up."
+        .into();
+    f.todo = Some(
+        "If you didn't add these on purpose, open Notepad as administrator, open \
+         C:\\Windows\\System32\\drivers\\etc\\hosts and delete the lines with these names (or undo it in the tool \
+         that added them). Warden only reports this and doesn't change it."
+            .into(),
+    );
+    f.validation = Some("After saving the file, press Refresh. The finding should go away.".into());
+    Some(f)
+}
+
+/// Microsoft's value for "Prefer IPv4 over IPv6", which it recommends
+/// instead of turning IPv6 off.
+const IPV6_PREFER_IPV4: u32 = 0x20;
+
+/// IPv6 turned off or limited through `DisabledComponents`, a common
+/// optimizer and "fix my ping" tweak. Quiet at the default (absent or 0),
+/// at Microsoft's recommended "prefer IPv4" and when unreadable.
+fn ipv6_disabled(r: &crate::probe::winhealth::RegDword) -> Option<Finding> {
+    let v = (*r.as_ref().ok()?)?;
+    if v == 0 || v == IPV6_PREFER_IPV4 {
+        return None;
+    }
+    let mut f = base("ipv6_disabled", "IPv6 turned off or limited", Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = format!(
+        "IPv6 DisabledComponents is 0x{v:X}. Windows' default is 0 (the value not set), and Warden never changes it."
+    );
+    f.evidence = vec![
+        "Microsoft: \"We don't recommend that you disable IPv6 or IPv6 components... some Windows components might \
+         not function.\" It suggests \"Prefer IPv4 over IPv6\" (0x20) instead."
+            .into(),
+    ];
+    if v == 0xFFFF_FFFF {
+        f.evidence.push(
+            "0xFFFFFFFF is an incorrect value: Microsoft says it delays every startup by five seconds (the correct \
+             value to turn IPv6 off is 0xFF)."
+                .into(),
+        );
+    }
+    f.why = "Turning IPv6 off doesn't lower ping in games that use IPv4, and some Windows features and networks \
+             expect it. If you didn't set this on purpose, another optimizer or a network guide probably did."
+        .into();
+    f.todo = Some(
+        "To go back to Windows' default, delete the DisabledComponents value under \
+         HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip6\\Parameters (or set it to 0), then restart. Warden only \
+         reports this value and doesn't change it."
+            .into(),
+    );
+    f.link = Some("https://learn.microsoft.com/troubleshoot/windows-server/networking/configure-ipv6-in-windows");
+    f.validation = Some("After the change and a restart, press Refresh. The finding should go away.".into());
+    Some(f)
+}
+
 fn fast_send_datagram(r: &crate::probe::winhealth::RegDword) -> Option<Finding> {
     // Not set (Windows' default) or unreadable: nothing to say. The key is
     // readable without admin, so a failure is rare and not worth a row.
@@ -504,6 +681,163 @@ fn boot_options(r: &Result<BootOptions, String>) -> Vec<Finding> {
         out.push(f);
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Settings other tools leave behind (0.9.0): read only, never written
+// ---------------------------------------------------------------------------
+
+/// Settings pauses updates for at most 5 weeks; anything well past that was
+/// written by another tool, not chosen in Settings.
+const PAUSE_LIMIT_DAYS: u64 = 60;
+const MANAGED_PC: &str = "If this is a work or school PC, your organisation may have set this on purpose: leave it \
+                          and ask them.";
+
+fn update_hold(r: &Result<UpdateHold, String>, now: u64) -> Vec<Finding> {
+    let h = match r {
+        Ok(h) => h,
+        Err(e) => return vec![unreadable("update_hold", "Windows Update settings", "the Windows Update settings", e)],
+    };
+    let mut out = Vec::new();
+    let limit = crate::knowledge::update::date(now + PAUSE_LIMIT_DAYS * 86_400);
+    if let Some(until) = h.pause_until.as_deref().filter(|u| u.get(..10).is_some_and(|d| d > limit.as_str())) {
+        let mut f = base("updates_paused", "Windows Update paused far ahead", Severity::NeedsAttention);
+        f.confidence = Some((Confidence::Confirmed, REGISTRY));
+        f.found = format!(
+            "Windows Update is paused until {}. Settings can pause updates for at most 5 weeks, so another tool \
+             most likely set this.",
+            &until[..10]
+        );
+        f.evidence = vec![format!("Latest pause end date recorded by Windows Update: {until}.")];
+        f.why = "While updates are paused, Windows gets no security fixes, and newer games or anti-cheat can need \
+                 updates that never arrive. Some optimisers and custom Windows builds pause updates for years."
+            .into();
+        f.todo = Some(format!(
+            "Open Settings > Windows Update and press Resume updates. You can still pause for up to 5 weeks there \
+             when you need to. {MANAGED_PC} Warden doesn't change this itself."
+        ));
+        f.validation = Some("After resuming, press Refresh. The finding should go away.".into());
+        out.push(f);
+    }
+    if h.no_auto_update == Some(1) {
+        let mut f = base("auto_update_off", "Automatic updates turned off by policy", Severity::NeedsAttention);
+        f.confidence = Some((Confidence::Confirmed, REGISTRY));
+        f.found = "A Windows policy (NoAutoUpdate) turns automatic updates off, so Windows only updates when \
+                   someone checks by hand."
+            .into();
+        f.evidence = vec!["HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU\\NoAutoUpdate = 1.".into()];
+        f.why = "Windows' default is to install updates automatically. Without them, security fixes arrive late or \
+                 not at all. Optimisers and debloat scripts sometimes set this policy."
+            .into();
+        f.todo = Some(format!(
+            "{MANAGED_PC} Otherwise, undo it with the tool that set it, or in Local Group Policy Editor (Windows Pro: \
+             Computer Configuration > Administrative Templates > Windows Components > Windows Update > Configure \
+             Automatic Updates, set to Not Configured). Until then, check Settings > Windows Update yourself now and \
+             then. Warden doesn't change this itself."
+        ));
+        f.validation = Some("After the change, restart and press Refresh. The finding should go away.".into());
+        out.push(f);
+    }
+    out
+}
+
+fn uac(r: &Result<Uac, String>) -> Option<Finding> {
+    let u = match r {
+        Ok(u) => u,
+        Err(e) => return Some(unreadable("uac", "User Account Control", "the User Account Control settings", e)),
+    };
+    const DEFAULTS: &str = "Windows' defaults: EnableLUA 1, ConsentPromptBehaviorAdmin 5, PromptOnSecureDesktop 1 \
+                            (Microsoft's User Account Control settings reference).";
+    let todo = format!(
+        "Open Start, type UAC, open Change User Account Control settings and move the slider back to the default \
+         (second from the top: notify only when apps try to make changes), then restart. {MANAGED_PC} Warden doesn't \
+         change this itself."
+    );
+    let (key, title, sev, found, why) = if u.enable_lua == Some(0) {
+        (
+            "uac_off",
+            "User Account Control turned off",
+            Severity::NeedsAttention,
+            "User Account Control is off (EnableLUA 0): every program you run gets full administrator rights without \
+             asking.",
+            "Anything you run, including a malicious download, can change Windows without a prompt. Microsoft Store \
+             apps can also stop working. Some optimisers and custom Windows builds turn it off.",
+        )
+    } else if u.consent_admin == Some(0) {
+        (
+            "uac_never_asks",
+            "User Account Control never asks",
+            Severity::NeedsAttention,
+            "User Account Control is set to elevate without asking (ConsentPromptBehaviorAdmin 0): programs that ask \
+             for administrator rights get them silently.",
+            "Microsoft says to use this only in the most constrained environments. A malicious program can change \
+             Windows without you seeing a prompt. Some optimiser presets set it to skip prompts.",
+        )
+    } else if u.secure_desktop == Some(0) {
+        (
+            "uac_secure_desktop_off",
+            "User Account Control prompts on the normal desktop",
+            Severity::Informational,
+            "User Account Control prompts appear on the normal desktop instead of the dimmed secure desktop \
+             (PromptOnSecureDesktop 0).",
+            "On the secure desktop, other programs can't click or type into the prompt. Some optimisers turn it off \
+             to make prompts appear faster; the risk is small but there's no performance gain.",
+        )
+    } else {
+        return None;
+    };
+    let mut f = base(key, title, sev);
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = found.into();
+    f.evidence = vec![DEFAULTS.into()];
+    f.why = why.into();
+    f.todo = Some(todo);
+    f.link = Some(
+        "https://learn.microsoft.com/windows/security/application-security/application-control/user-account-control/settings-and-configuration",
+    );
+    f.validation = Some("After the change and a restart, press Refresh. The finding should go away.".into());
+    Some(f)
+}
+
+// ---------------------------------------------------------------------------
+// Known fixes in a Windows update (0.9.0)
+// ---------------------------------------------------------------------------
+
+/// Windows 11 24H2, 25H2 and 26H1 share one servicing branch: the October
+/// 2026 update (KB5127648) is build x.9711 on each.
+const MOUSE_STUTTER_BUILDS: [u32; 3] = [26100, 26200, 26300];
+const MOUSE_STUTTER_UBR: u32 = 9711;
+
+/// The October 2026 cumulative update fixed "mouse input to stutter in some
+/// games" (Microsoft's words; no game or cause named). Quiet on other
+/// Windows versions, when the build is unread, and once it's installed.
+fn mouse_stutter_fix(build: Option<(u32, u32)>) -> Option<Finding> {
+    let (b, ubr) = build?;
+    if !MOUSE_STUTTER_BUILDS.contains(&b) || ubr >= MOUSE_STUTTER_UBR {
+        return None;
+    }
+    let mut f = base(
+        "mouse_stutter_fix",
+        "Windows update with a game mouse-stutter fix not installed",
+        Severity::Informational,
+    );
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = format!(
+        "This PC runs Windows build {b}.{ubr}. Microsoft's October 2026 update (KB5127648, build {b}.{MOUSE_STUTTER_UBR}) \
+         fixes an issue that could cause mouse input to stutter in some games."
+    );
+    f.evidence = vec![
+        format!("CurrentBuild {b}, UBR {ubr}; the fix is in {b}.{MOUSE_STUTTER_UBR} and later."),
+        "Microsoft names no specific games or cause, so this may not affect yours.".into(),
+    ];
+    f.why = "If you've noticed the mouse hitching in a game, this known Windows issue is worth ruling out first. \
+             Later monthly updates include the fix too."
+        .into();
+    f.todo = Some("Open Settings > Windows Update and install the available updates, then restart.".into());
+    f.fix = Some(Fix::Settings("ms-settings:windowsupdate"));
+    f.link = Some("https://support.microsoft.com/help/5127648");
+    f.validation = Some("After updating and restarting, press Refresh. The finding should go away.".into());
+    Some(f)
 }
 
 // ---------------------------------------------------------------------------
@@ -726,10 +1060,17 @@ pub(crate) fn evaluate(h: &WinHealth) -> Vec<Finding> {
     out.extend(system_responsiveness(&h.system_responsiveness));
     out.extend(global_timer_resolution(&h.global_timer_resolution));
     out.extend(fast_send_datagram(&h.fast_send_datagram));
+    out.extend(network_throttling(&h.network_throttling, h.network_throttling_by_warden));
     out.extend(disabled_services(&h.disabled_services));
     out.extend(system_files(&h.checks));
     out.extend(restore_points(h));
     out.extend(boot_options(&h.boot_options));
+    out.extend(update_hold(&h.update_hold, h.read_at));
+    out.extend(uac(&h.uac));
+    out.extend(mouse_stutter_fix(h.os_build));
+    out.extend(ipv6_disabled(&h.ipv6_disabled));
+    out.extend(system_path(&h.system_path, &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())));
+    out.extend(hosts_blocks(&h.hosts));
     let serious = out.iter().any(|f| matches!(f.severity, Severity::NeedsAttention | Severity::Critical));
     if !serious && h.service_failures.is_ok() && h.updates.is_ok() {
         let mut f = base("ok", "Windows health", Severity::Healthy);
@@ -813,6 +1154,8 @@ mod tests {
             system_responsiveness: Ok(Some(20)),
             global_timer_resolution: Ok(None),
             fast_send_datagram: Ok(None),
+            network_throttling: Ok(None),
+            network_throttling_by_warden: false,
             disabled_services: Ok(Vec::new()),
             restore_events: Ok(vec![rp_event(
                 RestoreEventKind::Created,
@@ -823,6 +1166,12 @@ mod tests {
             checks: Saved::default(),
             read_at: NOW,
             boot_options: Err(BOOT_OPTIONS_NEED_ADMIN.into()),
+            update_hold: Ok(Default::default()),
+            uac: Ok(Default::default()),
+            os_build: None,
+            ipv6_disabled: Ok(None),
+            system_path: Ok(Some(crate::probe::winhealth::DEFAULT_SYSTEM_PATH.into())),
+            hosts: Ok(Default::default()),
         }
     }
 
@@ -873,12 +1222,20 @@ mod tests {
             system_responsiveness: Err(e.clone()),
             global_timer_resolution: Err(e.clone()),
             fast_send_datagram: Err(e.clone()),
+            network_throttling: Err(e.clone()),
+            network_throttling_by_warden: false,
             disabled_services: Err(e.clone()),
             restore_events: Err(e.clone()),
             restore_points: Err(e.clone()),
             checks: Saved::default(),
             read_at: NOW,
             boot_options: Err(BOOT_OPTIONS_NEED_ADMIN.into()),
+            update_hold: Ok(Default::default()),
+            uac: Ok(Default::default()),
+            os_build: None,
+            ipv6_disabled: Ok(None),
+            system_path: Ok(Some(crate::probe::winhealth::DEFAULT_SYSTEM_PATH.into())),
+            hosts: Ok(Default::default()),
         };
         let out = evaluate(&h);
         assert_eq!(out.len(), 8, "boot options without admin aren't reported");
@@ -1115,6 +1472,184 @@ mod tests {
         let h = WinHealth::read();
         for f in problems(evaluate(&h)) {
             println!("{} [{:?}] {}: {} {:?}", f.key, f.severity, f.title, f.found, f.evidence);
+        }
+    }
+
+    fn hold(pause: Option<&str>, no_auto: Option<u32>) -> Result<UpdateHold, String> {
+        Ok(UpdateHold { pause_until: pause.map(String::from), no_auto_update: no_auto })
+    }
+
+    fn keys(v: &[Finding]) -> Vec<&str> {
+        v.iter().map(|f| f.key.as_str()).collect()
+    }
+
+    /// NOW is 2027-01-15. A Settings pause (at most 5 weeks) or one that has
+    /// already ended is never flagged; a pause years ahead is.
+    #[test]
+    fn update_pause_flagged_only_far_beyond_what_settings_allows() {
+        for ok in [None, Some("2027-02-19T10:00:00Z"), Some("2026-12-17T15:27:29Z"), Some("2027-03-16T00:00:00Z")] {
+            assert!(update_hold(&hold(ok, None), NOW).is_empty(), "{ok:?}");
+        }
+        let v = update_hold(&hold(Some("2038-01-19T03:14:07Z"), None), NOW);
+        assert_eq!(keys(&v), ["win:updates_paused"]);
+        assert_eq!(v[0].severity, Severity::NeedsAttention);
+        assert!(v[0].found.contains("2038-01-19"), "{}", v[0].found);
+        assert!(v[0].todo.as_deref().unwrap().contains("Resume updates"));
+    }
+
+    #[test]
+    fn automatic_updates_policy_off_is_flagged_and_mentions_managed_pcs() {
+        assert!(update_hold(&hold(None, Some(0)), NOW).is_empty());
+        let v = update_hold(&hold(None, Some(1)), NOW);
+        assert_eq!(keys(&v), ["win:auto_update_off"]);
+        assert!(v[0].todo.as_deref().unwrap().contains("work or school"));
+        let both = update_hold(&hold(Some("2030-01-01T00:00:00Z"), Some(1)), NOW);
+        assert_eq!(keys(&both), ["win:updates_paused", "win:auto_update_off"]);
+        let e = update_hold(&Err("denied".into()), NOW);
+        assert_eq!(e[0].severity, Severity::UnableToVerify);
+    }
+
+    #[test]
+    fn network_throttling_flagged_only_when_another_tool_changed_it() {
+        let find = |v: crate::probe::winhealth::RegDword, by_warden: bool| {
+            let mut h = healthy();
+            h.network_throttling = v;
+            h.network_throttling_by_warden = by_warden;
+            evaluate(&h).into_iter().find(|f| f.key == "win:network_throttling")
+        };
+        assert!(find(Ok(None), false).is_none(), "absent is Windows' default");
+        assert!(find(Ok(Some(10)), false).is_none(), "10 is Windows' default");
+        assert!(find(Err("x".into()), false).is_none(), "unreadable stays quiet");
+        assert!(find(Ok(Some(0xFFFF_FFFF)), true).is_none(), "Warden's own tweak: the Optimize card owns it");
+        let f = find(Ok(Some(0xFFFF_FFFF)), false).expect("another tool turned the limit off");
+        assert_eq!(f.severity, Severity::Informational);
+        assert!(f.found.contains("0xFFFFFFFF") && f.found.contains("default is 10"));
+        assert!(f.why.contains("doesn't affect ping"));
+        assert_eq!(f.todo.as_deref(), Some(REPORT_ONLY));
+        assert!(find(Ok(Some(70)), false).unwrap().found.contains("is 70"));
+    }
+
+    #[test]
+    fn changed_from_defaults_lists_only_existing_reported_keys() {
+        // Every key the Overview line sums up is a key a rule can produce.
+        let src = [include_str!("windows.rs"), include_str!("gaming.rs")].concat();
+        for key in super::super::CHANGED_FROM_DEFAULT {
+            let bare = key.split_once(':').unwrap().1;
+            assert!(src.contains(&format!("\"{bare}\"")), "{key} isn't produced by any rule");
+        }
+        // Unreadable checks aren't counted; reported ones are.
+        let found = crate::findings::Findings {
+            items: vec![
+                base("system_path", "x", Severity::NeedsAttention),
+                unreadable("ipv6_disabled", "x", "x", "x"),
+                base("restart", "x", Severity::Informational),
+            ],
+            pending: vec![],
+        };
+        let keys: Vec<&str> = found.changed_from_defaults().map(|f| f.key.as_str()).collect();
+        assert_eq!(keys, vec!["win:system_path"]);
+    }
+
+    #[test]
+    fn system_path_flags_missing_windows_folders() {
+        let root = r"C:\Windows";
+        let full = crate::probe::winhealth::DEFAULT_SYSTEM_PATH;
+        assert!(system_path(&Ok(Some(full.into())), root).is_none());
+        // Expanded, upper-case and trailing-slash variants count as present.
+        let expanded =
+            r"C:\WINDOWS\system32;C:\Windows\;c:\windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;D:\x";
+        assert!(system_path(&Ok(Some(expanded.into())), root).is_none());
+        let f = system_path(&Ok(Some(r"C:\Python;%SystemRoot%\System32\Wbem".into())), root).unwrap();
+        assert_eq!((f.key.as_str(), f.severity), ("win:system_path", Severity::NeedsAttention));
+        assert_eq!(f.evidence.len(), 3, "{:?}", f.evidence);
+        let f = system_path(&Ok(Some(r"%SystemRoot%\system32;%SystemRoot%".into())), root).unwrap();
+        assert_eq!(f.severity, Severity::Informational);
+        assert_eq!(system_path(&Ok(None), root).unwrap().evidence.len(), 4);
+        assert_eq!(system_path(&Err("x".into()), root).unwrap().severity, Severity::UnableToVerify);
+    }
+
+    #[test]
+    fn hosts_flags_only_microsoft_service_blocks() {
+        use crate::probe::winhealth::parse_hosts;
+        let text = "# comment\n127.0.0.1 localhost\n::1 localhost\n0.0.0.0 ads.example.com tracker.example.net\n\
+                    10.0.0.5 nas.local\n0.0.0.0 download.windowsupdate.com # blocked\n127.0.0.1 Login.Live.com.\n\
+                    0.0.0.0 notwindowsupdate.com\n0.0.0.0 vortex.data.microsoft.com\n";
+        let h = parse_hosts(text);
+        assert_eq!(h.total, 6, "{h:?}");
+        assert_eq!(h.microsoft, vec!["download.windowsupdate.com".to_string(), "login.live.com".to_string()]);
+        let f = hosts_blocks(&Ok(h)).unwrap();
+        assert_eq!((f.key.as_str(), f.severity), ("win:hosts_microsoft", Severity::Informational));
+        assert!(f.found.contains("2 Microsoft service addresses") && f.found.contains("6 addresses"), "{}", f.found);
+        assert!(hosts_blocks(&Ok(parse_hosts("0.0.0.0 ads.example.com\n"))).is_none());
+        assert!(hosts_blocks(&Ok(parse_hosts(""))).is_none());
+        assert!(hosts_blocks(&Err("x".into())).is_none());
+    }
+
+    #[test]
+    fn ipv6_disabled_only_beyond_default_and_prefer_ipv4() {
+        for quiet in [Ok(None), Ok(Some(0)), Ok(Some(0x20)), Err("denied".to_string())] {
+            assert!(ipv6_disabled(&quiet).is_none(), "{quiet:?}");
+        }
+        let f = ipv6_disabled(&Ok(Some(0xFF))).unwrap();
+        assert_eq!((f.key.as_str(), f.severity), ("win:ipv6_disabled", Severity::Informational));
+        assert!(f.found.contains("0xFF.") && f.evidence.len() == 1, "{}", f.found);
+        let f = ipv6_disabled(&Ok(Some(0xFFFF_FFFF))).unwrap();
+        assert!(f.evidence.iter().any(|e| e.contains("five seconds")));
+        assert!(ipv6_disabled(&Ok(Some(0x11))).is_some());
+    }
+
+    #[test]
+    fn mouse_stutter_fix_only_before_the_october_update() {
+        for quiet in [
+            None,
+            Some((26200, 9711)),
+            Some((26200, 10251)),
+            Some((26100, 12000)),
+            Some((22631, 100)),
+            Some((19045, 1)),
+        ] {
+            assert!(mouse_stutter_fix(quiet).is_none(), "{quiet:?}");
+        }
+        for (b, u) in [(26100, 9710), (26200, 7462), (26300, 1)] {
+            let f = mouse_stutter_fix(Some((b, u))).unwrap();
+            assert_eq!((f.key.as_str(), f.severity), ("win:mouse_stutter_fix", Severity::Informational));
+            assert!(f.found.contains(&format!("{b}.{u}")) && f.found.contains(&format!("{b}.9711")), "{}", f.found);
+        }
+        let mut h = healthy();
+        h.os_build = Some((26200, 9000));
+        assert!(find(&evaluate(&h), "win:mouse_stutter_fix").is_some());
+    }
+
+    #[test]
+    fn uac_defaults_and_absent_values_are_quiet() {
+        let d = Uac { enable_lua: Some(1), consent_admin: Some(5), secure_desktop: Some(1) };
+        assert!(uac(&Ok(d)).is_none());
+        assert!(uac(&Ok(Uac::default())).is_none());
+        // Other prompt levels Settings offers (always notify = 2) aren't leftovers.
+        assert!(uac(&Ok(Uac { consent_admin: Some(2), ..d })).is_none());
+    }
+
+    #[test]
+    fn uac_changes_are_flagged_most_serious_first() {
+        let d = Uac { enable_lua: Some(1), consent_admin: Some(5), secure_desktop: Some(1) };
+        let off = uac(&Ok(Uac { enable_lua: Some(0), consent_admin: Some(0), secure_desktop: Some(0) })).unwrap();
+        assert_eq!((off.key.as_str(), off.severity), ("win:uac_off", Severity::NeedsAttention));
+        let never = uac(&Ok(Uac { consent_admin: Some(0), ..d })).unwrap();
+        assert_eq!((never.key.as_str(), never.severity), ("win:uac_never_asks", Severity::NeedsAttention));
+        let desk = uac(&Ok(Uac { secure_desktop: Some(0), ..d })).unwrap();
+        assert_eq!((desk.key.as_str(), desk.severity), ("win:uac_secure_desktop_off", Severity::Informational));
+        for f in [off, never, desk] {
+            assert!(f.todo.as_deref().unwrap().contains("doesn't change this itself"), "{}", f.key);
+        }
+    }
+
+    #[test]
+    fn iso_dates_are_recognised() {
+        use crate::probe::winhealth::is_iso_date;
+        assert!(is_iso_date("2038-01-19T03:14:07Z"));
+        assert!(is_iso_date("2027-02-19"));
+        for bad in ["", "2038", "19/01/2038", "2038-1-19T00:00:00Z", "abcd-ef-ghT"] {
+            assert!(!is_iso_date(bad), "{bad}");
         }
     }
 }

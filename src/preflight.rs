@@ -43,6 +43,8 @@ pub struct PreflightFacts {
     pub backup_unreadable: bool,
     /// backup.json is damaged (a copy was kept; saving refused, audit C6).
     pub backup_damaged: Option<String>,
+    /// Backup notes listed twice with the same value (loaded once; a warning).
+    pub backup_repeated: Vec<String>,
     pub data_dir_writable: Result<(), String>,
     pub per_tweak: Vec<TweakFacts>,
 }
@@ -64,6 +66,7 @@ impl Default for PreflightFacts {
             backup_read_only: false,
             backup_unreadable: false,
             backup_damaged: None,
+            backup_repeated: Vec::new(),
             data_dir_writable: Ok(()),
             per_tweak: Vec::new(),
         }
@@ -78,6 +81,7 @@ pub fn gather(changes: &[PlannedChange]) -> PreflightFacts {
         backup_read_only: b.read_only,
         backup_unreadable: b.unreadable,
         backup_damaged: b.damaged.then(|| crate::backup::damaged_message(&crate::backup::backup_path())),
+        backup_repeated: b.repeated_extras.clone(),
         data_dir_writable: probe_writable(),
         per_tweak: changes
             .iter()
@@ -94,6 +98,17 @@ pub fn gather(changes: &[PlannedChange]) -> PreflightFacts {
             })
             .collect(),
     }
+}
+
+/// Pure: the warning for backup notes listed twice with the same value.
+fn repeated_detail(keys: &[String]) -> String {
+    format!(
+        "Warden's backups list {} twice with the same value ({}). Nothing is lost: Warden uses each once, and the \
+         extra copy goes the next time Warden saves that backup. Warden never writes a backup like this, so it may \
+         have been edited by hand or by another program.",
+        if keys.len() == 1 { "one entry".to_string() } else { format!("{} entries", keys.len()) },
+        keys.join(", ")
+    )
 }
 
 fn probe_writable() -> Result<(), String> {
@@ -129,6 +144,9 @@ pub fn evaluate(f: &PreflightFacts) -> Vec<PreCheck> {
         ));
     } else {
         out.push(all(CheckLevel::Ok, "Backups available", "Warden's backup file can be read and saved.".into()));
+        if !f.backup_repeated.is_empty() {
+            out.push(all(CheckLevel::Warn, "Backup file has repeated entries", repeated_detail(&f.backup_repeated)));
+        }
     }
     match &f.data_dir_writable {
         Ok(()) => {}
@@ -251,6 +269,20 @@ mod tests {
         let c = evaluate(&PreflightFacts { per_tweak: vec![t], ..Default::default() });
         assert!(can_proceed(&c), "{c:?}");
         assert!(blocked_tweaks(&c).is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn repeated_backup_entries_warn_but_never_block() {
+        let f = PreflightFacts { backup_repeated: vec!["power_plan.previous".into()], ..Default::default() };
+        let checks = evaluate(&f);
+        let w = checks.iter().find(|c| c.title == "Backup file has repeated entries").expect("warned");
+        assert_eq!(w.level, CheckLevel::Warn);
+        assert!(w.detail.contains("one entry") && w.detail.contains("power_plan.previous"));
+        assert!(!checks.iter().any(|c| c.level == CheckLevel::Block));
+        // A damaged file blocks and the warning isn't shown on top of it.
+        let f = PreflightFacts { backup_damaged: Some("damaged".into()), ..f };
+        assert!(!evaluate(&f).iter().any(|c| c.level == CheckLevel::Warn));
+        assert!(repeated_detail(&["a".into(), "b".into()]).contains("2 entries"));
     }
 
     #[test]

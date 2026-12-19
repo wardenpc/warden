@@ -1653,7 +1653,7 @@ mod tests {
         let o = r.observed.conn.as_ref().unwrap();
         assert_eq!(o.router.as_ref().unwrap().sent, 120);
         assert_eq!(o.public.replies, 120);
-        assert!(o.reading.starts_with("Steady"));
+        assert!(o.reading.starts_with("Looks healthy"));
         assert!(!r.markdown.contains("192.168.1.1"), "local address masked");
         let json = serde_json::to_string(&r).unwrap();
         assert!(!json.contains("192.168.1.1"), "{json}");

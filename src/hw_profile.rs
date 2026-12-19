@@ -151,6 +151,8 @@ pub struct SystemIdent {
     pub model: Field<String>,
     /// "Desktop" or "Laptop".
     pub form_factor: Field<String>,
+    /// A handheld gaming PC Warden recognises ("ROG Ally X (2024)").
+    pub handheld: Field<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -277,6 +279,17 @@ impl HardwareProfile {
                 maker: firmware(&info.system_maker, "Win32_ComputerSystem.Manufacturer"),
                 model: firmware(&info.system_model, "Win32_ComputerSystem.Model"),
                 form_factor,
+                handheld: Field::inferred(
+                    crate::knowledge::handheld::identify(
+                        info.system_maker.as_deref(),
+                        info.system_model.as_deref(),
+                        info.board_maker.as_deref(),
+                        info.board_model.as_deref(),
+                    )
+                    .map(|h| h.name.to_string()),
+                    "system and board names (knowledge/handheld.rs)",
+                    "not a handheld Warden recognises",
+                ),
             },
             board,
             bios: BiosIdent {
@@ -371,16 +384,12 @@ fn identify_cpu(info: &SystemInfo) -> CpuIdent {
 /// Built-in graphics, from the name: the last resort, when the PCI id says
 /// nothing (discrete cards are named RX, Arc, GeForce...).
 fn integrated_by_name(name: &str) -> Option<bool> {
-    let l = name.to_ascii_lowercase();
     match crate::hw::gpu_vendor(name) {
         crate::hw::GpuVendor::Nvidia => Some(false),
         crate::hw::GpuVendor::Amd => crate::knowledge::gpu::amd_integrated_by_name(name),
-        // Discrete Arc cards carry a model number (A770, B580); built-in Arc
+        // Discrete Arc carries a model number (A770, B580, A370M); built-in Arc
         // graphics ("Intel(R) Arc(TM) Graphics", "Arc 140V GPU") don't.
-        crate::hw::GpuVendor::Intel => Some(!l.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
-            let b = w.as_bytes();
-            b.len() == 4 && matches!(b[0], b'a' | b'b') && b[1..].iter().all(u8::is_ascii_digit)
-        })),
+        crate::hw::GpuVendor::Intel => Some(!crate::knowledge::gpu::intel_arc_model_number(name)),
         _ => None,
     }
 }
@@ -747,29 +756,34 @@ pub fn check_at(path: &Path, current: &HardwareProfile) -> ChangeReport {
     }
     let mut report = ChangeReport::default();
     let to_save = match crate::safe_fs::read_user_file(path) {
-        Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-            Ok(v) if v.get("version").and_then(|x| x.as_u64()).is_some_and(|x| x > PROFILE_VERSION as u64) => {
-                // Written by a newer Warden: never overwritten, not compared.
-                report.problem = Some("the saved hardware profile is from a newer Warden; it is left as it is".into());
-                return report;
-            }
-            Ok(v) => match serde_json::from_value::<Stored>(v) {
-                Ok(s) => {
-                    report.changes = compare(&s.profile, current);
-                    current.merged_with(&s.profile)
+        // A leading byte-order mark is accepted (read as damaged, a newer
+        // Warden's file would be saved over).
+        Ok(bytes) => {
+            match serde_json::from_slice::<serde_json::Value>(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)) {
+                Ok(v) if v.get("version").and_then(|x| x.as_u64()).is_some_and(|x| x > PROFILE_VERSION as u64) => {
+                    // Written by a newer Warden: never overwritten, not compared.
+                    report.problem =
+                        Some("the saved hardware profile is from a newer Warden; it is left as it is".into());
+                    return report;
                 }
+                Ok(v) => match serde_json::from_value::<Stored>(v) {
+                    Ok(s) => {
+                        report.changes = compare(&s.profile, current);
+                        current.merged_with(&s.profile)
+                    }
+                    Err(e) => {
+                        report.first_run = true;
+                        report.problem = Some(format!("the saved hardware profile couldn't be read ({e}); saved anew"));
+                        current.clone()
+                    }
+                },
                 Err(e) => {
                     report.first_run = true;
                     report.problem = Some(format!("the saved hardware profile couldn't be read ({e}); saved anew"));
                     current.clone()
                 }
-            },
-            Err(e) => {
-                report.first_run = true;
-                report.problem = Some(format!("the saved hardware profile couldn't be read ({e}); saved anew"));
-                current.clone()
             }
-        },
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             report.first_run = true;
             current.clone()
@@ -824,6 +838,8 @@ pub struct SimulatedFile {
     /// "uefi" or "bios".
     pub firmware: Option<String>,
     pub secure_boot: Option<bool>,
+    /// Staged platform readings for screenshots (test builds; see `crate::stage`).
+    pub stage: Option<serde_json::Value>,
 }
 
 /// The readings a simulated profile stands in for.
@@ -833,6 +849,7 @@ pub struct Simulated {
     pub facts: HwFacts,
     pub firmware: Option<crate::firmware::FirmwareType>,
     pub secure_boot: Option<bool>,
+    pub stage: Option<serde_json::Value>,
 }
 
 /// Parse a simulated profile. Everything goes through the same parsing the
@@ -853,7 +870,7 @@ pub fn simulate(name: &str, text: &str) -> Result<Simulated, String> {
         Some("bios") => Some(crate::firmware::FirmwareType::Bios),
         _ => None,
     };
-    Ok(Simulated { name: name.to_string(), info, facts, firmware, secure_boot: f.secure_boot })
+    Ok(Simulated { name: name.to_string(), info, facts, firmware, secure_boot: f.secure_boot, stage: f.stage })
 }
 
 /// Load a simulated profile from a file.

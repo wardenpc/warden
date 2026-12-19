@@ -103,7 +103,9 @@ pub(in crate::ui) struct ResolutionState {
     hz: Option<u32>,
     scaling: Scaling,
     change: Option<Change>,
-    profiles: Option<Vec<Profile>>,
+    /// `Err`: the saved modes file couldn't be read; nothing is saved over it
+    /// and it is read again the next time the page opens.
+    profiles: Option<Result<Vec<Profile>, String>>,
     profile_name: String,
     /// Checked once: a change a previous run left unconfirmed.
     leftover: Option<Option<Pending>>,
@@ -111,6 +113,9 @@ pub(in crate::ui) struct ResolutionState {
 
 impl WardenApp {
     pub(in crate::ui) fn resolution_enter(&mut self) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         if self.reso.loading.is_some() || self.reso.change.is_some() {
             return;
         }
@@ -124,7 +129,7 @@ impl WardenApp {
         if self.reso.leftover.is_none() {
             self.reso.leftover = Some(dm::leftover());
         }
-        if self.reso.profiles.is_none() {
+        if !matches!(self.reso.profiles, Some(Ok(_))) {
             self.reso.profiles = Some(dm::load_profiles());
         }
     }
@@ -246,6 +251,7 @@ impl WardenApp {
             let text = selected.map(|s| s.label(&screens)).unwrap_or_else(|| "Choose a display".into());
             ui.add_enabled_ui(!busy, |ui| {
                 ComboBox::from_id_salt("reso_display")
+                    .icon(widgets::combo_icon)
                     .width(ui.available_width().min(460.0))
                     .selected_text(text)
                     .show_ui(ui, |ui| {
@@ -347,6 +353,7 @@ impl WardenApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Resolution").color(t.text_muted));
                     ComboBox::from_id_salt(("reso_res", &s.device))
+            .icon(widgets::combo_icon)
                         .width(260.0)
                         .selected_text(res_text(res, &s, current))
                         .height(420.0)
@@ -470,12 +477,26 @@ impl WardenApp {
 
     fn saved_modes_card(&mut self, ui: &mut Ui, t: &Theme, s: &Screen, res: (u32, u32), hz: Option<u32>, busy: bool) {
         section_header(ui, t, "Saved modes", Some("Your own named modes for this display."));
-        let all = self.reso.profiles.clone().unwrap_or_default();
+        let (all, unreadable) = match &self.reso.profiles {
+            Some(Ok(list)) => (list.clone(), false),
+            Some(Err(_)) => (Vec::new(), true),
+            None => (Vec::new(), false),
+        };
+        // Saving needs the list as it is on disk; without it a save would
+        // replace modes Warden never saw.
+        let loaded = matches!(self.reso.profiles, Some(Ok(_)));
         let mine = dm::profiles_for(&all, s.path.as_deref(), &s.name);
         let mut go = None;
         let mut remove = None;
         card(ui, t, |ui| {
-            if mine.is_empty() {
+            if unreadable {
+                widgets::note(
+                    ui,
+                    t,
+                    "Warden couldn't read your saved modes (another program may be using the file), so they can't \
+                     be changed right now. Your file was left as it is. Open this page again to retry.",
+                );
+            } else if mine.is_empty() {
                 widgets::muted(ui, t, "None yet. Choose a mode above, name it and save it here.");
             }
             for p in &mine {
@@ -514,13 +535,15 @@ impl WardenApp {
                     Some(m) => format!("Save {}", Target { mode: m, scaling: self.reso.scaling }.describe()),
                     None => "Save".into(),
                 };
-                let why = if mode.is_none() {
+                let why = if !loaded {
+                    "Warden couldn't read your saved modes, so new ones can't be saved right now."
+                } else if mode.is_none() {
                     "Windows doesn't offer this resolution at this refresh rate. Choose another refresh rate."
                 } else {
                     "Type a name for the preset first"
                 };
                 if ui
-                    .add_enabled(mode.is_some() && !name.is_empty(), secondary_button(t, &label))
+                    .add_enabled(loaded && mode.is_some() && !name.is_empty(), secondary_button(t, &label))
                     .on_disabled_hover_text(why)
                     .clicked()
                 {
@@ -535,7 +558,7 @@ impl WardenApp {
                         });
                         match dm::save_profiles(&list) {
                             Ok(()) => {
-                                self.reso.profiles = Some(list);
+                                self.reso.profiles = Some(Ok(list));
                                 self.reso.profile_name.clear();
                             }
                             Err(e) => self.toast(false, format!("Couldn't save the mode: {e}")),
@@ -548,7 +571,7 @@ impl WardenApp {
             let mut list = all;
             list.retain(|p| !(p.name == name && (p.monitor_path == s.path || p.monitor_path.is_none())));
             match dm::save_profiles(&list) {
-                Ok(()) => self.reso.profiles = Some(list),
+                Ok(()) => self.reso.profiles = Some(Ok(list)),
                 Err(e) => self.toast(false, format!("Couldn't delete the mode: {e}")),
             }
         }

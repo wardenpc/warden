@@ -63,6 +63,9 @@ impl IntelState {
     /// finished after [`READ_TIMEOUT`] stops counting as running (see
     /// [`Self::poll`]), so a stalled WMI query never keeps Refresh disabled.
     pub fn request(&mut self, ctx: &egui::Context) {
+        if crate::ui::READS_OFF {
+            return;
+        }
         let Some(gen) = self.begin(Instant::now()) else { return };
         let slot = Arc::clone(&self.slot);
         let wake = ctx.clone();

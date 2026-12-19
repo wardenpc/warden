@@ -75,6 +75,8 @@ param(
     # bucket). For dry runs and tests; never uploads anything.
     [string] $RemoteDir,
     [string] $Generated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'),
+    # Optional signed expiry date for the index (build-index.ps1 -Expires).
+    [string] $Expires,
     # Expected public key (base64 BCRYPT_ECCPUBLIC_BLOB): Warden's production key.
     [string] $PublicKey = 'RUNTMSAAAACtlR2+h+Lxs2/VBcDaAxlb2XwdrwK00SnVVaSOhSWg4mByML3OhOBq4Pgty9OGnY8MXqD01gn4XHPrjPEuLJ2i'
 )
@@ -259,7 +261,7 @@ function Invoke-Publish {
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $build 'shards'), (Join-Path $upload 'shards')
     $srcShards = Join-Path (Resolve-Path -LiteralPath $Source).Path 'shards'
     Copy-Item -Path (Join-Path $srcShards '*.json') -Destination (Join-Path $build 'shards')
-    & (Join-Path $PSScriptRoot 'build-index.ps1') -Dir $build -Version $Version -Generated $Generated -KeyFile $KeyFile -PublicKey $PublicKey -ContentAddressed | Out-Null
+    & (Join-Path $PSScriptRoot 'build-index.ps1') -Dir $build -Version $Version -Generated $Generated -Expires $Expires -KeyFile $KeyFile -PublicKey $PublicKey -ContentAddressed | Out-Null
     $indexBytes = [System.IO.File]::ReadAllBytes((Join-Path $build 'index.json'))
     $sigBytes = [System.IO.File]::ReadAllBytes((Join-Path $build 'index.sig'))
 

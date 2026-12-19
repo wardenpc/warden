@@ -265,6 +265,12 @@ pub fn assess(
     }
 
     // 2. Graphics.
+    let handheld = crate::knowledge::handheld::identify(
+        inventory.system_maker.as_deref(),
+        inventory.system_model.as_deref(),
+        inventory.board_maker.as_deref(),
+        inventory.board_model.as_deref(),
+    );
     for g in &facts.gpus {
         if g.vendor == GpuVendor::MicrosoftBasic {
             out.push(Assessment {
@@ -329,6 +335,33 @@ pub fn assess(
                 if advisory.is_none() && problems_read {
                     item.reasoning.push(NOT_VERIFIED.into());
                 }
+            }
+        }
+        // The maker's published support status for this card's chip (exact
+        // PCI id). Informational: it never changes the status, and the
+        // driver's age plays no part.
+        let notice = inventory
+            .gpus
+            .iter()
+            .find(|i| i.name.trim().eq_ignore_ascii_case(g.name.trim()))
+            .and_then(|i| i.chip)
+            .and_then(|c| crate::knowledge::gpu_support::notice(c.arch));
+        if let Some(n) = notice {
+            item.reasoning.push(n.text.to_string());
+            if item.source == vendor_page(g.vendor) {
+                item.source = Some(n.url);
+            }
+        }
+        // A handheld's drivers come from its maker (AMD's release notes).
+        if g.vendor == GpuVendor::Amd && handheld.is_some() {
+            item.reasoning.push(
+                "AMD says its Adrenalin package doesn't support handheld gaming devices; get drivers from the \
+                 device maker."
+                    .into(),
+            );
+            if item.source == vendor_page(g.vendor) {
+                item.source =
+                    handheld.and_then(|h| h.support_url).or(Some(crate::knowledge::handheld::AMD_HANDHELD_NOTE));
             }
         }
         out.push(item);
@@ -436,7 +469,7 @@ pub fn take_new_findings(current: &[Assessment]) -> Vec<Assessment> {
 
 fn take_new_findings_at(path: &Path, current: &[Assessment]) -> Vec<Assessment> {
     let previous: Seen =
-        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        crate::safe_fs::read_data_text(path).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let fresh: Vec<Assessment> = new_important(&previous.keys, current).into_iter().cloned().collect();
     let keys = current
         .iter()
@@ -496,6 +529,30 @@ mod tests {
         assert_eq!(a[0].status, DriverStatus::NoActionNeeded);
         assert_eq!(a[0].installed_version.as_deref(), Some("441.20"), "manufacturer numbering");
         assert!(a[0].reasoning.iter().any(|r| r.contains("can't confirm the version is current")));
+        assert!(a[0].reasoning.iter().any(|r| r.contains("Age alone isn't treated as a problem")));
+    }
+
+    #[test]
+    fn makers_support_notice_is_information_and_never_depends_on_age() {
+        let inv = |device| SystemInfo {
+            gpus: vec![crate::sysinfo::GpuInfo {
+                name: "NVIDIA GeForce GTX 1080".into(),
+                chip: crate::knowledge::gpu::lookup(0x10DE, device),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for raw in ["26.21.14.4120", "32.0.15.8278"] {
+            let f = facts(vec![gpu(GpuVendor::Nvidia, "NVIDIA GeForce GTX 1080", Some(raw))]);
+            let a = assess(&f, &inv(0x1B80), &[], true, &[]);
+            assert_eq!(a[0].status, DriverStatus::NoActionNeeded, "a notice never changes the status");
+            assert!(a[0].reasoning.iter().any(|r| r.contains("quarterly security updates")), "{:?}", a[0].reasoning);
+            assert!(a[0].source.is_some_and(|s| s.starts_with("https://www.nvidia.com/")));
+        }
+        // An old driver on a card with no notice: nothing about support.
+        let f = facts(vec![gpu(GpuVendor::Nvidia, "NVIDIA GeForce GTX 1080", Some("26.21.14.4120"))]);
+        let a = assess(&f, &inv(0x2684), &[], true, &[]);
+        assert!(!a[0].reasoning.iter().any(|r| r.contains("security updates")));
     }
 
     #[test]

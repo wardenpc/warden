@@ -70,8 +70,8 @@ impl Sha256 {
         Ok(out)
     }
 
-    /// One-shot convenience (tests).
-    #[cfg(test)]
+    /// One-shot convenience (tests; PresentMon's fingerprint in test builds).
+    #[cfg(any(test, feature = "test-instance"))]
     pub fn digest(data: &[u8]) -> Result<[u8; 32], String> {
         let mut h = Sha256::new()?;
         h.update(data)?;

@@ -56,6 +56,32 @@ if ($own -ne 1 -or $elevating -or -not $text.Contains('level="asInvoker"')) {
     throw "setup exe manifest check failed ($own own manifest(s), elevating: $elevating); it must have exactly one, asInvoker"
 }
 
+# 4. DLL planting: both exes must carry a load configuration directory whose
+#    DependentLoadFlags is LOAD_LIBRARY_SEARCH_SYSTEM32 (0x800), so Windows
+#    resolves their static imports (opengl32, dwmapi, uxtheme, ...) from
+#    System32 and never from the Downloads folder (src/dll_hardening.rs). An
+#    older GNU ld silently leaves the directory empty; this catches that.
+function Get-DependentLoadFlags([string]$path) {
+    $b = [IO.File]::ReadAllBytes($path)
+    $pe = [BitConverter]::ToInt32($b, 0x3C)
+    $opt = $pe + 24
+    if ([BitConverter]::ToUInt16($b, $opt) -ne 0x20B) { throw "$path is not a PE32+ image" }
+    $rva = [BitConverter]::ToUInt32($b, $opt + 112 + 10 * 8)
+    if ($rva -eq 0) { return $null }
+    $sections = [BitConverter]::ToUInt16($b, $pe + 6)
+    $sec = $opt + [BitConverter]::ToUInt16($b, $pe + 20)
+    for ($i = 0; $i -lt $sections; $i++, ($sec += 40)) {
+        $va = [BitConverter]::ToUInt32($b, $sec + 12); $raw = [BitConverter]::ToUInt32($b, $sec + 20)
+        $len = [Math]::Max([BitConverter]::ToUInt32($b, $sec + 8), [BitConverter]::ToUInt32($b, $sec + 16))
+        if ($rva -ge $va -and $rva -lt $va + $len) { return [BitConverter]::ToUInt16($b, $raw + ($rva - $va) + 0x4E) }
+    }
+    return $null
+}
+foreach ($exe in (Join-Path $root "target\release\warden.exe"), $built) {
+    $flags = Get-DependentLoadFlags $exe
+    if ($flags -ne 0x800) { throw "DLL hardening check failed: $exe has DependentLoadFlags '$flags', expected 0x800 (needs a GNU ld that fills in _load_config_used)" }
+}
+
 New-Item -ItemType Directory -Force (Join-Path $root "dist") | Out-Null
 $out = Join-Path $root "dist\Warden-Setup-$version.exe"
 Copy-Item $built $out -Force

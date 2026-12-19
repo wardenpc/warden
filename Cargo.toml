@@ -1,13 +1,13 @@
 [package]
 name = "warden"
-version = "0.8.4"
+version = "0.9.0"
 edition = "2021"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
 description = "Lightweight, anti-cheat-safe Windows gaming optimizer"
 
 [dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 raw-window-handle = "0.6"
@@ -58,6 +58,13 @@ windows-sys = { version = "0.59", features = [
     "Win32_Networking_WinHttp",
     # 0.8: HAGS state the graphics driver reports (D3DKMTQueryAdapterInfo). Read-only.
     "Wdk_Graphics_Direct3D",
+    # 0.9: the busy pre-check asks whether the Windows Update, Store and BITS services are running (query only).
+    "Win32_System_Services",
+    # 0.9 (hidden, test builds only): Authenticode check of a user-installed PresentMon. Read-only.
+    "Win32_Security_WinTrust",
+    # Needed by windows-sys for the WinTrust signer helpers (bindings only).
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
 ] }
 
 [features]
@@ -83,3 +90,8 @@ strip = true
 # Unwind (not abort) so a panic in a background read is caught by its
 # catch_unwind guard and reported, instead of closing the whole app.
 panic = "unwind"
+
+# Property-based tests for the parsers that read untrusted or user-editable
+# input (tests only; never linked into warden.exe).
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

@@ -141,6 +141,12 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
                 vec!["A TCP setting has a value Warden couldn't put back on Revert, so it isn't changed.".into()],
             );
         }
+        Status::Unsupported if t.id == crate::corrections::OFFLOADS => {
+            return rec(
+                RecStatus::Unsupported,
+                vec!["The internet connection doesn't run over a wired adapter Warden can read.".into()],
+            );
+        }
         Status::Unsupported => {
             return rec(RecStatus::Unsupported, vec!["No hardware in this PC offers this setting.".into()]);
         }

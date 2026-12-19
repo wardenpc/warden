@@ -1,0 +1,96 @@
+name: Bug report
+description: Something in Warden didn't work, showed something wrong, or crashed.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Nothing is sent automatically: you choose what to write here.
+        Leave out your name, serial numbers, IP addresses and anything else personal.
+
+        **Security problems** don't go here. Report them privately: see [SECURITY.md](https://github.com/wardenpc/warden/blob/main/SECURITY.md).
+
+        If a change broke something and you want it back first, see [docs/recovery.md](https://github.com/wardenpc/warden/blob/main/docs/recovery.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw. A screenshot of the page helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you clicked, in order, on which page.
+      placeholder: |
+        1. Optimize > Tweaks
+        2. Apply on "..."
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: warden
+    attributes:
+      label: Warden version
+      description: Settings > About.
+      placeholder: "0.8.4"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      description: Windows Settings > System > About (for example "Windows 11 Pro 25H2, build 26200.7462").
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: System report
+      description: |
+        Warden 0.9.0 and later: System > Hardware > **Copy system report**, then paste here. It lists Windows
+        version, hardware models, driver versions, what Warden changed and findings that need attention.
+        It leaves out names, IP and MAC addresses, network names and serial numbers. Read it before you post.
+        Older versions: your CPU, motherboard and GPU from Warden's Hardware page.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: crash
+    attributes:
+      label: Crash note (if Warden crashed)
+      description: |
+        If Warden stopped with an internal error, it saved a note named `crash.txt` in its data folder,
+        `%LOCALAPPDATA%\Warden\crash.txt` (paste that path into File Explorer's address bar). Paste the
+        whole file here. It holds the Warden version, the time, and where in Warden's code the error happened.
+      render: text
+    validations:
+      required: false
+  - type: dropdown
+    id: elevated
+    attributes:
+      label: Was Warden started as administrator?
+      description: |
+        If it was, the sidebar shows an "Administrator" label. Normally Warden runs as you and only
+        Windows' prompt for a single change asks for administrator rights.
+      options:
+        - "No (normal start)"
+        - "Yes, I used Run as administrator"
+        - "Not sure"
+    validations:
+      required: true
+  - type: textarea
+    id: other
+    attributes:
+      label: Anything else
+      description: Other optimizers or tweak scripts used on this PC, recent Windows or driver updates, anything that seems related.
+    validations:
+      required: false

@@ -1,6 +1,8 @@
-# Warden builds with the GNU toolchain (MinGW-w64), on any machine. The host
+# Warden builds with the GNU toolchain (MinGW-w64), on any machine, pinned to
+# one exact Rust release so every build (local and CI) uses the same compiler.
+# Update it on purpose: change the version here, run the tests and clippy. The host
 # triple is part of the channel on purpose: plain "stable" would resolve to
 # the MSVC toolchain on machines whose rustup default host is MSVC.
 [toolchain]
-channel = "stable-x86_64-pc-windows-gnu"
+channel = "1.100.1-x86_64-pc-windows-gnu"
 targets = ["x86_64-pc-windows-gnu"]
