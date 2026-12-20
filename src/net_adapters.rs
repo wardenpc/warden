@@ -1,6 +1,11 @@
-//! Read-only network adapter inventory (one PowerShell call; never changes anything).
+//! Read-only network adapter inventory (never changes anything).
+//!
+//! Read in-process: IP Helper for interfaces, addresses, routes, metrics and
+//! DNS servers, and one WMI query (MSFT_NetAdapter) for the adapter list,
+//! duplex and driver version. No PowerShell is started.
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::time::Duration;
 
 #[derive(Clone, Debug, Default)]
 pub struct AdapterInfo {
@@ -26,36 +31,473 @@ pub struct AdapterInfo {
     pub is_primary: bool,
 }
 
-/// Constant, read-only script. Emits raw tables; joining happens in Rust (testable).
-const SCRIPT: &str = r#"
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$ErrorActionPreference = 'SilentlyContinue'
-$ad = @(Get-NetAdapter | ForEach-Object { [pscustomobject]@{
-  name = [string]$_.Name; desc = [string]$_.InterfaceDescription; status = [string]$_.Status
-  speed = [string]$_.LinkSpeed; media = [string]$_.MediaType; pmedia = [string]$_.PhysicalMediaType
-  mac = [string]$_.MacAddress; duplex = $_.FullDuplex; driver = [string]$_.DriverVersion
-  idx = [int]$_.ifIndex; virt = $_.Virtual; hw = $_.HardwareInterface } })
-$ip = @(Get-NetIPAddress | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; ip = [string]$_.IPAddress; fam = [int]$_.AddressFamily } })
-$rt = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0','::/0' | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; hop = [string]$_.NextHop; fam = [int]$_.AddressFamily; metric = [int]$_.RouteMetric } })
-$im = @(Get-NetIPInterface | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; fam = [int]$_.AddressFamily; metric = [int]$_.InterfaceMetric } })
-$dns = @(Get-DnsClientServerAddress | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; fam = [int]$_.AddressFamily; servers = @($_.ServerAddresses) } })
-[pscustomobject]@{ adapters = $ad; ips = $ip; routes = $rt; ifm = $im; dns = $dns } | ConvertTo-Json -Depth 5 -Compress
-"#;
-
 const AF_INET: i64 = 2;
 const AF_INET6: i64 = 23;
 
-/// Blocking (≈1 s). Physical/virtual adapters that are present; primary first.
+/// How long the WMI read (duplex, driver version, which adapters Windows
+/// shows) may take before the list is built without it.
+const WMI_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Blocking (well under a second). Adapters that are present; primary first.
 pub fn list() -> Result<Vec<AdapterInfo>, String> {
-    let out = crate::util::powershell(SCRIPT)?;
-    parse(&out)
+    parse(&collect()?.to_string())
 }
 
-/// Normalise PowerShell JSON: array → items, single object → one item, null → none.
+/// Read the raw tables in-process and shape them like the JSON that
+/// [`parse`] joins (`adapters`, `ips`, `routes`, `ifm`, `dns`).
+///
+/// - IP Helper `GetIfTable2`: name, description, status, link speed, media,
+///   MAC, hardware/filter flags for every interface.
+/// - WMI `MSFT_NetAdapter` (root\StandardCimv2, the class behind
+///   Get-NetAdapter): which interfaces Windows shows as adapters, plus duplex
+///   and driver version, joined on the interface index. If WMI fails or times
+///   out, the IP Helper rows are filtered instead and those two fields stay
+///   empty.
+/// - `GetUnicastIpAddressTable`: addresses. `GetIpForwardTable2`: default
+///   routes (prefix length 0) with their metric. `GetAdaptersAddresses`:
+///   interface metrics and DNS servers.
+fn collect() -> Result<Value, String> {
+    let rows = sys::if_rows()?;
+    let wmi = crate::wmi::query(
+        r"root\StandardCimv2",
+        "SELECT InterfaceIndex, Name, InterfaceDescription, InterfaceAdminStatus, FullDuplex, DriverVersionString, Virtual FROM MSFT_NetAdapter",
+        WMI_TIMEOUT,
+    )
+    .ok();
+    let adapters = build_adapters(&rows, wmi.as_deref());
+    let ips: Vec<Value> =
+        sys::unicast_ips().into_iter().map(|(idx, fam, ip)| json!({ "idx": idx, "ip": ip, "fam": fam })).collect();
+    let routes: Vec<Value> = sys::default_routes()
+        .into_iter()
+        .map(|(idx, fam, hop, metric)| json!({ "idx": idx, "hop": hop, "fam": fam, "metric": metric }))
+        .collect();
+    let mut ifm = Vec::new();
+    let mut dns = Vec::new();
+    for a in sys::adapter_addresses() {
+        for (fam, metric) in [(AF_INET, a.v4_metric), (AF_INET6, a.v6_metric)] {
+            if metric != 0 {
+                ifm.push(json!({ "idx": a.idx, "fam": fam, "metric": metric }));
+            }
+        }
+        for fam in [AF_INET, AF_INET6] {
+            // Get-DnsClientServerAddress lists servers without a zone.
+            let servers: Vec<String> = a.dns.iter().filter(|(f, _)| *f == fam).map(|(_, s)| strip_zone(s)).collect();
+            if !servers.is_empty() {
+                dns.push(json!({ "idx": a.idx, "fam": fam, "servers": servers }));
+            }
+        }
+    }
+    Ok(json!({ "adapters": adapters, "ips": ips, "routes": routes, "ifm": ifm, "dns": dns }))
+}
+
+/// One interface as IP Helper reports it (the fields `list` needs).
+#[derive(Clone, Debug, Default)]
+struct IfRow {
+    idx: u32,
+    alias: String,
+    description: String,
+    oper: i32,
+    admin: i32,
+    flags: u8,
+    if_type: u32,
+    ndis_medium: i32,
+    physical_medium: i32,
+    speed: u64,
+    mac: Vec<u8>,
+}
+
+const FLAG_HARDWARE: u8 = 0x01;
+const FLAG_FILTER: u8 = 0x02;
+const FLAG_NOT_AUTHENTICATED: u8 = 0x08;
+const FLAG_NOT_MEDIA_CONNECTED: u8 = 0x10;
+const FLAG_LOW_POWER: u8 = 0x40;
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+const IF_TYPE_TUNNEL: u32 = 131;
+
+/// The adapter objects `parse` reads. With WMI rows, exactly the adapters
+/// MSFT_NetAdapter lists (Get-NetAdapter's set: no filter or hidden
+/// interfaces), in WMI order. Without, every IP Helper interface that is not
+/// a filter, loopback or tunnel interface (the noise filter in `parse` drops
+/// the WAN miniports and similar).
+fn build_adapters(rows: &[IfRow], wmi: Option<&[crate::wmi::Row]>) -> Vec<Value> {
+    let Some(wmi) = wmi else {
+        return rows
+            .iter()
+            .filter(|r| {
+                r.flags & FLAG_FILTER == 0 && r.if_type != IF_TYPE_SOFTWARE_LOOPBACK && r.if_type != IF_TYPE_TUNNEL
+            })
+            .map(|r| adapter_json(r, None))
+            .collect();
+    };
+    let mut out = Vec::new();
+    for w in wmi {
+        let idx = w.get("InterfaceIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+        if idx == 0 {
+            continue;
+        }
+        match rows.iter().find(|r| r.idx == idx) {
+            Some(r) => out.push(adapter_json(r, Some(w))),
+            None => {
+                // Not in the interface table (for example a disabled adapter
+                // whose interface is gone): what WMI knows.
+                let text = |k: &str| w.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                let disabled = w.get("InterfaceAdminStatus").and_then(Value::as_u64) == Some(2);
+                let r = IfRow {
+                    idx,
+                    alias: text("Name"),
+                    description: text("InterfaceDescription"),
+                    oper: 6,
+                    admin: if disabled { 2 } else { 1 },
+                    ndis_medium: -1,
+                    physical_medium: -1,
+                    ..Default::default()
+                };
+                let mut a = adapter_json(&r, Some(w));
+                a["status"] = json!(if disabled { "Disabled" } else { "Not Present" });
+                a["speed"] = json!("");
+                a["media"] = json!("");
+                a["pmedia"] = json!("");
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
+fn adapter_json(r: &IfRow, w: Option<&crate::wmi::Row>) -> Value {
+    let wv = |k: &str| w.and_then(|w| w.get(k)).cloned().unwrap_or(Value::Null);
+    let driver = match wv("DriverVersionString") {
+        Value::String(s) => s,
+        _ => String::new(),
+    };
+    json!({
+        "name": r.alias,
+        "desc": r.description,
+        "status": status_text(r.oper, r.admin, r.flags),
+        "speed": format_link_speed(r.speed),
+        "media": medium_text(r.ndis_medium),
+        "pmedia": physical_medium_text(r.physical_medium),
+        "mac": format_mac(&r.mac),
+        "duplex": match wv("FullDuplex") { Value::Bool(b) => Value::Bool(b), _ => Value::Null },
+        "driver": driver,
+        "idx": r.idx,
+        "virt": wv("Virtual"),
+        "hw": r.flags & FLAG_HARDWARE != 0,
+    })
+}
+
+/// Get-NetAdapter's `Status` (NetAdapter.Types.ps1xml), from the interface's
+/// operational and admin status and its status flags.
+fn status_text(oper: i32, admin: i32, flags: u8) -> String {
+    match oper {
+        1 => "Up".into(),
+        2 if admin == 2 => "Disabled".into(),
+        2 => {
+            let parts: Vec<&str> = [
+                (FLAG_NOT_AUTHENTICATED, "Not Authenticated"),
+                (FLAG_NOT_MEDIA_CONNECTED, "Disconnected"),
+                (FLAG_LOW_POWER, "Low Power State"),
+            ]
+            .iter()
+            .filter(|(f, _)| flags & f != 0)
+            .map(|(_, t)| *t)
+            .collect();
+            parts.join(", ")
+        }
+        3 => "Testing".into(),
+        4 => "Unknown".into(),
+        5 => "Dormant".into(),
+        6 => "Not Present".into(),
+        7 => "Lower Layer Down".into(),
+        _ => String::new(),
+    }
+}
+
+/// Get-NetAdapter's `MediaType` (NdisMedium).
+fn medium_text(m: i32) -> &'static str {
+    match m {
+        0 => "802.3",
+        3 => "WAN",
+        9 => "Wireless WAN",
+        12 => "Connection Oriented WAN",
+        15 => "Tunnel",
+        16 => "Native 802.11",
+        17 => "Loopback",
+        18 => "WiMAX",
+        19 => "IP",
+        _ => "Unknown",
+    }
+}
+
+/// Get-NetAdapter's `PhysicalMediaType` (NdisPhysicalMedium).
+fn physical_medium_text(m: i32) -> &'static str {
+    match m {
+        0 => "Unspecified",
+        1 => "Wireless LAN",
+        2 => "Cable Modem",
+        8 => "Wireless WAN",
+        9 => "Native 802.11",
+        10 => "BlueTooth",
+        11 => "Infiniband",
+        12 => "WiMAX",
+        13 => "UWB",
+        14 => "802.3",
+        16 => "IRDA",
+        17 => "Wired WAN",
+        18 => "Wired Connection Oriented WAN",
+        19 => "Other",
+        _ => "Unknown",
+    }
+}
+
+/// Get-NetAdapter's `LinkSpeed` (Format-LinkSpeed): divide by 1000 while
+/// ≥ 1000 (up to T), round to one decimal (decimal, half to even). An exact
+/// whole number prints without a decimal ("1 Gbps"); anything with a
+/// fraction keeps one digit ("866.7 Mbps", "1.0 Gbps" for 1.04 Gbps).
+fn format_link_speed(bps: u64) -> String {
+    // Windows reports u64::MAX ("unknown") for a disconnected adapter; the old
+    // Get-NetAdapter read gave "0 bps", which parse() drops.
+    let bps = if bps == u64::MAX { 0 } else { bps };
+    const UNITS: [&str; 5] = ["", "K", "M", "G", "T"];
+    let mut div: u128 = 1;
+    let mut i = 0;
+    while u128::from(bps) / div >= 1000 && i < UNITS.len() - 1 {
+        div *= 1000;
+        i += 1;
+    }
+    let v = u128::from(bps);
+    let unit = UNITS[i];
+    if v % div == 0 {
+        return format!("{} {unit}bps", v / div);
+    }
+    let mut tenths = v * 10 / div;
+    let rem = v * 10 % div;
+    if rem * 2 > div || (rem * 2 == div && tenths % 2 == 1) {
+        tenths += 1;
+    }
+    format!("{}.{} {unit}bps", tenths / 10, tenths % 10)
+}
+
+/// "AA-BB-CC-DD-EE-FF" (Get-NetAdapter's MacAddress); empty when none.
+fn format_mac(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join("-")
+}
+
+/// Raw IP Helper reads. Every call is a synchronous, local kernel query
+/// (no network, no service round trip), so none can block indefinitely.
+mod sys {
+    use super::IfRow;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetAdaptersAddresses, GetIfTable2, GetIpForwardTable2, GetUnicastIpAddressTable,
+        GAA_FLAG_INCLUDE_ALL_INTERFACES, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+        MIB_IF_ROW2, MIB_IF_TABLE2, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2, MIB_UNICASTIPADDRESS_ROW,
+        MIB_UNICASTIPADDRESS_TABLE,
+    };
+    use windows_sys::Win32::Networking::WinSock::{
+        AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6, SOCKADDR_INET,
+    };
+
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+
+    fn wide(s: &[u16]) -> String {
+        let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+        String::from_utf16_lossy(&s[..end])
+    }
+
+    /// Address text and family (2 / 23), the way Windows prints it
+    /// (IPv6 compressed; the zone, if any, appended as "%n").
+    fn inet_text(a: &SOCKADDR_INET) -> Option<(i64, String)> {
+        // SAFETY: si_family is the shared first field of every variant.
+        let fam = unsafe { a.si_family };
+        if fam == AF_INET {
+            // SAFETY: the family says this is the IPv4 variant.
+            let v4 = unsafe { a.Ipv4 };
+            // SAFETY: S_addr is the plain 32-bit view of the address.
+            let raw = unsafe { v4.sin_addr.S_un.S_addr };
+            Some((super::AF_INET, Ipv4Addr::from(u32::from_be(raw)).to_string()))
+        } else if fam == AF_INET6 {
+            // SAFETY: the family says this is the IPv6 variant.
+            let v6 = unsafe { a.Ipv6 };
+            // SAFETY: Byte is the plain 16-byte view of the address.
+            let ip = Ipv6Addr::from(unsafe { v6.sin6_addr.u.Byte });
+            // SAFETY: sin6_scope_id is the plain view of the scope union.
+            let scope = unsafe { v6.Anonymous.sin6_scope_id };
+            let text = if scope != 0 { format!("{ip}%{scope}") } else { ip.to_string() };
+            Some((super::AF_INET6, text))
+        } else {
+            None
+        }
+    }
+
+    /// A SOCKET_ADDRESS from GetAdaptersAddresses as address text.
+    fn sockaddr_text(p: *const SOCKADDR, len: i32) -> Option<(i64, String)> {
+        if p.is_null() {
+            return None;
+        }
+        let mut a: SOCKADDR_INET = unsafe { std::mem::zeroed() };
+        // SAFETY: p points to a SOCKADDR of `len` bytes owned by the
+        // GetAdaptersAddresses buffer; family read first, then only the
+        // matching struct (bounded by len) is copied.
+        unsafe {
+            let fam = (*p).sa_family;
+            if fam == AF_INET && len as usize >= std::mem::size_of::<SOCKADDR_IN>() {
+                a.Ipv4 = *(p as *const SOCKADDR_IN);
+            } else if fam == AF_INET6 && len as usize >= std::mem::size_of::<SOCKADDR_IN6>() {
+                a.Ipv6 = *(p as *const SOCKADDR_IN6);
+            } else {
+                return None;
+            }
+        }
+        inet_text(&a)
+    }
+
+    /// Every interface from GetIfTable2.
+    pub(super) fn if_rows() -> Result<Vec<IfRow>, String> {
+        let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+        // SAFETY: out pointer; freed with FreeMibTable below.
+        let r = unsafe { GetIfTable2(&mut table) };
+        if r != 0 || table.is_null() {
+            return Err(format!("Couldn't read the network adapters (error {r})"));
+        }
+        // SAFETY: the table holds NumEntries rows.
+        let n = unsafe { (*table).NumEntries } as usize;
+        let rows = unsafe { (*table).Table.as_ptr() };
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            // SAFETY: i < n.
+            let row: &MIB_IF_ROW2 = unsafe { &*rows.add(i) };
+            let mac_len = (row.PhysicalAddressLength as usize).min(row.PhysicalAddress.len());
+            out.push(IfRow {
+                idx: row.InterfaceIndex,
+                alias: wide(&row.Alias),
+                description: wide(&row.Description),
+                oper: row.OperStatus,
+                admin: row.AdminStatus,
+                flags: row.InterfaceAndOperStatusFlags._bitfield,
+                if_type: row.Type,
+                ndis_medium: row.MediaType,
+                physical_medium: row.PhysicalMediumType,
+                speed: row.TransmitLinkSpeed,
+                mac: row.PhysicalAddress[..mac_len].to_vec(),
+            });
+        }
+        // SAFETY: table from GetIfTable2.
+        unsafe { FreeMibTable(table as *const _) };
+        Ok(out)
+    }
+
+    /// (interface index, family, address) for every unicast address.
+    pub(super) fn unicast_ips() -> Vec<(u32, i64, String)> {
+        let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+        // SAFETY: out pointer; freed with FreeMibTable below.
+        if unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut table) } != 0 || table.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: the table holds NumEntries rows.
+        let n = unsafe { (*table).NumEntries } as usize;
+        let rows = unsafe { (*table).Table.as_ptr() };
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            // SAFETY: i < n.
+            let row: &MIB_UNICASTIPADDRESS_ROW = unsafe { &*rows.add(i) };
+            if let Some((fam, ip)) = inet_text(&row.Address) {
+                out.push((row.InterfaceIndex, fam, ip));
+            }
+        }
+        // SAFETY: table from GetUnicastIpAddressTable.
+        unsafe { FreeMibTable(table as *const _) };
+        out
+    }
+
+    /// (interface index, family, next hop, route metric) for every default
+    /// route (0.0.0.0/0 and ::/0).
+    pub(super) fn default_routes() -> Vec<(u32, i64, String, u32)> {
+        let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+        // SAFETY: out pointer; freed with FreeMibTable below.
+        if unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) } != 0 || table.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: the table holds NumEntries rows.
+        let n = unsafe { (*table).NumEntries } as usize;
+        let rows = unsafe { (*table).Table.as_ptr() };
+        let mut out = Vec::new();
+        for i in 0..n {
+            // SAFETY: i < n.
+            let row: &MIB_IPFORWARD_ROW2 = unsafe { &*rows.add(i) };
+            if row.DestinationPrefix.PrefixLength != 0 {
+                continue;
+            }
+            if let Some((fam, hop)) = inet_text(&row.NextHop) {
+                out.push((row.InterfaceIndex, fam, hop, row.Metric));
+            }
+        }
+        // SAFETY: table from GetIpForwardTable2.
+        unsafe { FreeMibTable(table as *const _) };
+        out
+    }
+
+    pub(super) struct AdapterAddrs {
+        pub idx: u32,
+        pub v4_metric: u32,
+        pub v6_metric: u32,
+        /// (family, server) in the order Windows lists them.
+        pub dns: Vec<(i64, String)>,
+    }
+
+    /// Interface metrics and DNS servers from GetAdaptersAddresses.
+    pub(super) fn adapter_addresses() -> Vec<AdapterAddrs> {
+        let flags = GAA_FLAG_INCLUDE_ALL_INTERFACES | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+        // u64 elements keep the buffer 8-byte aligned for the structs.
+        let mut buf: Vec<u64> = vec![0; 2048];
+        let mut ret = 0;
+        for _ in 0..4 {
+            let mut size = (buf.len() * 8) as u32;
+            // SAFETY: buf is writable for `size` bytes and 8-byte aligned.
+            ret = unsafe {
+                GetAdaptersAddresses(
+                    AF_UNSPEC as u32,
+                    flags,
+                    std::ptr::null(),
+                    buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                    &mut size,
+                )
+            };
+            if ret == ERROR_BUFFER_OVERFLOW {
+                buf = vec![0; (size as usize).div_ceil(8) + 64];
+                continue;
+            }
+            break;
+        }
+        if ret != 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut p = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !p.is_null() {
+            // SAFETY: p walks the linked list inside buf, which outlives it.
+            let a = unsafe { &*p };
+            // SAFETY: IfIndex is the plain view of the leading union.
+            let v4_idx = unsafe { a.Anonymous1.Anonymous.IfIndex };
+            let idx = if v4_idx != 0 { v4_idx } else { a.Ipv6IfIndex };
+            let mut dns = Vec::new();
+            let mut d = a.FirstDnsServerAddress;
+            while !d.is_null() {
+                // SAFETY: node of the list inside buf.
+                let node = unsafe { &*d };
+                if let Some(x) = sockaddr_text(node.Address.lpSockaddr, node.Address.iSockaddrLength) {
+                    dns.push(x);
+                }
+                d = node.Next;
+            }
+            out.push(AdapterAddrs { idx, v4_metric: a.Ipv4Metric, v6_metric: a.Ipv6Metric, dns });
+            p = a.Next;
+        }
+        out
+    }
+}
+
+/// Normalise JSON values: array → items, single object → one item, null → none.
 fn items(v: Option<&Value>) -> Vec<&Value> {
     match v {
         Some(Value::Array(a)) => a.iter().collect(),
@@ -298,6 +740,130 @@ mod tests {
         assert!(parse("").is_err());
         assert!(parse("not json").is_err());
         assert!(parse(r#"{"adapters":[]}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn link_speed_text_matches_get_netadapter() {
+        assert_eq!(format_link_speed(0), "0 bps");
+        assert_eq!(format_link_speed(1_000_000_000), "1 Gbps");
+        assert_eq!(format_link_speed(2_500_000_000), "2.5 Gbps");
+        assert_eq!(format_link_speed(866_700_000), "866.7 Mbps");
+        assert_eq!(format_link_speed(1_201_000_000), "1.2 Gbps");
+        assert_eq!(format_link_speed(1_040_000_000), "1.0 Gbps");
+        assert_eq!(format_link_speed(1_050_000_000), "1.0 Gbps"); // half to even
+        assert_eq!(format_link_speed(1_150_000_000), "1.2 Gbps");
+        assert_eq!(format_link_speed(3_000_000), "3 Mbps");
+        assert_eq!(format_link_speed(999), "999 bps");
+        assert_eq!(format_link_speed(u64::MAX), "0 bps"); // disconnected: Windows reports "unknown"
+    }
+
+    #[test]
+    fn status_mac_and_media_text() {
+        assert_eq!(status_text(1, 1, 0), "Up");
+        assert_eq!(status_text(2, 2, FLAG_NOT_MEDIA_CONNECTED), "Disabled");
+        assert_eq!(status_text(2, 1, FLAG_NOT_MEDIA_CONNECTED), "Disconnected");
+        assert_eq!(
+            status_text(2, 1, FLAG_NOT_AUTHENTICATED | FLAG_NOT_MEDIA_CONNECTED),
+            "Not Authenticated, Disconnected"
+        );
+        assert_eq!(status_text(6, 1, 0), "Not Present");
+        assert_eq!(format_mac(&[0xc8, 0xa3, 0x0e]), "C8-A3-0E");
+        assert_eq!(format_mac(&[]), "");
+        assert_eq!(medium_text(16), "Native 802.11");
+        assert_eq!(physical_medium_text(14), "802.3");
+        assert_eq!(physical_medium_text(99), "Unknown");
+    }
+
+    fn row(idx: u32, alias: &str, flags: u8, if_type: u32) -> IfRow {
+        IfRow {
+            idx,
+            alias: alias.into(),
+            description: format!("{alias} desc"),
+            oper: 1,
+            admin: 1,
+            flags,
+            if_type,
+            speed: 1_000_000_000,
+            mac: vec![1, 2, 3, 4, 5, 6],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn adapters_follow_wmi_and_fall_back_without_it() {
+        let rows = [
+            row(7, "Ethernet", FLAG_HARDWARE, 6),
+            row(8, "Ethernet-WFP Native MAC Layer LightWeight Filter-0000", FLAG_HARDWARE | FLAG_FILTER, 6),
+            row(1, "Loopback Pseudo-Interface 1", 0, IF_TYPE_SOFTWARE_LOOPBACK),
+            row(12, "Local Area Connection* 1", 0, 71),
+        ];
+        let w: Vec<crate::wmi::Row> = vec![
+            serde_json::from_str(r#"{"InterfaceIndex":7,"FullDuplex":true,"DriverVersionString":"1.2","Virtual":false}"#)
+                .unwrap(),
+            serde_json::from_str(
+                r#"{"InterfaceIndex":30,"Name":"Ethernet 3","InterfaceDescription":"Old NIC","InterfaceAdminStatus":2}"#,
+            )
+            .unwrap(),
+        ];
+        let a = build_adapters(&rows, Some(&w));
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0]["name"], "Ethernet");
+        assert_eq!(a[0]["duplex"], true);
+        assert_eq!(a[0]["driver"], "1.2");
+        assert_eq!(a[0]["speed"], "1 Gbps");
+        assert_eq!(a[0]["mac"], "01-02-03-04-05-06");
+        assert_eq!(a[1]["name"], "Ethernet 3");
+        assert_eq!(a[1]["status"], "Disabled");
+        // Without WMI: no filter or loopback rows, no duplex or driver.
+        let a = build_adapters(&rows, None);
+        let names: Vec<&str> = a.iter().map(|x| x["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Ethernet", "Local Area Connection* 1"]);
+        assert!(a[0]["duplex"].is_null());
+        assert_eq!(a[0]["driver"], "");
+        // And the built shape goes through parse.
+        let doc = json!({ "adapters": a, "ips": [], "routes": [], "ifm": [], "dns": [] });
+        assert_eq!(parse(&doc.to_string()).unwrap().len(), 2);
+    }
+
+    /// The PowerShell script this module used before 0.9.1, kept only to
+    /// check the in-process read against it.
+    const OLD_SCRIPT: &str = r#"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'SilentlyContinue'
+$ad = @(Get-NetAdapter | ForEach-Object { [pscustomobject]@{
+  name = [string]$_.Name; desc = [string]$_.InterfaceDescription; status = [string]$_.Status
+  speed = [string]$_.LinkSpeed; media = [string]$_.MediaType; pmedia = [string]$_.PhysicalMediaType
+  mac = [string]$_.MacAddress; duplex = $_.FullDuplex; driver = [string]$_.DriverVersion
+  idx = [int]$_.ifIndex; virt = $_.Virtual; hw = $_.HardwareInterface } })
+$ip = @(Get-NetIPAddress | ForEach-Object { [pscustomobject]@{
+  idx = [int]$_.InterfaceIndex; ip = [string]$_.IPAddress; fam = [int]$_.AddressFamily } })
+$rt = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0','::/0' | ForEach-Object { [pscustomobject]@{
+  idx = [int]$_.InterfaceIndex; hop = [string]$_.NextHop; fam = [int]$_.AddressFamily; metric = [int]$_.RouteMetric } })
+$im = @(Get-NetIPInterface | ForEach-Object { [pscustomobject]@{
+  idx = [int]$_.InterfaceIndex; fam = [int]$_.AddressFamily; metric = [int]$_.InterfaceMetric } })
+$dns = @(Get-DnsClientServerAddress | ForEach-Object { [pscustomobject]@{
+  idx = [int]$_.InterfaceIndex; fam = [int]$_.AddressFamily; servers = @($_.ServerAddresses) } })
+[pscustomobject]@{ adapters = $ad; ips = $ip; routes = $rt; ifm = $im; dns = $dns } | ConvertTo-Json -Depth 5 -Compress
+"#;
+    /// Parity check: the old PowerShell read and the new in-process read
+    /// must give the same adapter list on this PC. Read-only.
+    /// `cargo test parity_with_powershell -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn parity_with_powershell() {
+        let old = parse(&crate::util::powershell(OLD_SCRIPT).unwrap()).unwrap();
+        let new = list().unwrap();
+        println!("old: {} adapters, new: {} adapters", old.len(), new.len());
+        let show = |l: &[AdapterInfo]| l.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>();
+        let (o, n) = (show(&old), show(&new));
+        for (i, (a, b)) in o.iter().zip(n.iter()).enumerate() {
+            if a == b {
+                println!("[{i}] same: {a}");
+            } else {
+                println!("[{i}] DIFF\n  old: {a}\n  new: {b}");
+            }
+        }
+        assert_eq!(o, n);
     }
 
     /// `cargo test live_adapters -- --ignored --nocapture`

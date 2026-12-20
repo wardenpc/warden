@@ -116,7 +116,9 @@ started by you except the last:
 | Hardware knowledge updates | Never in the builds on GitHub Releases | Only builds compiled with a catalogue address check for updates (at most once a day, at startup): HTTPS requests for fixed file names of a signed catalogue of BIOS and hardware facts, with nothing about the PC in them, and it can be turned off in Settings > Hardware knowledge. The published builds have no address, so they make no such requests. |
 
 If you type a host name instead of an address as a ping or traceroute target,
-Windows looks it up through your normal DNS first.
+Windows looks it up through your normal DNS first. The traceroute (on its own
+or inside the connection check) also asks your normal DNS for the name of each
+router on the way (a reverse lookup), to show your ISP's name.
 
 Links in the app (sources, documentation) open in your browser only when you
 click them. Warden doesn't check for new versions of itself: watch the

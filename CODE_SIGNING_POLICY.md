@@ -12,8 +12,8 @@ public before a certificate exists.
 
 Only official Warden releases will be signed:
 
-- `warden.exe` and the installer `Warden-Setup-<version>.exe`, and nothing
-  else.
+- `warden.exe`, the installer `Warden-Setup-<version>.exe` and the fallback
+  installer `Warden-Setup-<version>-plain.exe`, and nothing else.
 - Built by this repository's [GitHub Actions workflow](.github/workflows/build.yml)
   from a tagged commit (`v<version>`) on `main`, from the public source code in
   this repository. Builds made anywhere else, including on a maintainer's own
@@ -33,7 +33,7 @@ the same build; no prebuilt third-party program is signed.
 
 ## Team roles
 
-Warden has one maintainer, who holds all three roles:
+Warden has one maintainer, who holds every role:
 
 | Role | Who | What it means |
 |---|---|---|
@@ -51,13 +51,15 @@ no account, no telemetry, no analytics and no crash reporting.
 The connections it does make, all listed in
 [Privacy and network](README.md#privacy-and-network):
 
-- **While the Overview or DNS and latency page is open** (Overview is the page
-  Warden opens on): an ICMP ping every half second to a public address,
-  Cloudflare's `1.1.1.1` by default, to show live latency. Each ping is an
-  empty 32-byte packet. It pauses when you leave the page or minimise Warden,
-  and the Stop button keeps it off.
+- **Only after you press Start** on Network > DNS and latency: an ICMP ping
+  every half second to a public address, Cloudflare's `1.1.1.1` by default, to
+  show live latency, while the Overview or DNS and latency page is open. Each
+  ping is an empty 32-byte packet. It pauses when you leave the page or
+  minimise Warden, and Stop turns it off again.
 - **Only when you run them**: the connection check, traceroute, DNS benchmark
-  and the opt-in bufferbloat test (Cloudflare's speed test).
+  and the opt-in bufferbloat test (Cloudflare's speed test). The traceroute
+  (alone or inside the connection check) also asks your normal DNS for each
+  router's name (a reverse lookup).
 - **Links** to sources and documentation open in your browser only when you
   click them.
 

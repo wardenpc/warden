@@ -46,8 +46,9 @@ pub enum Kind {
     /// A Store app removed for the current user only. Restore: reinstall from
     /// the Store (`store_id`), or winget where it resolves. `None`: Microsoft
     /// has retired the app and it can't be reinstalled (Cortana, Skype).
-    /// Removal deletes the app's local data either way.
-    App { package: &'static str, store_id: Option<&'static str> },
+    /// Removal deletes the app's local data either way. `family` is the
+    /// package family name (`<package>_<publisher id>`) the probe looks up.
+    App { package: &'static str, family: &'static str, store_id: Option<&'static str> },
     /// Services set to `target`; Warden records each one's start type first
     /// and puts exactly that back.
     Service { names: &'static [&'static str], target: StartType },
@@ -268,6 +269,7 @@ const fn app(
     id: &'static str,
     name: &'static str,
     package: &'static str,
+    family: &'static str,
     store_id: Option<&'static str>,
     class: Class,
     what: &'static str,
@@ -277,7 +279,7 @@ const fn app(
     Item {
         id,
         name,
-        kind: Kind::App { package, store_id },
+        kind: Kind::App { package, family, store_id },
         class,
         gate: Gate::Present,
         what,
@@ -298,6 +300,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_news",
         "Microsoft News",
         "Microsoft.BingNews",
+        "Microsoft.BingNews_8wekyb3d8bbwe",
         Some("9WZDNCRFHVFW"),
         Class::Recommended,
         "The News app.",
@@ -308,6 +311,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_weather",
         "MSN Weather",
         "Microsoft.BingWeather",
+        "Microsoft.BingWeather_8wekyb3d8bbwe",
         Some("9WZDNCRFJ3Q2"),
         Class::Recommended,
         "The Weather app.",
@@ -318,6 +322,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_solitaire",
         "Microsoft Solitaire Collection",
         "Microsoft.MicrosoftSolitaireCollection",
+        "Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
         Some("9WZDNCRFHWD2"),
         Class::Recommended,
         "Solitaire, Spider, FreeCell and other card games.",
@@ -328,6 +333,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_feedback",
         "Feedback Hub",
         "Microsoft.WindowsFeedbackHub",
+        "Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe",
         Some("9NBLGGH4R32N"),
         Class::Recommended,
         "Sends feedback and problem reports to Microsoft.",
@@ -338,6 +344,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_clipchamp",
         "Clipchamp",
         "Clipchamp.Clipchamp",
+        "Clipchamp.Clipchamp_yxz26nhyzhsrt",
         Some("9P1J8S7CCWWT"),
         Class::Recommended,
         "A video editor.",
@@ -348,6 +355,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_copilot",
         "Copilot",
         "Microsoft.Copilot",
+        "Microsoft.Copilot_8wekyb3d8bbwe",
         Some("9NHT9RB2F4HD"),
         Class::Recommended,
         "The Microsoft Copilot app.",
@@ -360,6 +368,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_m365copilot",
         "Microsoft 365 Copilot",
         "Microsoft.MicrosoftOfficeHub",
+        "Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe",
         Some("9WZDNCRD29V9"),
         Class::Recommended,
         "The Microsoft 365 Copilot app, which used to be called Office. It opens Office files and Microsoft's AI \
@@ -374,6 +383,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_cortana",
         "Cortana",
         "Microsoft.549981C3F5F10",
+        "Microsoft.549981C3F5F10_8wekyb3d8bbwe",
         None,
         Class::Recommended,
         "The old Cortana assistant. Microsoft retired it in 2023, and it no longer works.",
@@ -384,6 +394,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_skype",
         "Skype",
         "Microsoft.SkypeApp",
+        "Microsoft.SkypeApp_kzf8qxf38zg5c",
         None,
         Class::Recommended,
         "Skype. Microsoft shut Skype down in May 2025.",
@@ -396,6 +407,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_gethelp",
         "Get Help",
         "Microsoft.GetHelp",
+        "Microsoft.GetHelp_8wekyb3d8bbwe",
         Some("9PKDZBMV1H3T"),
         Class::Situational,
         "Microsoft's help app. Windows 11's troubleshooters run through it.",
@@ -407,6 +419,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_snipping",
         "Snipping Tool",
         "Microsoft.ScreenSketch",
+        "Microsoft.ScreenSketch_8wekyb3d8bbwe",
         Some("9MZ95KL8MR0L"),
         Class::Situational,
         "Screenshots and screen recordings.",
@@ -419,6 +432,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_outlook",
         "Outlook (new)",
         "Microsoft.OutlookForWindows",
+        "Microsoft.OutlookForWindows_8wekyb3d8bbwe",
         Some("9NRX63209R7B"),
         Class::Situational,
         "Windows' mail and calendar app, which replaced Mail and Calendar.",
@@ -429,6 +443,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_teams",
         "Microsoft Teams (personal)",
         "MSTeams",
+        "MSTeams_8wekyb3d8bbwe",
         Some("XP8BT8DW290MPQ"),
         Class::Situational,
         "Teams chat and calls.",
@@ -439,6 +454,7 @@ pub static CATALOGUE: &[Item] = &[
         "app_phonelink",
         "Phone Link",
         "Microsoft.YourPhone",
+        "Microsoft.YourPhone_8wekyb3d8bbwe",
         Some("9NMPJ99VJBWV"),
         Class::Situational,
         "Connects an Android phone or iPhone to the PC.",
@@ -453,6 +469,7 @@ pub static CATALOGUE: &[Item] = &[
             "app_quickassist",
             "Quick Assist",
             "MicrosoftCorporationII.QuickAssist",
+            "MicrosoftCorporationII.QuickAssist_8wekyb3d8bbwe",
             Some("9P7BP5VNWKX5"),
             Class::Situational,
             "Lets someone see or control your PC over the internet to help you, or lets you help them.",
@@ -472,6 +489,7 @@ pub static CATALOGUE: &[Item] = &[
             "app_stickynotes",
             "Sticky Notes",
             "Microsoft.MicrosoftStickyNotes",
+            "Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe",
             Some("9NBLGGH4QGHW"),
             Class::Situational,
             "Notes you can pin to the desktop.",
@@ -490,6 +508,7 @@ pub static CATALOGUE: &[Item] = &[
             "app_todo",
             "Microsoft To Do",
             "Microsoft.Todos",
+            "Microsoft.Todos_8wekyb3d8bbwe",
             Some("9NBLGGH5R558"),
             Class::Situational,
             "Microsoft's to-do lists and reminders.",
@@ -505,6 +524,7 @@ pub static CATALOGUE: &[Item] = &[
             "app_family",
             "Microsoft Family Safety",
             "MicrosoftCorporationII.MicrosoftFamily",
+            "MicrosoftCorporationII.MicrosoftFamily_8wekyb3d8bbwe",
             Some("9PDJDJS743XF"),
             Class::Situational,
             "Microsoft's parental-controls app for Windows. Microsoft is retiring it.",
@@ -523,6 +543,7 @@ pub static CATALOGUE: &[Item] = &[
             "app_mail",
             "Mail and Calendar",
             "microsoft.windowscommunicationsapps",
+            "microsoft.windowscommunicationsapps_8wekyb3d8bbwe",
             Some("9WZDNCRFHVQM"),
             Class::Situational,
             "The old Mail and Calendar apps. Microsoft stopped them working at the end of 2024.",
@@ -890,7 +911,7 @@ pub fn is_app_id(id: &str) -> bool {
 /// it in History (restored by reinstalling from the Store, not by Warden).
 pub fn remove_app(id: &str) -> Result<(), String> {
     let item = CATALOGUE.iter().find(|i| i.id == id).ok_or_else(|| format!("Unknown item '{id}'"))?;
-    let Kind::App { package, store_id } = item.kind else {
+    let Kind::App { package, store_id, .. } = item.kind else {
         return Err(format!("{} isn't an app.", item.name));
     };
     if NEVER_OFFERED.iter().any(|p| p.eq_ignore_ascii_case(package)) {

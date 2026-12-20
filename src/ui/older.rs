@@ -1,7 +1,7 @@
 //! Settings from an older version of Warden that wait for the user's choice
 //! (review M1). Each is shown with its current value and the value Warden
-//! would write; nothing machine-wide from an older record is restored
-//! without the user choosing it here. Reached from the start-up notice and
+//! would write; nothing from an older record, per-user or machine-wide, is
+//! restored without the user choosing it here. Reached from the start-up notice and
 //! from History's "Restore older settings".
 
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use crate::legacy::Choice;
 #[derive(Default)]
 pub(in crate::ui) struct OlderState {
     pub open: bool,
-    /// Machine-wide older records waiting for a choice (History's button).
+    /// Older records waiting for a choice (History's button).
     pub waiting: usize,
     slot: Arc<Mutex<Option<Vec<Choice>>>>,
     list: Option<Vec<Choice>>,
@@ -57,8 +57,9 @@ impl WardenApp {
         });
     }
 
-    /// After a choice: count and list again, and refresh History.
-    fn older_after(app: &mut WardenApp) {
+    /// After a choice (or Revert everything): count and list again, and
+    /// refresh History.
+    pub(in crate::ui) fn older_after(app: &mut WardenApp) {
         app.older.waiting = crate::legacy::waiting_count();
         if app.older.open {
             app.older_reload();
@@ -112,9 +113,9 @@ impl WardenApp {
                 widgets::muted(
                     ui,
                     &t,
-                    "An older version of Warden changed these settings for the whole PC. Its records could have \
-                     been changed by other programs, so Warden changes nothing until you choose. Restore asks for \
-                     administrator permission.",
+                    "An older version of Warden changed these settings. Its records could have been changed by \
+                     other programs, so Warden changes nothing until you choose. Restore puts a setting back; Leave \
+                     as it is keeps it as it is now. Settings for the whole PC ask for administrator permission.",
                 );
                 match &self.older.list {
                     None => widgets::loading_line(ui, &t, "Reading the current settings…"),
@@ -136,6 +137,11 @@ impl WardenApp {
                                 ui.horizontal(|ui| {
                                     let restore = ui
                                         .add_enabled(!busy && c.can_restore, primary_button(&t, "Restore"))
+                                        .on_hover_text(if c.needs_admin {
+                                            "Asks for administrator permission"
+                                        } else {
+                                            "Only changes your own Windows account"
+                                        })
                                         .on_disabled_hover_text(if busy {
                                             "Another action is running"
                                         } else {

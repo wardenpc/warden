@@ -1,7 +1,7 @@
 //! Shared hardware facts (v0.5): the single source the recommendation engine,
 //! catalogue applicability, driver health and network diagnostics read.
 //!
-//! Read-only. Built from `sysinfo::collect` (one bounded PowerShell/CIM query)
+//! Read-only. Built from `sysinfo::collect` (bounded in-process WMI queries)
 //! plus fast native reads: network adapter driver keys in the registry and
 //! `GetSystemPowerStatus`. Never touches game processes.
 //!

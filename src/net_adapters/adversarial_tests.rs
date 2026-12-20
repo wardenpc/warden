@@ -1,6 +1,6 @@
 //! Adversarial tests for the adapter inventory: no adapters, adapters with
 //! the same name, a VPN carrying the default route, status text Warden
-//! doesn't know, odd JSON shapes and numbers, and PowerShell missing.
+//! doesn't know, odd JSON shapes and numbers, and a missing Windows tool.
 
 use super::*;
 
@@ -38,7 +38,7 @@ fn no_adapters_at_all_is_an_empty_list_not_an_error() {
     ] {
         assert!(parse(json).unwrap().is_empty(), "{json}");
     }
-    // PowerShell printed nothing (missing, blocked, or crashed): an error.
+    // The adapter data is empty: an error.
     assert!(parse("").is_err());
     assert!(parse("  \r\n").is_err());
 }

@@ -157,6 +157,25 @@
   Overview opened. Now it sends nothing until you press Start on DNS and latency, and it remembers
   your choice between launches (Stop turns it off again). Overview shows "Off" until then.
   Suggested by a Reddit reader.
+- **Undoing an older Warden's changes now always asks first.** If you upgrade from an older Warden
+  (0.3 to 0.6), Warden no longer undoes that version's changes to your own settings (such as Game Mode or
+  startup apps) on its own when it starts. Like settings for the whole PC, they now wait for you:
+  a message lists them once, and Review (or History > Restore older settings) lets you put each
+  one back or keep it as it is. Warden still checks each setting first and only puts it back if it
+  is still the way the older version left it. Nothing on your PC changes until you choose.
+  Revert everything on Overview counts as that choice and puts all of them back, settings for the
+  whole PC included (Windows asks for administrator permission). The uninstaller's "Yes: undo all of
+  them now" puts back the ones for your own account; ones for the whole PC stay as they are.
+- **No hidden PowerShell when Warden starts.** Warden used to start a hidden PowerShell to read
+  your hardware, gaming and security settings, DNS servers and network adapters, at launch and when
+  some pages opened. It now asks Windows directly instead: faster (the hardware read went from about
+  4 seconds to about 1), and it leaves nothing behind in PowerShell's own folders. PowerShell now
+  runs only when you start an action that needs it, such as changing DNS servers.
+- **Memory compression shows "Not checked" unless Warden runs as administrator.** Windows only
+  shares this setting with administrators. Warden used to guess it from Windows' own Memory
+  Compression process, but Warden no longer looks at other programs' processes at all (see
+  "What it doesn't do" in the README), so the card now says plainly that it wasn't checked, and how
+  to check it yourself.
 
 ### New hardware support
 - **Handhelds.** Warden recognises the ROG Ally and Ally X, Legion Go and Legion Go S, and the
@@ -175,6 +194,12 @@
   B650-A, B850-A and X870-A GAMING WIFI, and Gigabyte B650 GAMING X AX and B760 GAMING X AX.
 
 ### Fixed
+- **No more empty "Warden speed test" folder left on a drive.** Closing Warden during a storage speed
+  test on a drive other than the system drive could leave that empty folder at the drive's root. Warden
+  now removes the folder when it closes, and a leftover one when it next starts. An empty one left by
+  an older Warden goes after your next speed test on that drive. It only ever removes the folder when it is empty, and never deletes files: Windows
+  removes Warden's test file itself. A folder with anything of yours in it is left alone. If the drive
+  was unplugged in the meantime, Warden remembers the folder until the drive is back.
 - **A misspelled section in the backup file no longer loses its records.** If a section name in
   `backup.json` was changed (by a hand edit or disk damage), Warden ignored that section and the next
   change saved the file without it, losing the original values needed to undo. Such a file is now
@@ -213,13 +238,13 @@
 - **Frame cap advice says plainly what it assumes.** Windows doesn't report whether G-SYNC or
   FreeSync is on, so the advice for 360-500 Hz monitors now says up front that it assumes they
   are, and that the cap doesn't apply if they're off.
-- **Wi-Fi details on Windows 11 24H2 and later with location off.** Windows now treats Wi-Fi
-  connection details as location information and refuses them to desktop apps while location
-  access is off, so Warden showed nothing for Wi-Fi connections. Warden now reads the signal
-  strength and band, which Windows still shares, and explains that the Wi-Fi standard and link
-  rates were hidden by Windows. If Windows hides everything, Warden says so and offers an Open
-  Settings button; leaving location off is fine. Warden still never reads your network's name or
-  your router's ID.
+- **No more location prompt from Warden on Wi-Fi.** On Windows 11 24H2 and later, Windows treats
+  Wi-Fi connection details as location information. When Warden asked for them, Windows could show
+  a "let Warden access your location?" prompt, and with location off Warden showed nothing for
+  Wi-Fi connections. Warden now reads only the signal strength and channel, which Windows shares
+  without asking, so there's no prompt and Wi-Fi checks work with location on or off. The Wi-Fi
+  standard and link rates are no longer shown, because only the location-gated request gives them.
+  Warden never reads your network's name or your router's ID.
 - **Wi-Fi no longer reported as "half duplex".** Wi-Fi is half duplex by design, but the network
   stability report warned about it as if it were a wired fault, and Adapter configuration showed
   "Half". The report now only judges duplex on wired links, and the page shows "Not used by Wi-Fi".

@@ -15,6 +15,15 @@ winreg = "0.52"
 # v0.4 benchmarks: RFC 4180 CSV reading (quoting, streaming) and frame-time graphs.
 csv = "1.4"
 egui_plot = "=0.31.0"
+# 0.9: in-process WMI queries (src/wmi.rs) instead of a hidden PowerShell. Same
+# windows 0.58 the dependency graph already builds; COM interfaces only.
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Wmi",
+] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -54,12 +63,16 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Time",
     # 0.7 (A2): pipe to the on-demand administrator helper.
     "Win32_System_Pipes",
+    # 0.9: Store apps installed for the current user (GetPackagesByPackageFamily). Read-only.
+    "Win32_Storage_Packaging_Appx",
     # 0.8: HTTPS download of the signed hardware knowledge catalogue (WinHTTP).
     "Win32_Networking_WinHttp",
     # 0.8: HAGS state the graphics driver reports (D3DKMTQueryAdapterInfo). Read-only.
     "Wdk_Graphics_Direct3D",
     # 0.9: the busy pre-check asks whether the Windows Update, Store and BITS services are running (query only).
     "Win32_System_Services",
+    # 0.9: whether the Game Bar, Store and Gaming Services app packages are installed (GetPackagesByPackageFamily). Read-only.
+    "Win32_Storage_Packaging_Appx",
     # 0.9 (hidden, test builds only): Authenticode check of a user-installed PresentMon. Read-only.
     "Win32_Security_WinTrust",
     # Needed by windows-sys for the WinTrust signer helpers (bindings only).

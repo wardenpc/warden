@@ -461,3 +461,20 @@ fn remove_package_e2e() {
     assert_eq!(remove_package(PKG), Ok(Removal::Absent), "a second removal finds nothing");
     println!("E2E PASS: {PKG} removed for this account and verified absent");
 }
+
+#[test]
+fn every_app_names_its_package_family() {
+    // `<Name>_<publisher id>`: the 13-character id is derived from the
+    // publisher's certificate name (8wekyb3d8bbwe is Microsoft's).
+    for i in CATALOGUE {
+        if let Kind::App { package, family, .. } = i.kind {
+            let (name, publisher) = family.split_once('_').unwrap_or_else(|| panic!("{}: {family}", i.id));
+            assert_eq!(name, package, "{}", i.id);
+            assert!(
+                publisher.len() == 13 && publisher.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+                "{}",
+                i.id
+            );
+        }
+    }
+}

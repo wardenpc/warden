@@ -18,7 +18,7 @@ use crate::probe::gaming::{
 };
 
 const REGISTRY: &str = "Read directly from the registry.";
-const POWERSHELL: &str = "Reported by Windows (PowerShell).";
+const REPORTED: &str = "Reported by Windows.";
 /// Windows 11's first build (the Power mode slider on desktops).
 const WINDOWS_11_BUILD: u32 = 22000;
 /// Windows 11 24H2: the first build line with Intel's Core Ultra 200S power package.
@@ -524,7 +524,7 @@ fn antivirus_off(r: &Result<DefenderPrefs, String>) -> Option<Finding> {
         return None;
     }
     let mut f = base("antivirus_off", Area::Windows, "No antivirus is protecting this PC", Severity::NeedsAttention);
-    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.confidence = Some((Confidence::Confirmed, REPORTED));
     f.found = "Microsoft Defender's real-time protection is off, and Windows doesn't list any other antivirus.".into();
     f.evidence = vec![format!(
         "RealTimeProtectionEnabled: {}. Defender running mode: {}. Other antivirus registered with Windows \
@@ -569,7 +569,7 @@ fn store_missing(r: &Result<bool, String>) -> Option<Finding> {
         return None;
     }
     let mut f = base("store_missing", Area::Windows, "Microsoft Store isn't installed", Severity::Informational);
-    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.confidence = Some((Confidence::Confirmed, REPORTED));
     f.found = "The Microsoft Store app (Microsoft.WindowsStore) isn't installed for this Windows account.".into();
     f.why = "Some Windows editions come without the Store (Windows LTSC and IoT editions), and some work or school \
              PCs leave it out on purpose. Otherwise it was most likely removed by a debloat script or optimizer; \
@@ -650,7 +650,7 @@ fn gaming_services(
             .into();
         f
     };
-    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.confidence = Some((Confidence::Confirmed, REPORTED));
     f.evidence = vec![format!(
         "Microsoft.GamingServices package for this account: {}. Services: {}.",
         if installed { "installed" } else { "not installed" },
@@ -709,7 +709,7 @@ fn defender_scans(r: &Result<DefenderPrefs, String>) -> Option<Finding> {
     }
     let evidence = vec![format!("ScanOnlyIfIdleEnabled: {idle}. ScanAvgCPULoadFactor: {load}.")];
     let mut f = base("defender_scans", Area::Windows, TITLE, Severity::Healthy);
-    f.confidence = Some((Confidence::Confirmed, POWERSHELL));
+    f.confidence = Some((Confidence::Confirmed, REPORTED));
     f.evidence = evidence;
     f.why = "Defender's daily quick scan normally waits until the PC isn't in use and keeps its processor use near \
              half. These changes let a scan run, or run harder, while you play."
@@ -789,23 +789,26 @@ fn memory_compression(r: &Result<MemCompression, String>) -> Option<Finding> {
     const TITLE: &str = "Memory compression";
     let m = match r {
         Ok(m) => *m,
+        // Not elevated: nothing went wrong, Windows just doesn't tell a normal
+        // program. Say so plainly instead of the generic "couldn't read" card.
+        Err(e) if e == crate::probe::gaming::MC_NEEDS_ADMIN => {
+            let mut f = base("memory_compression", Area::Memory, TITLE, Severity::Informational);
+            // Nothing was read, so there is no reading to be confident in.
+            f.confidence = None;
+            f.found = "Not checked. Windows only shares this with programs running as administrator.".into();
+            f.why = "Warden doesn't ask for administrator rights just for this check. Windows turns memory \
+                     compression on by default."
+                .into();
+            f.todo = Some("To check it yourself, run Get-MMAgent in PowerShell as administrator.".into());
+            return Some(f);
+        }
         Err(e) => {
-            return Some(unreadable("memory_compression", Area::Memory, TITLE, "the memory compression state", e))
+            return Some(unreadable("memory_compression", Area::Memory, TITLE, "the memory compression state", e));
         }
     };
-    let (on, confidence): (bool, (Confidence, &'static str)) = match m {
-        MemCompression::Reported(on) => (on, (Confidence::Confirmed, "Reported by Windows (Get-MMAgent).")),
-        MemCompression::ProcessPresent(p) => (
-            p,
-            (
-                Confidence::Likely,
-                "Get-MMAgent needs administrator rights, so this is inferred from whether Windows' Memory \
-                 Compression process exists. Changes take effect after a restart, so it can lag behind.",
-            ),
-        ),
-    };
+    let MemCompression::Reported(on) = m;
     let mut f = base("memory_compression", Area::Memory, TITLE, Severity::Healthy);
-    f.confidence = Some(confidence);
+    f.confidence = Some((Confidence::Confirmed, "Reported by Windows (Get-MMAgent)."));
     f.why = "Windows compresses memory pages before writing them to the page file, which is faster than reading \
              them back from disk. Windows turns it on by default; no test shows that turning it off helps games."
         .into();
@@ -813,11 +816,7 @@ fn memory_compression(r: &Result<MemCompression, String>) -> Option<Finding> {
         f.found = "Memory compression is on (Windows' default).".into();
     } else {
         f.severity = Severity::Informational;
-        f.found = if matches!(m, MemCompression::Reported(_)) {
-            "Memory compression is off.".into()
-        } else {
-            "Memory compression appears to be off.".into()
-        };
+        f.found = "Memory compression is off.".into();
         f.todo = Some(
             "To return to Windows' default, run Enable-MMAgent -MemoryCompression in PowerShell as administrator, \
              then restart. Warden doesn't change it itself."

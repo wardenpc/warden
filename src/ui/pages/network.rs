@@ -330,7 +330,7 @@ impl WardenApp {
             self.set_ping_target(&tg);
         }
         // Stop is a user stop: no automatic resume until the user presses Start
-        // (or sets a target). See net_ping's module docs.
+        // (choosing a target doesn't start it). See net_ping's module docs.
         if toggle {
             if running {
                 self.ping.stop();

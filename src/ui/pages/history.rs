@@ -127,7 +127,7 @@ impl WardenApp {
                     if older_waiting > 0
                         && ui
                             .add(secondary_button(&t, &format!("Restore older settings ({older_waiting})")))
-                            .on_hover_text("Settings an older version of Warden changed for the whole PC")
+                            .on_hover_text("Settings an older version of Warden changed, waiting for your choice")
                             .clicked()
                     {
                         act = Some(UiAct::Older);

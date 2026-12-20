@@ -465,6 +465,12 @@ impl WardenApp {
         // Hardware facts + driver health: one background read, never polled.
         let ctx = self.ctx.clone();
         self.intel.request(&ctx);
+        // A storage speed test folder an earlier run left behind (Warden closed mid-test).
+        if !cfg!(test) {
+            let _ = std::thread::Builder::new()
+                .name("warden-speedtest-cleanup".into())
+                .spawn(crate::probe::diskbench::cleanup_leftovers);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1030,7 +1036,9 @@ impl WardenApp {
                         tweaks: true,
                         dns: true,
                         games: true,
-                        then: Some(WardenApp::history_reload_if_loaded),
+                        // Also undoes the older version's waiting settings:
+                        // count them again (this refreshes History too).
+                        then: Some(WardenApp::older_after),
                         ..Default::default()
                     },
                     crate::revert::revert_everything,
@@ -1082,14 +1090,12 @@ impl WardenApp {
             return;
         }
         self.ping_input = host.to_string();
+        // Choosing a target never starts the ping: it stays off until the user
+        // presses Start (as the page and the FAQ say). A running ping switches
+        // to the new target.
         if self.ping.target() != host {
             self.ping.set_target(host);
         }
-        if !self.ping.running() {
-            let c = self.ctx.clone();
-            self.ping.start(move || c.request_repaint());
-        }
-        self.remember_live_ping(true);
     }
 
     /// Keep the user's live ping choice between launches.
@@ -1258,6 +1264,7 @@ impl WardenApp {
                             "Restore your original DNS servers (if Warden changed them)",
                             "Remove per-game CPU priority entries that still hold Warden's value (others are listed, not changed)",
                             "Re-enable startup apps Warden disabled",
+                            "Undo settings an older version of Warden changed, if they are still as it set them",
                         ] {
                             widgets::bullet(ui, &t, line, t.text_muted);
                         }
@@ -1349,13 +1356,7 @@ impl WardenApp {
                         .font(theme::semibold(theme::tokens::DIALOG_TITLE))
                         .color(t.text),
                 );
-                widgets::muted(
-                    ui,
-                    &t,
-                    "Warden checked the changes an older version of Warden made and undid your own settings that are \
-                     still as Warden left them. Settings for the whole PC wait for your choice. Each result is also \
-                     listed in History.",
-                );
+                widgets::muted(ui, &t, n.intro());
                 // One group per outcome: a count badge in the overline, the
                 // items on a raised surface.
                 egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
@@ -1578,6 +1579,8 @@ impl Drop for WardenApp {
         self.system_shutdown();
         self.netdiag_shutdown();
         self.bench_shutdown();
+        // A running storage speed test stops and removes its folder (waits a moment at most).
+        crate::probe::diskbench::stop_for_exit(std::time::Duration::from_millis(1500));
     }
 }
 

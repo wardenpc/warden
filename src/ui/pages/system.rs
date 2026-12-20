@@ -598,8 +598,9 @@ impl WardenApp {
                 ui,
                 &t,
                 "Measures how fast a drive reads and writes, in about 25 seconds. It writes one temporary file of up \
-                 to 1 GB, which Windows deletes as soon as the test ends, even if Warden closes. Close games and \
-                 large downloads first: the test slows the drive while it runs.",
+                 to 1 GB, which Windows deletes as soon as the test ends, even if Warden closes. On drives other \
+                 than the Windows drive, the file goes in a \"Warden speed test\" folder, which Warden \
+                 removes afterwards. Close games and large downloads first: the test slows the drive while it runs.",
             );
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;

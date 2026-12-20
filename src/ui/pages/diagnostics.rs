@@ -519,7 +519,7 @@ mod settings_uri_tests {
 
     #[test]
     fn only_plain_settings_pages() {
-        assert!(is_settings_uri(crate::findings::hardware::LOCATION_SETTINGS));
+        assert!(is_settings_uri("ms-settings:privacy-location"));
         for bad in ["", "ms-settings:", "https://example.com", "ms-settings:x&calc", "ms-settings:a b", "file:///c:/x"]
         {
             assert!(!is_settings_uri(bad), "{bad}");

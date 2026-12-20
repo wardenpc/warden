@@ -253,8 +253,6 @@ struct BenchEnv {
     deadline: Duration,
 }
 
-/// How long the read of the current DNS servers may take.
-const CURRENT_DNS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Each resolver needs at most QUERIES_PER_RESOLVER x DNS_TIMEOUT (17 s); a
 /// little slack on top, and the run can never exceed this.
 const RUN_DEADLINE: Duration = Duration::from_secs(30);
@@ -262,7 +260,7 @@ const RUN_DEADLINE: Duration = Duration::from_secs(30);
 impl BenchEnv {
     fn real() -> Self {
         BenchEnv {
-            current_dns: Box::new(|| current_dns_timeout(CURRENT_DNS_TIMEOUT)),
+            current_dns: Box::new(read_current_dns),
             make_query: Arc::new(|ip: Ipv4Addr| -> QueryFn {
                 let sock = UdpSocket::bind(SocketAddr::from(([0, 0, 0, 0], 0)))
                     .and_then(|s| s.connect(SocketAddr::from((ip, 53))).map(|_| s))
@@ -606,30 +604,131 @@ fn run_benchmark(
 // Current DNS / apply / restore
 // ---------------------------------------------------------------------------
 
+/// Adapters that are up with an IPv4 default gateway. Used only by the Apply and
+/// Restore actions ([`active_adapters`]); [`read_current_dns`] applies the same
+/// filter in-process, so keep the two in step.
 const ACTIVE_FILTER: &str =
     "Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' }";
 
-const CURRENT_DNS_SCRIPT_TAIL: &str = " | ForEach-Object { $_.DNSServer } | ForEach-Object { $_.ServerAddresses }";
+/// Pure (tested): the servers in order, each once (the first is the primary).
+/// One adapter's DNS servers with IPv4 before IPv6, each family in its own
+/// order. Windows may list them mixed; the old PowerShell read (and
+/// Overview's DNS tile, which shows the first one) put IPv4 first.
+fn ipv4_first(addrs: Vec<IpAddr>) -> Vec<IpAddr> {
+    let (mut v4, v6): (Vec<IpAddr>, Vec<IpAddr>) = addrs.into_iter().partition(IpAddr::is_ipv4);
+    v4.extend(v6);
+    v4
+}
 
-fn parse_dns_list(out: &str) -> Vec<String> {
+fn dedupe_in_order(addrs: impl IntoIterator<Item = IpAddr>) -> Vec<String> {
     let mut seen = HashSet::new();
-    out.lines()
-        .filter_map(|l| l.trim().parse::<IpAddr>().ok())
-        .map(|ip| ip.to_string())
-        .filter(|s| seen.insert(s.clone()))
-        .collect()
+    addrs.into_iter().map(|ip| ip.to_string()).filter(|s| seen.insert(s.clone())).collect()
 }
 
 /// DNS servers currently configured on active adapters (IPv4 + IPv6 strings).
+/// Empty when they can't be read.
 pub fn current_dns() -> Vec<String> {
-    util::powershell(&format!("{ACTIVE_FILTER}{CURRENT_DNS_SCRIPT_TAIL}"))
-        .map(|o| parse_dns_list(&o))
-        .unwrap_or_default()
+    read_current_dns().unwrap_or_default()
 }
 
-/// [`current_dns`] that gives up after `timeout` and says why it failed.
-fn current_dns_timeout(timeout: Duration) -> Result<Vec<String>, String> {
-    util::powershell_timeout(&format!("{ACTIVE_FILTER}{CURRENT_DNS_SCRIPT_TAIL}"), timeout).map(|o| parse_dns_list(&o))
+/// The address in a `SOCKET_ADDRESS`, if it is IPv4 or IPv6.
+///
+/// # Safety
+/// `a.lpSockaddr` must be null or point at `a.iSockaddrLength` readable bytes.
+unsafe fn socket_ip(a: &windows_sys::Win32::Networking::WinSock::SOCKET_ADDRESS) -> Option<IpAddr> {
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_IN, SOCKADDR_IN6};
+    if a.lpSockaddr.is_null() {
+        return None;
+    }
+    let len = usize::try_from(a.iSockaddrLength).unwrap_or(0);
+    match (*a.lpSockaddr).sa_family {
+        AF_INET if len >= std::mem::size_of::<SOCKADDR_IN>() => {
+            let sin = &*(a.lpSockaddr as *const SOCKADDR_IN);
+            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.S_un.S_addr))))
+        }
+        AF_INET6 if len >= std::mem::size_of::<SOCKADDR_IN6>() => {
+            let sin6 = &*(a.lpSockaddr as *const SOCKADDR_IN6);
+            Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.u.Byte)))
+        }
+        _ => None,
+    }
+}
+
+/// The DNS servers of every adapter that is up and has an IPv4 default
+/// gateway, in adapter order, each server once. Read in-process with
+/// `GetAdaptersAddresses` (no PowerShell; it returns at once, so no timeout is
+/// needed). Like Windows' own DNS client list, an IPv6 adapter with no server
+/// set may show the `fec0:0:0:ffff::1`-`3` placeholders: kept, as before.
+fn read_current_dns() -> Result<Vec<String>, String> {
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_MULTICAST,
+        IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_UNSPEC};
+
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+    // u64 elements keep the buffer aligned for the structs inside it.
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    let mut rc = ERROR_BUFFER_OVERFLOW;
+    // The list can grow between calls: retry a few times with the size asked for.
+    for _ in 0..4 {
+        buf = vec![0u64; (size as usize).div_ceil(8)];
+        // SAFETY: the buffer holds `size` writable bytes; the call writes at most that.
+        rc = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                flags,
+                std::ptr::null(),
+                buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            )
+        };
+        if rc != ERROR_BUFFER_OVERFLOW {
+            break;
+        }
+    }
+    if rc == ERROR_NO_DATA {
+        return Ok(Vec::new());
+    }
+    if rc != NO_ERROR {
+        return Err(format!("Couldn't read the network adapters (error {rc})."));
+    }
+
+    let mut servers = Vec::new();
+    // SAFETY: on success the buffer holds a linked list of adapters whose
+    // pointers all point inside it; `buf` outlives the walk.
+    unsafe {
+        let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !a.is_null() {
+            let ad = &*a;
+            let mut has_v4_gateway = false;
+            let mut g = ad.FirstGatewayAddress;
+            while !g.is_null() {
+                let ga = &(*g).Address;
+                if !ga.lpSockaddr.is_null() && (*ga.lpSockaddr).sa_family == AF_INET {
+                    has_v4_gateway = true;
+                    break;
+                }
+                g = (*g).Next;
+            }
+            if ad.OperStatus == IfOperStatusUp && has_v4_gateway {
+                let mut this = Vec::new();
+                let mut d = ad.FirstDnsServerAddress;
+                while !d.is_null() {
+                    if let Some(ip) = socket_ip(&(*d).Address) {
+                        this.push(ip);
+                    }
+                    d = (*d).Next;
+                }
+                servers.extend(ipv4_first(this));
+            }
+            a = ad.Next;
+        }
+    }
+    Ok(dedupe_in_order(servers))
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -1219,6 +1318,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_adapters_ipv4_dns_comes_before_its_ipv6() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let a = ipv4_first(vec![ip("2606:4700:4700::1111"), ip("1.1.1.1"), ip("fe80::1"), ip("1.0.0.1")]);
+        assert_eq!(a, [ip("1.1.1.1"), ip("1.0.0.1"), ip("2606:4700:4700::1111"), ip("fe80::1")]);
+        // Adapter by adapter: the second adapter's IPv4 stays after the first's IPv6.
+        let mut all = a;
+        all.extend(ipv4_first(vec![ip("2001:4860:4860::8888"), ip("8.8.8.8")]));
+        assert_eq!(
+            dedupe_in_order(all),
+            ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "fe80::1", "8.8.8.8", "2001:4860:4860::8888"]
+        );
+        assert!(ipv4_first(Vec::new()).is_empty());
+    }
+
+    #[test]
     fn dns_changed_after_warden_is_detected_in_order() {
         let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let written = w(&["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111"]);
@@ -1283,6 +1397,38 @@ mod tests {
             println!("{server}: cached={cached:?} uncached/nxdomain={nx:?}");
             assert!(cached.is_some() && nx.is_some());
         }
+    }
+
+    #[test]
+    fn dns_list_keeps_order_and_drops_repeats() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let got = dedupe_in_order([ip("192.168.1.1"), ip("1.1.1.1"), ip("192.168.1.1"), ip("2606:4700:4700:0::1111")]);
+        assert_eq!(got, ["192.168.1.1", "1.1.1.1", "2606:4700:4700::1111"]);
+        assert!(dedupe_in_order([]).is_empty());
+    }
+
+    /// Parity (read-only): the PowerShell read this replaced, kept here only to
+    /// compare, against the in-process read on this PC. Same servers, same order.
+    /// `cargo test current_dns_matches_old_powershell -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn current_dns_matches_old_powershell() {
+        const OLD_SCRIPT: &str =
+            "Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } \
+             | ForEach-Object { $_.DNSServer } | ForEach-Object { $_.ServerAddresses }";
+        fn old_parse(out: &str) -> Vec<String> {
+            let mut seen = HashSet::new();
+            out.lines()
+                .filter_map(|l| l.trim().parse::<IpAddr>().ok())
+                .map(|ip| ip.to_string())
+                .filter(|s| seen.insert(s.clone()))
+                .collect()
+        }
+        let old = util::powershell_timeout(OLD_SCRIPT, Duration::from_secs(30)).map(|o| old_parse(&o));
+        let new = read_current_dns();
+        println!("old (PowerShell) = {old:?}");
+        println!("new (in-process) = {new:?}");
+        assert_eq!(new.unwrap(), old.unwrap());
     }
 
     // ---- Benchmark lifecycle (deterministic: fake queries, no network) ----

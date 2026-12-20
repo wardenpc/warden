@@ -21,9 +21,9 @@ fn tweaked() -> Vec<TcpTemplate> {
     vec![tpl("Internet", "Disabled", "CTCP", "Enabled"), tpl("InternetCustom", "Disabled", "CTCP", "Enabled")]
 }
 
-/// netsh and Get-NetTCPSetting in memory. `ops_left`: sets that succeed
-/// before every later one fails (power lost). `read_fails`: PowerShell
-/// missing or refusing. `read_empty`: it ran but reported nothing.
+/// netsh and the TCP settings read in memory. `ops_left`: sets that succeed
+/// before every later one fails (power lost). `read_fails`: the WMI read
+/// failing or refusing. `read_empty`: it ran but reported nothing.
 struct Tcp {
     t: Vec<TcpTemplate>,
     ops_left: Option<usize>,

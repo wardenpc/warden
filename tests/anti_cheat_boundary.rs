@@ -42,6 +42,10 @@ const BANNED: &[(&str, &str)] = &[
     ("Process32NextW", "process listing"),
     ("Module32First", "module listing"),
     ("Module32FirstW", "module listing"),
+    ("Module32Next", "module listing"),
+    ("Module32NextW", "module listing"),
+    ("Thread32First", "thread listing"),
+    ("Thread32Next", "thread listing"),
     ("EnumProcesses", "process listing"),
     ("K32EnumProcesses", "process listing"),
     ("EnumProcessModules", "module listing"),
@@ -52,9 +56,24 @@ const BANNED: &[(&str, &str)] = &[
     ("WTSEnumerateProcesses", "process listing"),
     ("WTSEnumerateProcessesW", "process listing"),
     ("tasklist", "process listing"),
+    ("Get-Process", "process listing"),
     ("taskkill", "ending other processes"),
     ("Stop-Process", "ending other processes"),
     ("Win32_Process", "process listing (WMI)"),
+    ("CIM_Process", "process listing (WMI)"),
+    ("Win32_SessionProcess", "process listing (WMI)"),
+    ("CIM_ProcessExecutable", "process inspection (WMI)"),
+    ("Win32_Thread", "thread listing (WMI)"),
+    ("CIM_Thread", "thread listing (WMI)"),
+    ("Win32_PerfFormattedData_PerfProc_Process", "process listing (WMI performance data)"),
+    ("Win32_PerfRawData_PerfProc_Process", "process listing (WMI performance data)"),
+    ("Win32_ProcessTrace", "process start and stop events (WMI)"),
+    ("Win32_ProcessStartTrace", "process start events (WMI)"),
+    ("Win32_ProcessStopTrace", "process stop events (WMI)"),
+    ("Win32_ModuleLoadTrace", "module load events (WMI)"),
+    ("WTSEnumerateProcessesExW", "process listing"),
+    ("EnumProcessModulesEx", "process inspection"),
+    ("K32EnumProcessModulesEx", "process inspection"),
     // Input and graphics hooks.
     ("SetWindowsHookEx", "input or window hooks"),
     ("SetWindowsHookExW", "input or window hooks"),
@@ -90,10 +109,6 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("CreateProcessW", "helper/pmtrust.rs", 2, "start the verified PresentMon copy"),
     // Security test of the helper's caller check: opens a child process the test itself started.
     ("OpenProcess", "helper/tests.rs", 2, "test-only: the test's own child process"),
-    // Memory compression state when Get-MMAgent is denied: looks up one Windows system process by
-    // name ('Memory Compression'). Pre-existing since 0.7; flagged for the owner's review in the
-    // 2026-12-18 report.
-    ("Get-Process", "probe/gaming.rs", 1, "Windows' 'Memory Compression' process by name"),
 ];
 
 /// Windows API feature sets that exist only for the banned work above.

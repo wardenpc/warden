@@ -1423,48 +1423,6 @@ fn intel_i22x(l: &NetLink, nics: &[crate::hw::NicFacts]) -> Option<Finding> {
     Some(f)
 }
 
-/// Why Wi-Fi details can be missing on Windows 11 24H2 and later.
-const WIFI_HIDDEN_NOTE: &str = "Windows hid the Wi-Fi standard and link rates because location access is off \
-                                for desktop apps (or Location services is off).";
-const WIFI_LOCATION_PATH: &str = "Optional: in Settings > Privacy & security > Location, turn on Location services \
-                                  and \"Let desktop apps access your location\". This applies to all desktop apps, and leaving it off is fine.";
-/// The Settings page for location access (opened only when the user clicks).
-pub const LOCATION_SETTINGS: &str = "ms-settings:privacy-location";
-
-/// The connected Wi-Fi link's details were all withheld by Windows.
-fn wifi_details_hidden(w: &crate::probe::net::Wifi) -> Finding {
-    let mut f = base("net_wifi", Area::Network, "Wi-Fi details hidden by Windows", Severity::Informational);
-    f.confidence = Some((
-        Confidence::Likely,
-        "Windows' Wi-Fi service refused the request with \"access denied\", which it does while location access \
-         is off for desktop apps.",
-    ));
-    f.found = "The internet connection runs over Wi-Fi, but Windows hid its signal and speed from Warden.".into();
-    let mut ev = vec![
-        "Since Windows 11 24H2, Windows treats Wi-Fi connection details as location information and only shares \
-         them with desktop apps while location access is on for them."
-            .into(),
-        "Warden only reads the signal strength, Wi-Fi standard and link speed. It never reads or keeps your \
-         network's name or your router's ID."
-            .into(),
-    ];
-    if let Some(b) = w.band() {
-        ev.push(format!("Band: {b}."));
-    }
-    f.evidence = ev;
-    f.why = "Without the signal strength, Warden can't tell whether a weak Wi-Fi signal is behind lag spikes. \
-             Everything else in Warden works the same."
-        .into();
-    f.todo = Some(
-        "Nothing is required: leaving location off is fine. If you want these details, turn on Location services and \"Let \
-         desktop apps access your location\" in Settings > Privacy & security > Location, then press Refresh. These settings \
-         apply to all desktop apps, not just Warden, so you can turn them off again afterwards."
-            .into(),
-    );
-    f.fix = Some(Fix::Settings(LOCATION_SETTINGS));
-    f
-}
-
 fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut fine = Vec::new();
@@ -1554,25 +1512,11 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
                 out.push(f);
             }
         } else if let Some(w) = &l.wifi {
-            let Some(signal) = w.signal else {
-                // Windows held back everything Warden reads (24H2+, location off).
-                if w.location_blocked {
-                    out.push(wifi_details_hidden(w));
-                }
-                continue;
-            };
+            // No reading from Windows: nothing to judge, so nothing is said.
+            let Some(signal) = w.signal else { continue };
             let mut ev = vec![format!("Signal {signal}%.")];
-            if let (Some(rx), Some(tx)) = (w.rx_mbps, w.tx_mbps) {
-                ev.push(format!("Link {rx} Mbps down / {tx} Mbps up."));
-            }
-            if let Some(s) = w.standard {
-                ev.push(format!("Standard: {s}."));
-            }
             if let Some(b) = w.band() {
                 ev.push(format!("Band: {b}."));
-            }
-            if w.location_blocked {
-                ev.push(format!("{WIFI_HIDDEN_NOTE} {WIFI_LOCATION_PATH}"));
             }
             let weak = signal < 50;
             let mut f = base(
@@ -1583,11 +1527,7 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
             );
             f.confidence = Some((
                 Confidence::Confirmed,
-                if w.location_blocked {
-                    "Worked out from the signal strength (RSSI) Windows' Wi-Fi service reports, the way Windows does."
-                } else {
-                    "Reported by Windows' Wi-Fi service."
-                },
+                "Worked out from the signal strength (RSSI) Windows' Wi-Fi service reports, the way Windows does.",
             ));
             f.found = format!("The internet connection runs over Wi-Fi, with {signal}% signal.");
             f.why = if weak {
@@ -1603,7 +1543,12 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
                 ev.push("2.4 GHz is slower and more crowded than 5 GHz; most routers offer both.".into());
             }
             f.evidence = ev;
-            f.todo = Some("An Ethernet cable gives the steadiest connection. Otherwise move closer to the router or use its 5 GHz network.".into());
+            f.todo = Some(if w.band() == Some("2.4 GHz") {
+                "An Ethernet cable gives the steadiest connection. Otherwise move closer to the router or use its 5 GHz network."
+                    .into()
+            } else {
+                "An Ethernet cable gives the steadiest connection. Otherwise move closer to the router.".into()
+            });
             out.push(f);
         }
     }
@@ -2264,7 +2209,7 @@ mod tests {
         // Wi-Fi.
         let mut w = nl("Wi-Fi 6E", 0);
         w.wireless = true;
-        w.wifi = Some(crate::probe::net::Wifi { signal: Some(35), channel: Some(6), ..Default::default() });
+        w.wifi = Some(crate::probe::net::Wifi { signal: Some(35), channel: Some(6) });
         let wf = network(&[w.clone()], &[]);
         assert_eq!(wf[0].severity, Severity::NeedsAttention);
         assert!(wf[0].evidence.iter().any(|e| e.contains("2.4 GHz")));
@@ -2273,27 +2218,24 @@ mod tests {
     }
 
     #[test]
-    fn wifi_with_location_off() {
+    fn wifi_without_a_reading() {
         use crate::probe::net::Wifi;
         let mut w = nl("RZ616 Wi-Fi 6E 160MHz", 0);
         w.wireless = true;
-        // Windows withheld everything (24H2+, location off): an explanation, never a problem.
-        w.wifi = Some(Wifi { location_blocked: true, channel: Some(36), ..Default::default() });
-        let f = network(&[w.clone()], &[]);
-        assert_eq!(f.len(), 1);
-        assert_eq!(f[0].title, "Wi-Fi details hidden by Windows");
-        assert_eq!(f[0].severity, Severity::Informational);
-        assert_eq!(f[0].fix, Some(Fix::Settings(LOCATION_SETTINGS)));
-        assert!(f[0].evidence.iter().any(|e| e.contains("never reads or keeps")));
-        assert!(f[0].evidence.iter().any(|e| e.contains("5 GHz")));
-        assert!(f[0].todo.as_deref().unwrap().contains("Nothing is required"));
-        // Signal recovered from RSSI: the normal judgement, plus a note on what's missing; no Settings button.
-        w.wifi = Some(Wifi { location_blocked: true, signal: Some(30), ..Default::default() });
+        // No signal reading: nothing is judged and nothing points at location settings.
+        w.wifi = Some(Wifi { channel: Some(36), ..Default::default() });
+        assert!(network(&[w.clone()], &[]).is_empty());
+        // A reading: the normal judgement, from RSSI.
+        w.wifi = Some(Wifi { signal: Some(30), channel: Some(36) });
         let f = network(&[w.clone()], &[]);
         assert_eq!(f[0].title, "Weak Wi-Fi signal");
         assert_eq!(f[0].fix, None);
-        assert!(f[0].evidence.iter().any(|e| e.contains("location access is off")));
-        assert!(!f[0].evidence.iter().any(|e| e.contains("Link ")), "no rates were read");
+        assert!(f[0].evidence.iter().all(|e| !e.to_lowercase().contains("location")), "{:?}", f[0].evidence);
+        assert!(!f[0].todo.as_deref().unwrap().contains("5 GHz"), "already on 5 GHz or 6 GHz");
+        // No channel: the signal alone, no band line.
+        w.wifi = Some(Wifi { signal: Some(30), channel: None });
+        let f = network(&[w.clone()], &[]);
+        assert_eq!(f[0].evidence, vec!["Signal 30%.".to_string()]);
         // A Wi-Fi link that isn't the internet route stays silent either way.
         w.primary = false;
         assert!(network(&[w], &[]).iter().all(|f| f.key != "hw:net_wifi" && !f.title.contains("Wi-Fi")));

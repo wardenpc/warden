@@ -165,8 +165,10 @@ pub struct Settings {
     pub catalogue_updates: bool,
     /// Live ping on Overview and DNS and latency (0.9.0). Off by default: Warden
     /// sends no ping until the user presses Start, and the choice is kept
-    /// between launches.
-    #[serde(default, deserialize_with = "lenient")]
+    /// between launches. Saved as `live_ping_started`: the 0.9.0 source
+    /// release also wrote `live_ping` when a ping target was only chosen, so
+    /// that older key is ignored and never means "started".
+    #[serde(default, rename = "live_ping_started", deserialize_with = "lenient")]
     pub live_ping: bool,
     /// Saves are refused and the file on disk is never saved over: it came
     /// from a newer Warden, or it couldn't be read (`unreadable`).
@@ -534,7 +536,12 @@ mod tests {
     fn live_ping_is_opt_in_and_round_trips() {
         assert!(!Settings::default().live_ping);
         assert!(!Settings::from_json(r#"{"theme": "forest"}"#).live_ping, "older files: off until started");
-        assert!(!Settings::from_json(r#"{"live_ping": 3}"#).live_ping, "a bad value means off");
+        assert!(!Settings::from_json(r#"{"live_ping_started": 3}"#).live_ping, "a bad value means off");
+        assert!(
+            !Settings::from_json(r#"{"live_ping": true}"#).live_ping,
+            "the 0.9.0 key could mean only a chosen target: ignored, so ping stays off"
+        );
+        assert!(Settings::from_json(r#"{"live_ping_started": true}"#).live_ping);
         let on = Settings { live_ping: true, ..Default::default() };
         assert!(Settings::from_json(&serde_json::to_string(&on).unwrap()).live_ping);
     }

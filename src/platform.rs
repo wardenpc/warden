@@ -88,7 +88,8 @@ impl Default for Platform {
     }
 }
 
-/// Read everything (fast: registry and Win32 calls, well under 100 ms).
+/// Read everything: registry, Win32 and in-process WMI reads. No PowerShell is
+/// started (the gaming readings used to start one; 0.9 reads them in process).
 pub fn collect() -> Platform {
     Platform {
         topology: cpu::read(),

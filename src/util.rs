@@ -159,6 +159,10 @@ pub fn run_hidden(program: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// Run a PowerShell script (no profile, hidden window). Returns stdout.
+///
+/// Only for actions the user starts (apply, undo, repair): nothing at startup
+/// or on page open runs PowerShell. `-ExecutionPolicy Bypass` stays so the
+/// built-in modules these actions use load even under a strict policy.
 pub fn powershell(script: &str) -> Result<String, String> {
     let script = format!("{}{script}", powershell_prelude());
     run_hidden("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
@@ -905,8 +909,10 @@ mod tests {
         assert!(src.contains(".env_clear().envs(tool_env())"), "tool_command clears the environment first");
     }
 
-    /// Every PowerShell launch (three places) goes through the clean
-    /// environment and the prelude.
+    /// Every PowerShell launch goes through the clean environment and the
+    /// prelude. The hardware inventory (sysinfo.rs) starts no PowerShell at
+    /// all: it reads WMI in-process (its tests keep the old query only to
+    /// compare against).
     #[test]
     fn every_powershell_launch_is_clean() {
         for (name, src) in [("sysinfo.rs", include_str!("sysinfo.rs")), ("repair.rs", include_str!("repair.rs"))] {
@@ -916,7 +922,9 @@ mod tests {
             );
         }
         let sys = include_str!("sysinfo.rs");
-        assert!(sys.contains("powershell_prelude()"));
+        let sys_main = sys.split("#[cfg(test)]").next().unwrap_or(sys);
+        assert!(!sys_main.contains("powershell.exe") && !sys_main.contains("tool_command("));
+        assert!(sys_main.contains("crate::wmi::query("));
         let util = include_str!("util.rs");
         assert_eq!(util.matches("format!(\"{}{script}\", powershell_prelude())").count(), 2);
     }

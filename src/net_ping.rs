@@ -7,7 +7,8 @@
 //! - the user has not pressed Stop.
 //!
 //! "User stopped" is set only by the Stop button (`stop`) and cleared only by
-//! an explicit user start (`start`: the Start button or setting a target). An
+//! an explicit user start (`start`: the Start button). Choosing a target
+//! never starts the ping. An
 //! automatic resume (`sync_lifecycle`) never clears it, so a user Stop holds
 //! for the rest of the session, across page changes and minimise/restore.
 //! Automatic pauses (`sync_lifecycle`) never set it.
@@ -164,7 +165,8 @@ impl PingMonitor {
         self.inner.lock().target.clone()
     }
 
-    /// Explicit user start (Start button, setting a target): clears "user
+    /// Explicit user start (the Start button; choosing a target doesn't start
+    /// it): clears "user
     /// stopped" and starts the worker. `on_sample` is called after each sample
     /// (UI repaint). The UI only offers this while Network is shown, i.e. while
     /// the lifecycle allows running.

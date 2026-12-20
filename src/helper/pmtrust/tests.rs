@@ -399,6 +399,7 @@ fn is_test_file(rel: &str) -> bool {
 const COMMAND_ALLOWED: &[(&str, &str)] = &[
     ("util.rs", "tool_command/run_tool: Windows' own System32 tools by full path"),
     ("priority/probe.rs", "manual elevated priority probe; runs a copy of the test binary"),
+    ("probe/diskbench.rs", "tests only: mklink to make a junction"),
     ("probe/folder.rs", "tests only: mklink to make a junction"),
     ("protected/install_dir.rs", "tests only: subst and cmd for the install-folder checks"),
     ("protected/tests.rs", "tests only: icacls, cmd and whoami"),

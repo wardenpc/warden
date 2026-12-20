@@ -114,7 +114,9 @@ tool, and for one optional check:
   target). Each ping is an empty 32-byte packet. It pauses when you leave
   those pages or minimise Warden, and Stop turns it off again.
 - **Connection check and traceroute**: ICMP pings to the same public address,
-  and to your router for the connection check.
+  and to your router for the connection check. The traceroute (alone or inside
+  the connection check) also asks your normal DNS for each router's name (a
+  reverse lookup).
 - **DNS benchmark**: DNS lookups of common domains against public resolvers
   (Cloudflare, Google, Quad9, OpenDNS, AdGuard and others) and your current
   one.
@@ -168,12 +170,18 @@ Original values are saved before anything changes. Use **Revert** on a tweak,
 Debloat are the exception: Warden records the removal in History, but you
 reinstall the app from the Microsoft Store.
 
+Settings an older Warden (0.3 to 0.6) changed are never undone on their own.
+They wait for your choice in **History > Restore older settings**.
+**Revert everything** undoes them too, but only where a setting is still the
+way the older Warden left it.
+
 Before uninstalling, use **Revert everything**. If changes are still in
-effect, the uninstaller offers to undo them all first. If you keep them, they
-stay as they are and you can change them back in Windows yourself. It then
-asks whether to delete Warden's saved data (`%LOCALAPPDATA%\Warden` and
-`%ProgramData%\Warden`). Keep it if you kept any changes: the backups there
-are what lets a reinstalled Warden undo them.
+effect, the uninstaller offers to undo them all first. For settings an older
+Warden changed, that covers the ones for your account; ones for the whole PC
+stay as they are. If you keep them, they stay as they are and you can change
+them back in Windows yourself. It then asks whether to delete Warden's saved
+data (`%LOCALAPPDATA%\Warden` and `%ProgramData%\Warden`). Keep it if you kept any
+changes: the backups there are what lets a reinstalled Warden undo them.
 
 A silent uninstall (`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES` or
 `/SILENT`, as deployment tools run it) asks nothing and undoes nothing. Any

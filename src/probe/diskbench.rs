@@ -9,10 +9,16 @@
 //! Safety: the file is created with CREATE_NEW (never overwrites anything)
 //! and FILE_FLAG_DELETE_ON_CLOSE, so Windows deletes it when the last handle
 //! closes, even if Warden crashes. On drives other than the system drive it
-//! goes into a "Warden speed test" folder that Warden creates, which is
-//! removed afterwards only if it's empty.
+//! goes into a "Warden speed test" folder that Warden creates. Warden notes
+//! that folder in its own data folder and removes it after the test. If
+//! Warden closes mid-test, it stops the test and removes the folder on the
+//! way out; if that can't finish in time (or Warden crashed), the next start
+//! removes it. A leftover folder is only ever removed when it holds nothing
+//! but Warden's own test files, and never when it is a link.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BLOCK: usize = 1 << 20;
@@ -22,6 +28,41 @@ const WRITE_CAP: Duration = Duration::from_secs(8);
 const READ_CAP: Duration = Duration::from_secs(5);
 const RANDOM_CAP: Duration = Duration::from_secs(4);
 const PARALLEL: usize = 32;
+
+/// The folder Warden makes at the root of a drive other than the system drive.
+const FOLDER: &str = "Warden speed test";
+/// In Warden's data folder: the speed test folders Warden made and hasn't removed yet.
+const RECORD: &str = "speedtest-folders.txt";
+/// Start of every test file name (`warden-speedtest-<pid>-<nanos>.tmp`).
+const FILE_PREFIX: &str = "warden-speedtest-";
+
+/// Set when Warden is closing: a running test stops at its next step.
+static CANCEL: AtomicBool = AtomicBool::new(false);
+/// A test is running (cleared only after its folder has been removed).
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// One read-modify-write of the record file at a time.
+static RECORD_LOCK: Mutex<()> = Mutex::new(());
+
+fn cancelled() -> bool {
+    CANCEL.load(Ordering::Relaxed)
+}
+
+/// Marks a test as running until dropped.
+struct Running;
+
+impl Running {
+    fn start() -> Running {
+        CANCEL.store(false, Ordering::SeqCst);
+        ACTIVE.store(true, Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BenchResult {
@@ -155,38 +196,176 @@ impl Rng {
     }
 }
 
-/// Where the test file goes on `letter` ("C:"), and the folder Warden created
-/// for it (to remove afterwards), if any.
-fn location(letter: &str, system: bool) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let name = format!(
-        "warden-speedtest-{}-{}.tmp",
+/// A name Warden itself gives a test file: `warden-speedtest-<digits>-<digits>.tmp`.
+#[cfg(test)] // names the test files; cleanup never deletes files
+fn is_test_file_name(name: &str) -> bool {
+    let Some(mid) = name.strip_prefix(FILE_PREFIX).and_then(|r| r.strip_suffix(".tmp")) else {
+        return false;
+    };
+    let mut parts = mid.split('-');
+    let ok = |p: Option<&str>| p.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Remove a speed test folder left behind, but only when it is a real folder
+/// (not a link) that is empty or holds nothing but Warden's own test files.
+/// Anything else in it means it is left alone. True when the folder is gone.
+/// A drive that isn't attached (a USB drive unplugged) also reads as "not
+/// found": that is "not now", so the note is kept for when it returns.
+fn remove_leftover(dir: &Path) -> bool {
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) => {
+            return e.kind() == std::io::ErrorKind::NotFound && dir.parent().is_some_and(|root| root.exists());
+        }
+    };
+    if is_link(&meta) || !meta.is_dir() {
+        return false;
+    }
+    // Only an empty folder is removed: Warden never deletes files here. Its
+    // test files are opened delete-on-close, so Windows removes them when
+    // the test (or Warden) ends, even after a crash. remove_dir fails if
+    // anything else is inside, and on a junction it removes only the link.
+    std::fs::remove_dir(dir).is_ok()
+}
+
+/// A path Warden itself would record: `<letter>:\Warden speed test`.
+fn is_drive_test_folder(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\" && &p[3..] == FOLDER
+}
+
+fn read_record(record: &Path) -> Vec<String> {
+    crate::safe_fs::read_data_text(record)
+        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+fn write_record(record: &Path, lines: &[String]) {
+    if lines.is_empty() {
+        let _ = std::fs::remove_file(record);
+    } else {
+        let _ = crate::safe_fs::replace_file(record, (lines.join("\r\n") + "\r\n").as_bytes());
+    }
+}
+
+/// Add (`add`) or drop `dir` in the record file.
+fn note_folder(record: &Path, dir: &Path, add: bool) {
+    let _g = RECORD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let d = dir.to_string_lossy().into_owned();
+    let mut lines = read_record(record);
+    let had = lines.iter().any(|l| l.eq_ignore_ascii_case(&d));
+    if add && !had {
+        lines.push(d);
+    } else if !add && had {
+        lines.retain(|l| !l.eq_ignore_ascii_case(&d));
+    } else {
+        return;
+    }
+    write_record(record, &lines);
+}
+
+/// Remove the recorded folders that `valid` accepts; keep the ones that
+/// couldn't be removed (for example a drive that isn't connected), drop the rest.
+fn cleanup_listed(record: &Path, valid: impl Fn(&str) -> bool) {
+    let _g = RECORD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let lines = read_record(record);
+    if lines.is_empty() {
+        return;
+    }
+    let keep: Vec<String> = lines.into_iter().filter(|l| valid(l) && !remove_leftover(Path::new(l))).collect();
+    write_record(record, &keep);
+}
+
+fn record_file() -> PathBuf {
+    crate::util::data_dir().join(RECORD)
+}
+
+/// Once at Warden's start: remove speed test folders an earlier run left
+/// behind (Warden closed or crashed mid-test). Only the folders Warden noted.
+pub fn cleanup_leftovers() {
+    if ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    cleanup_listed(&record_file(), is_drive_test_folder);
+}
+
+/// When Warden closes: stop a running test and wait a moment (at most `max`)
+/// for it to remove its folder. Returns at once when no test runs.
+pub fn stop_for_exit(max: Duration) {
+    if !ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+    CANCEL.store(true, Ordering::SeqCst);
+    let t = Instant::now();
+    while ACTIVE.load(Ordering::SeqCst) && t.elapsed() < max {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn test_file_name() -> String {
+    format!(
+        "{FILE_PREFIX}{}-{}.tmp",
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
-    );
-    if system {
-        return Ok((std::env::temp_dir().join(name), None));
+    )
+}
+
+/// Make the test folder `dir` for a test file, noting it in `record` first.
+/// Returns the test file path and the folder to remove afterwards, if Warden made it.
+fn prepare_folder(dir: &Path, record: &Path) -> Result<(PathBuf, Option<PathBuf>), String> {
+    // An empty real folder there is one an earlier test left behind (Warden
+    // 0.9.0 and earlier kept no record of it): it goes, and is made anew below
+    // as Warden's, so it is removed after the test. remove_leftover never
+    // removes a link, a file or a folder with anything in it: those are the user's.
+    if remove_leftover(dir) {
+        note_folder(record, dir, false);
     }
-    let dir = PathBuf::from(format!(r"{letter}\Warden speed test"));
-    let created = if dir.exists() {
-        None
-    } else {
-        std::fs::create_dir(&dir)
-            .map_err(|e| format!("Windows didn't let Warden create a folder on {letter} ({e})"))?;
-        Some(dir.clone())
-    };
-    Ok((dir.join(name), created))
+    let name = test_file_name();
+    if std::fs::symlink_metadata(dir).is_ok() {
+        // Something the user keeps there: used as it is, never removed.
+        return Ok((dir.join(name), None));
+    }
+    // Noted before it exists, so even a crash right after leaves a note for the next start.
+    note_folder(record, dir, true);
+    if let Err(e) = std::fs::create_dir(dir) {
+        note_folder(record, dir, false);
+        return Err(e.to_string());
+    }
+    Ok((dir.join(name), Some(dir.to_path_buf())))
+}
+
+/// Remove the folder Warden made for a test, and its note once it's gone.
+fn finish_folder(dir: &Path, record: &Path) {
+    if remove_leftover(dir) {
+        note_folder(record, dir, false);
+    }
 }
 
 /// Run the test on the volume `letter`. Blocking (about 25 s at most).
 pub fn run(letter: &str, system: bool) -> Result<BenchResult, String> {
-    let (path, made_dir) = location(letter, system)?;
+    let _running = Running::start(); // dropped last: after the folder is removed
+    if system {
+        return run_at(&std::env::temp_dir().join(test_file_name()), letter);
+    }
+    let record = record_file();
+    let dir = PathBuf::from(format!(r"{letter}\{FOLDER}"));
+    let (path, made_dir) = prepare_folder(&dir, &record)
+        .map_err(|e| format!("Windows didn't let Warden create a folder on {letter} ({e})"))?;
     let r = run_at(&path, letter);
     if let Some(d) = made_dir {
-        // Only succeeds when empty: anything else in it is left alone.
-        let _ = std::fs::remove_dir(d);
+        finish_folder(&d, &record);
     }
     r
 }
+
+const STOPPED: &str = "The test was stopped because Warden is closing";
 
 fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
     let main = open(path, true).map_err(|e| format!("Couldn't create the test file ({e})"))?;
@@ -201,6 +380,9 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
     let t = Instant::now();
     let mut written = 0u64;
     while written < MAX_BYTES && t.elapsed() < WRITE_CAP {
+        if cancelled() {
+            return Err(STOPPED.into());
+        }
         if !io(&main, buf.as_mut(), written, true) {
             return Err(format!("Writing the test file failed ({})", std::io::Error::last_os_error()));
         }
@@ -219,6 +401,9 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
             }
             off += BLOCK as u64;
             read += BLOCK as u64;
+            if cancelled() {
+                return Err(STOPPED.into());
+            }
             if t.elapsed() >= READ_CAP {
                 break 'seq;
             }
@@ -232,6 +417,9 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
     let t = Instant::now();
     let mut n = 0u64;
     while t.elapsed() < RANDOM_CAP {
+        if cancelled() {
+            return Err(STOPPED.into());
+        }
         let off = (rng.next() % blocks) * SMALL as u64;
         if !io(&main, small.as_mut(), off, false) {
             return Err("Reading the test file failed".into());
@@ -257,7 +445,7 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
                     let mut b = Aligned::new(SMALL);
                     let mut r = Rng(0x2545_F491_4F6C_DD1D ^ ((i as u64 + 1) * 0x9E37));
                     let mut k = 0u64;
-                    while t.elapsed() < RANDOM_CAP {
+                    while t.elapsed() < RANDOM_CAP && !cancelled() {
                         if !io(h, b.as_mut(), (r.next() % blocks) * SMALL as u64, false) {
                             break;
                         }
@@ -272,6 +460,9 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
     let rand_qd32_iops = total as f64 / t.elapsed().as_secs_f64();
     drop(handles);
     drop(main); // deletes the file
+    if cancelled() {
+        return Err(STOPPED.into());
+    }
 
     Ok(BenchResult {
         letter: letter.into(),
@@ -363,6 +554,185 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("warden-speedtest-"))
             .count();
         assert_eq!(after, before.len());
+    }
+
+    /// A fresh folder under %TEMP% standing in for a drive root (never a real drive root).
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("warden-diskbench-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn test_file_names() {
+        assert!(is_test_file_name("warden-speedtest-1234-1700000000123456789.tmp"));
+        assert!(is_test_file_name(&test_file_name()));
+        assert!(!is_test_file_name("warden-speedtest-unit-12.tmp"));
+        assert!(!is_test_file_name("warden-speedtest-1-2.tmp.txt"));
+        assert!(!is_test_file_name("warden-speedtest-1-2-3.tmp"));
+        assert!(!is_test_file_name("warden-speedtest--2.tmp"));
+        assert!(!is_test_file_name("photo.jpg"));
+    }
+
+    #[test]
+    fn recorded_paths_must_be_a_drive_test_folder() {
+        assert!(is_drive_test_folder(r"D:\Warden speed test"));
+        assert!(!is_drive_test_folder(r"D:\Users\Warden speed test"));
+        assert!(!is_drive_test_folder(r"D:\Photos"));
+        assert!(!is_drive_test_folder(r"\\server\share\Warden speed test"));
+        assert!(!is_drive_test_folder(r"D:\"));
+    }
+
+    #[test]
+    fn leftover_folder_removed_only_when_it_holds_just_test_files() {
+        let root = scratch("leftover");
+        // Missing: nothing to do.
+        assert!(remove_leftover(&root.join(FOLDER)));
+        // Empty: removed.
+        let dir = root.join(FOLDER);
+        std::fs::create_dir(&dir).unwrap();
+        assert!(remove_leftover(&dir) && !dir.exists());
+        // Files are never deleted, not even ones named like Warden's test
+        // files (Windows removes the real ones itself: delete-on-close).
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("warden-speedtest-1-2.tmp"), b"x").unwrap();
+        assert!(!remove_leftover(&dir) && dir.join("warden-speedtest-1-2.tmp").exists());
+        std::fs::remove_file(dir.join("warden-speedtest-1-2.tmp")).unwrap();
+        // A user file: everything left alone.
+        std::fs::write(dir.join("warden-speedtest-1-2.tmp"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"mine").unwrap();
+        assert!(!remove_leftover(&dir));
+        assert!(dir.join("notes.txt").exists() && dir.join("warden-speedtest-1-2.tmp").exists());
+        std::fs::remove_file(dir.join("notes.txt")).unwrap();
+        // A sub-folder, even an empty one, is not Warden's: left alone.
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        assert!(!remove_leftover(&dir) && dir.join("sub").exists());
+        // A file instead of a folder: left alone.
+        let file = root.join("not a folder");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!remove_leftover(&file) && file.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_drive_that_is_not_attached_keeps_its_note() {
+        // A root that doesn't exist stands in for an unplugged drive.
+        let root = scratch("unplugged");
+        let record = root.join(RECORD);
+        let missing = root.join("no such drive").join(FOLDER);
+        assert!(!remove_leftover(&missing), "not now, not gone");
+        note_folder(&record, &missing, true);
+        cleanup_listed(&record, |_| true);
+        assert_eq!(read_record(&record), vec![missing.to_string_lossy().into_owned()]);
+        // The drive is back and the folder is gone: the note goes too.
+        std::fs::create_dir(root.join("no such drive")).unwrap();
+        cleanup_listed(&record, |_| true);
+        assert!(!record.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_empty_folder_from_an_older_warden_is_removed_after_the_test() {
+        let root = scratch("older");
+        let record = root.join(RECORD);
+        let dir = root.join(FOLDER);
+        std::fs::create_dir(&dir).unwrap(); // left by 0.9.0, never recorded
+        let (path, made) = prepare_folder(&dir, &record).unwrap();
+        assert_eq!(made.as_deref(), Some(dir.as_path()));
+        assert!(dir.is_dir() && path.starts_with(&dir));
+        assert_eq!(read_record(&record), vec![dir.to_string_lossy().into_owned()]);
+        finish_folder(&dir, &record);
+        assert!(!dir.exists() && !record.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_junction_is_never_followed_or_removed() {
+        let root = scratch("junction");
+        let target = root.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.join(FOLDER);
+        // Junctions need no special rights (symbolic links do).
+        let ok = std::process::Command::new(crate::util::system_dir().join("cmd.exe"))
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(ok, "couldn't make a test junction");
+        assert!(!remove_leftover(&link), "a link is refused");
+        assert!(link.exists() && target.exists());
+        std::fs::remove_dir(&link).unwrap(); // removes the junction itself
+        assert!(target.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn folder_is_noted_while_it_exists_and_cleaned_next_start() {
+        let root = scratch("record");
+        let record = root.join(RECORD);
+        let dir = root.join(FOLDER);
+        let (path, made) = prepare_folder(&dir, &record).unwrap();
+        assert_eq!(made.as_deref(), Some(dir.as_path()));
+        assert!(dir.is_dir() && path.starts_with(&dir));
+        assert_eq!(read_record(&record), vec![dir.to_string_lossy().into_owned()]);
+        // A normal finish removes the folder and the note.
+        finish_folder(&dir, &record);
+        assert!(!dir.exists() && !record.exists());
+
+        // Warden closed mid-test: the folder and the note remain (Windows
+        // deletes the delete-on-close test file itself when Warden ends).
+        let (_path, _) = prepare_folder(&dir, &record).unwrap();
+        // The next start removes it.
+        cleanup_listed(&record, |_| true);
+        assert!(!dir.exists() && !record.exists());
+
+        // A noted folder the user has since put files in: left alone, note kept for later.
+        let (_, _) = prepare_folder(&dir, &record).unwrap();
+        std::fs::write(dir.join("mine.txt"), b"mine").unwrap();
+        cleanup_listed(&record, |_| true);
+        assert!(dir.join("mine.txt").exists() && record.exists());
+        // A note that isn't a drive's test folder is dropped without touching anything.
+        cleanup_listed(&record, is_drive_test_folder);
+        assert!(dir.join("mine.txt").exists() && !record.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_existing_folder_with_user_files_is_used_but_never_removed() {
+        let root = scratch("existing");
+        let record = root.join(RECORD);
+        let dir = root.join(FOLDER);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("mine.txt"), b"mine").unwrap();
+        let (path, made) = prepare_folder(&dir, &record).unwrap();
+        assert!(made.is_none() && path.starts_with(&dir) && !record.exists());
+        assert!(dir.join("mine.txt").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_closing_warden_stops_the_test_at_once() {
+        let path = std::env::temp_dir().join(test_file_name());
+        let r = {
+            let _running = Running::start();
+            CANCEL.store(true, Ordering::SeqCst);
+            let t = Instant::now();
+            let r = run_at(&path, "C:");
+            assert!(t.elapsed() < Duration::from_secs(2));
+            r
+        };
+        assert_eq!(r, Err(STOPPED.to_string()));
+        assert!(!path.exists(), "the test file is deleted");
+    }
+
+    #[test]
+    fn stop_for_exit_returns_at_once_when_idle() {
+        let t = Instant::now();
+        stop_for_exit(Duration::from_secs(5));
+        assert!(t.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

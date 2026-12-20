@@ -645,8 +645,9 @@ pub fn pagefile_revert(
 // TCP settings (0.8, network research section 3.5)
 // ---------------------------------------------------------------------------
 //
-// Read with Get-NetTCPSetting (enum names, not localized), changed with
-// netsh. Only values from fixed lists ever reach netsh, so an edited backup
+// Read in-process from WMI (root\StandardCimv2 MSFT_NetTCPSetting, the
+// class behind Get-NetTCPSetting; numbers mapped to its enum names, not
+// localized), changed with netsh when the user clicks. Only values from fixed lists ever reach netsh, so an edited backup
 // file can't pass anything else to it (audit S1). Backup:
 // `Backup.extras["correction.fix_tcp_defaults"]` with each changed setting's
 // original and written value, plus the usual empty marker.
@@ -696,14 +697,16 @@ pub trait TcpIo {
 
 pub struct WinTcp;
 
+/// WQL for the two templates Warden reads (same set as the old
+/// `Get-NetTCPSetting -SettingName Internet,InternetCustom`).
+const TCP_WQL: &str = "SELECT SettingName,AutoTuningLevelLocal,CongestionProvider,EcnCapability \
+     FROM MSFT_NetTCPSetting WHERE SettingName='Internet' OR SettingName='InternetCustom'";
+
 impl TcpIo for WinTcp {
     fn read(&mut self) -> Result<Vec<TcpTemplate>, String> {
-        let out = crate::util::powershell_timeout(
-            "Get-NetTCPSetting -SettingName Internet,InternetCustom -ErrorAction SilentlyContinue | ForEach-Object { \
-             '{0}|{1}|{2}|{3}' -f $_.SettingName, $_.AutoTuningLevelLocal, $_.CongestionProvider, $_.EcnCapability }",
-            std::time::Duration::from_secs(30),
-        )?;
-        Ok(parse_tcp(&out))
+        let rows = crate::wmi::query(r"root\StandardCimv2", TCP_WQL, std::time::Duration::from_secs(30))
+            .map_err(|e| format!("the TCP settings can't be read ({e})"))?;
+        tcp_from_rows(&rows)
     }
 
     fn set(&mut self, field: &TcpField, value: &str) -> Result<(), String> {
@@ -713,7 +716,53 @@ impl TcpIo for WinTcp {
     }
 }
 
-/// Pure: "Name|AutoTuning|Congestion|Ecn" lines from the read script.
+// Number -> name tables for MSFT_NetTCPSetting, from the enums in Windows'
+// own NetTCPIP module (MSFT_NetTCPSetting.cdxml: NetTCPSetting.AutoTuningLevelLocal,
+// .CongestionProvider, .EcnCapability), which is how Get-NetTCPSetting turns
+// the class's numbers into the names the rest of this code uses. The class
+// MOF ValueMaps match (0-4, 0-6, 0-1).
+const TCP_AUTOTUNING_NAMES: [&str; 5] = ["Disabled", "HighlyRestricted", "Restricted", "Normal", "Experimental"];
+const TCP_CONGESTION_NAMES: [&str; 7] = ["Default", "NewReno", "CTCP", "DCTCP", "LEDBAT", "CUBIC", "BBR2"];
+const TCP_ECN_NAMES: [&str; 2] = ["Disabled", "Enabled"];
+
+/// Pure: MSFT_NetTCPSetting rows (as [`crate::wmi::query`] returns them) to
+/// templates. A row with an empty name or a missing (null) value is skipped,
+/// as the old PowerShell read skipped lines with an empty field. A number
+/// outside the known tables is an error, so the status shows Unknown rather
+/// than a guessed name.
+pub fn tcp_from_rows(rows: &[serde_json::Map<String, serde_json::Value>]) -> Result<Vec<TcpTemplate>, String> {
+    fn name(
+        row: &serde_json::Map<String, serde_json::Value>,
+        key: &str,
+        table: &[&str],
+    ) -> Result<Option<String>, String> {
+        match row.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| table.get(usize::try_from(n).ok()?))
+                .map(|s| Some((*s).to_string()))
+                .ok_or_else(|| format!("Windows reported a TCP {key} value Warden doesn't know ({v})")),
+        }
+    }
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(n) = row.get("SettingName").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let a = name(row, "AutoTuningLevelLocal", &TCP_AUTOTUNING_NAMES)?;
+        let c = name(row, "CongestionProvider", &TCP_CONGESTION_NAMES)?;
+        let e = name(row, "EcnCapability", &TCP_ECN_NAMES)?;
+        if let (Some(a), Some(c), Some(e)) = (a, c, e) {
+            out.push(TcpTemplate { name: n.to_string(), autotuning: a, congestion: c, ecn: e });
+        }
+    }
+    Ok(out)
+}
+
+/// Pure: "Name|AutoTuning|Congestion|Ecn" lines, the output of the old
+/// PowerShell read (kept for the parity test and the parser tests).
+#[cfg(test)]
 pub fn parse_tcp(out: &str) -> Vec<TcpTemplate> {
     out.lines()
         .filter_map(|l| {
@@ -2026,6 +2075,73 @@ mod network_tests {
             }
             Ok(())
         }
+    }
+
+    fn tcp_row(n: &str, a: serde_json::Value, c: serde_json::Value, e: serde_json::Value) -> crate::wmi::Row {
+        let mut r = crate::wmi::Row::new();
+        r.insert("SettingName".into(), n.into());
+        r.insert("AutoTuningLevelLocal".into(), a);
+        r.insert("CongestionProvider".into(), c);
+        r.insert("EcnCapability".into(), e);
+        r
+    }
+
+    #[test]
+    fn maps_wmi_numbers_to_get_nettcpsetting_names() {
+        use serde_json::json;
+        let rows = vec![
+            tcp_row("InternetCustom", json!(3), json!(5), json!(0)),
+            tcp_row("Internet", json!(2), json!(6), json!(1)),
+            // skipped like an empty field in the old read: no name, a null value
+            tcp_row("", json!(3), json!(5), json!(0)),
+            tcp_row("Datacenter", json!(null), json!(5), json!(0)),
+        ];
+        assert_eq!(
+            tcp_from_rows(&rows).unwrap(),
+            vec![
+                tpl("InternetCustom", "Normal", "CUBIC", "Disabled"),
+                tpl("Internet", "Restricted", "BBR2", "Enabled")
+            ]
+        );
+        let all: Vec<_> = (0..5).map(|n| tcp_from_rows(&[tcp_row("I", json!(n), json!(n), json!(n % 2))])).collect();
+        let names: Vec<_> = all.iter().map(|t| t.as_ref().unwrap()[0].autotuning.clone()).collect();
+        assert_eq!(names, ["Disabled", "HighlyRestricted", "Restricted", "Normal", "Experimental"]);
+        let c: Vec<_> = (0..7)
+            .map(|n| tcp_from_rows(&[tcp_row("I", json!(3), json!(n), json!(0))]).unwrap()[0].congestion.clone())
+            .collect();
+        assert_eq!(c, ["Default", "NewReno", "CTCP", "DCTCP", "LEDBAT", "CUBIC", "BBR2"]);
+    }
+
+    #[test]
+    fn unknown_wmi_numbers_are_an_error_not_a_guess() {
+        use serde_json::json;
+        assert!(tcp_from_rows(&[tcp_row("Internet", json!(5), json!(5), json!(0))]).is_err());
+        assert!(tcp_from_rows(&[tcp_row("Internet", json!(3), json!(7), json!(0))]).is_err());
+        assert!(tcp_from_rows(&[tcp_row("Internet", json!(3), json!(5), json!(2))]).is_err());
+        assert!(tcp_from_rows(&[tcp_row("Internet", json!(-1), json!(5), json!(0))]).is_err());
+        assert!(tcp_from_rows(&[tcp_row("Internet", json!("Normal"), json!(5), json!(0))]).is_err());
+        assert!(tcp_from_rows(&[]).unwrap().is_empty());
+    }
+
+    /// Read-only parity check on this PC: the old Get-NetTCPSetting read
+    /// (copied here; Warden itself no longer runs it) and the WMI read must
+    /// give the same templates. Order may differ, so both are sorted.
+    /// Run: cargo test tcp_read_parity -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn tcp_read_parity_with_old_powershell() {
+        const OLD: &str =
+            "Get-NetTCPSetting -SettingName Internet,InternetCustom -ErrorAction SilentlyContinue | ForEach-Object { \
+             '{0}|{1}|{2}|{3}' -f $_.SettingName, $_.AutoTuningLevelLocal, $_.CongestionProvider, $_.EcnCapability }";
+        let out = crate::util::powershell_timeout(OLD, std::time::Duration::from_secs(30)).expect("old read");
+        let mut old = parse_tcp(&out);
+        let mut new = WinTcp.read().expect("new read");
+        old.sort_by(|a, b| a.name.cmp(&b.name));
+        new.sort_by(|a, b| a.name.cmp(&b.name));
+        println!("old (PowerShell): {old:?}");
+        println!("new (WMI):        {new:?}");
+        assert!(!new.is_empty(), "no templates read");
+        assert_eq!(old, new);
     }
 
     #[test]

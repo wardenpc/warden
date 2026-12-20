@@ -461,11 +461,17 @@ fn memory_compression_states() {
     let off = f(Ok(MemCompression::Reported(false)));
     assert_eq!(off.severity, Severity::Informational, "restoring the default is offered as information only");
     assert!(off.todo.unwrap().contains("Enable-MMAgent"));
-    let inferred = f(Ok(MemCompression::ProcessPresent(false)));
-    assert_eq!(inferred.confidence.unwrap().0, Confidence::Likely);
-    assert!(inferred.found.contains("appears"));
-    assert_eq!(f(Ok(MemCompression::ProcessPresent(true))).severity, Severity::Healthy);
-    assert_eq!(f(Err("x".into())).severity, Severity::UnableToVerify);
+    // A real read error keeps the generic "couldn't read" card.
+    let failed = f(Err("x".into()));
+    assert_eq!(failed.severity, Severity::UnableToVerify);
+    assert!(failed.found.contains("couldn't read"));
+    // Not elevated: an honest "not checked" note, not a malfunction.
+    let unelevated = f(Err(crate::probe::gaming::MC_NEEDS_ADMIN.into()));
+    assert_eq!(unelevated.severity, Severity::Informational);
+    assert!(unelevated.found.starts_with("Not checked"), "{}", unelevated.found);
+    assert!(unelevated.why.contains("administrator") && !unelevated.found.contains("couldn't read"));
+    assert!(unelevated.confidence.is_none());
+    assert!(unelevated.todo.unwrap().contains("Get-MMAgent"));
 }
 
 // --- C12 -------------------------------------------------------------------

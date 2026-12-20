@@ -1,11 +1,9 @@
 //! Read-only hardware / Windows / driver inventory. Never modifies anything.
 //!
-//! Sources: one PowerShell invocation running documented CIM queries (constant
-//! script, JSON output), plus a few direct read-only registry / Win32 reads.
-//! No per-process data is touched.
+//! Sources: documented WMI (CIM) queries run in Warden's own process
+//! (`crate::wmi`, constant WQL, no PowerShell), plus a few direct read-only
+//! registry / Win32 reads. No per-process data is touched.
 
-use std::io::Read;
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -113,27 +111,37 @@ pub struct SystemInfo {
     pub errors: Vec<String>,
 }
 
-/// Blocking (may take 1–4 s). Call from a background thread.
+/// Blocking (usually well under a second; at most about 20 s). Call from a
+/// background thread.
 pub fn collect() -> SystemInfo {
     let mut info = SystemInfo::default();
 
-    // Start PowerShell first; do the fast registry / Win32 reads while it runs.
-    let child = spawn_powershell(PS_SCRIPT);
+    // Start the WMI queries first; do the fast registry / Win32 reads while
+    // they run.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new().name("warden-sysinfo-wmi".into()).spawn(move || {
+        let _ = tx.send(query_cim(QUERY_TIMEOUT));
+    });
 
     let vram_entries = read_gpu_class_entries();
     read_os_registry(&mut info);
     info.arch = native_arch();
     let mem_total = memory_total();
 
-    let json = match child {
-        Ok(child) => wait_child(child, PS_TIMEOUT),
-        Err(e) => Err(e),
+    // Each query stops at the shared deadline on its own. The extra wait
+    // here only covers a WMI connection that ignores it; the worker is then
+    // left to finish (or not) in the background.
+    let root = match worker {
+        Ok(_) => rx.recv_timeout(QUERY_TIMEOUT + QUERY_GRACE).map_err(|e| match e {
+            std::sync::mpsc::RecvTimeoutError::Timeout => {
+                format!("timed out after {} s", (QUERY_TIMEOUT + QUERY_GRACE).as_secs())
+            }
+            std::sync::mpsc::RecvTimeoutError::Disconnected => "stopped unexpectedly".to_string(),
+        }),
+        Err(e) => Err(format!("could not start: {e}")),
     };
-    match json {
-        Ok(text) => match serde_json::from_str::<Value>(text.trim()) {
-            Ok(root) => apply_cim(&mut info, &root, &vram_entries),
-            Err(e) => info.errors.push(format!("Could not parse hardware query output: {e}")),
-        },
+    match root {
+        Ok(root) => apply_cim(&mut info, &root, &vram_entries),
         Err(e) => info.errors.push(format!("Hardware query failed: {e}")),
     }
 
@@ -147,92 +155,129 @@ pub fn collect() -> SystemInfo {
 }
 
 // ---------------------------------------------------------------------------
-// PowerShell / CIM
+// WMI (CIM) queries, in-process
 // ---------------------------------------------------------------------------
 
-const PS_TIMEOUT: Duration = Duration::from_secs(20);
+/// Shared deadline for all the WMI queries below.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(20);
+/// Extra wait before `collect` gives up on the query thread.
+const QUERY_GRACE: Duration = Duration::from_secs(2);
 const MAX_OTHER_DRIVERS: usize = 8;
 
-/// Constant script (nothing interpolated). Each section is independent; failures
-/// are reported in `err` and the rest still runs.
-const PS_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
-function ConvertTo-WDate($d) { if ($d -is [datetime]) { $d.ToUniversalTime().ToString('yyyy-MM-dd') } }
-$o = [ordered]@{ err = @() }
-try { $o.cpu = @(Get-CimInstance Win32_Processor -Property Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors | Select-Object Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors) } catch { $o.err += "CPU: $($_.Exception.Message)" }
-try { $o.gpu = @(Get-CimInstance Win32_VideoController -Property Name,DriverVersion,DriverDate,PNPDeviceID | Select-Object Name,DriverVersion,@{n='DriverDate';e={ConvertTo-WDate $_.DriverDate}},PNPDeviceID) } catch { $o.err += "GPU: $($_.Exception.Message)" }
-try { $o.cs = Get-CimInstance Win32_ComputerSystem -Property TotalPhysicalMemory,Manufacturer,Model,PCSystemType | Select-Object TotalPhysicalMemory,Manufacturer,Model,PCSystemType } catch { $o.err += "RAM total: $($_.Exception.Message)" }
-try { $o.memarr = @(Get-CimInstance Win32_PhysicalMemoryArray -Property MemoryDevices,Use | Select-Object MemoryDevices,Use) } catch { $o.err += "Memory slots: $($_.Exception.Message)" }
-try { $o.mem = @(Get-CimInstance Win32_PhysicalMemory -Property Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,Manufacturer,BankLabel,DeviceLocator,PartNumber,FormFactor | Select-Object Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,Manufacturer,BankLabel,DeviceLocator,PartNumber,FormFactor) } catch { $o.err += "RAM modules: $($_.Exception.Message)" }
-try { $o.board = Get-CimInstance Win32_BaseBoard -Property Manufacturer,Product | Select-Object Manufacturer,Product } catch { $o.err += "Motherboard: $($_.Exception.Message)" }
-try { $o.bios = Get-CimInstance Win32_BIOS -Property Manufacturer,SMBIOSBIOSVersion,ReleaseDate | Select-Object Manufacturer,SMBIOSBIOSVersion,@{n='ReleaseDate';e={ConvertTo-WDate $_.ReleaseDate}} } catch { $o.err += "BIOS: $($_.Exception.Message)" }
-try { $o.os = Get-CimInstance Win32_OperatingSystem -Property Caption,OSArchitecture | Select-Object Caption,OSArchitecture } catch { $o.err += "Windows edition: $($_.Exception.Message)" }
-try { $o.pdisk = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -Property FriendlyName,Size,MediaType,BusType,HealthStatus | Select-Object FriendlyName,Size,MediaType,BusType,HealthStatus) } catch { $o.err += "Disks (storage): $($_.Exception.Message)" }
-if (-not $o.pdisk) { try { $o.ddrive = @(Get-CimInstance Win32_DiskDrive -Property Model,Size | Select-Object Model,Size) } catch { $o.err += "Disks: $($_.Exception.Message)" } }
-try { $o.net = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -Filter "ConnectorPresent=TRUE" -Property InterfaceDescription,DriverVersionString,DriverDate,DriverProvider | Select-Object InterfaceDescription,DriverVersionString,DriverDate,DriverProvider) } catch { $o.err += "Network adapters: $($_.Exception.Message)" }
-try { $o.drv = @(Get-CimInstance Win32_PnPSignedDriver -Filter "(DeviceClass='MEDIA' AND (DeviceID LIKE 'HDAUDIO%' OR DeviceID LIKE 'PCI%' OR DeviceID LIKE 'USB%')) OR (DeviceClass='SYSTEM' AND (Manufacturer LIKE 'Advanced Micro%' OR Manufacturer LIKE 'AMD%' OR Manufacturer LIKE 'Intel%') AND (DeviceName LIKE '%Chipset%' OR DeviceName LIKE '%PCI Express Root%' OR DeviceName LIKE '%SMBus%' OR DeviceName LIKE '%GPIO%' OR DeviceName LIKE '%PSP%' OR DeviceName LIKE '%Management Engine%' OR DeviceName LIKE '%Serial IO%' OR DeviceName LIKE '%I2C%' OR DeviceName LIKE '%V-Cache%'))" -Property DeviceName,DriverVersion,DriverDate,DriverProviderName,DeviceClass | Select-Object DeviceName,DriverVersion,@{n='DriverDate';e={ConvertTo-WDate $_.DriverDate}},DriverProviderName,DeviceClass) } catch { $o.err += "Drivers: $($_.Exception.Message)" }
-$o | ConvertTo-Json -Depth 4 -Compress
-"#;
+const CIMV2: &str = r"root\cimv2";
+const STORAGE: &str = r"root\Microsoft\Windows\Storage";
+const STANDARD_CIMV2: &str = r"root\StandardCimv2";
 
-fn spawn_powershell(script: &str) -> Result<std::process::Child, String> {
-    // -EncodedCommand (Base64 of UTF-16LE) sidesteps all command-line quoting issues.
-    let script = format!("{}{script}", crate::util::powershell_prelude());
-    let utf16: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-    let encoded = base64_encode(&utf16);
-    crate::util::tool_command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand"])
-        .arg(encoded)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("powershell.exe: {e}"))
+/// Audio devices plus AMD/Intel chipset-type system devices.
+const DRIVER_FILTER: &str = "(DeviceClass='MEDIA' AND (DeviceID LIKE 'HDAUDIO%' OR DeviceID LIKE 'PCI%' OR DeviceID LIKE 'USB%')) OR (DeviceClass='SYSTEM' AND (Manufacturer LIKE 'Advanced Micro%' OR Manufacturer LIKE 'AMD%' OR Manufacturer LIKE 'Intel%') AND (DeviceName LIKE '%Chipset%' OR DeviceName LIKE '%PCI Express Root%' OR DeviceName LIKE '%SMBus%' OR DeviceName LIKE '%GPIO%' OR DeviceName LIKE '%PSP%' OR DeviceName LIKE '%Management Engine%' OR DeviceName LIKE '%Serial IO%' OR DeviceName LIKE '%I2C%' OR DeviceName LIKE '%V-Cache%'))";
+
+/// Builds the hardware query JSON that [`apply_cim`] reads: one key per
+/// section (cpu, gpu, cs, memarr, mem, board, bios, os, pdisk, ddrive, net,
+/// drv), each an array of objects with the selected properties, plus `err`.
+/// Each section is independent; a failure is noted in `err` as
+/// "Section: reason" and the rest still runs. CIM dates (GPU and driver
+/// DriverDate, BIOS ReleaseDate) become yyyy-mm-dd.
+fn query_cim(timeout: Duration) -> Value {
+    let mut q = CimQuery { deadline: Instant::now() + timeout, root: serde_json::Map::new(), err: Vec::new() };
+    q.section(
+        "cpu",
+        "CPU",
+        CIMV2,
+        "SELECT Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors FROM Win32_Processor",
+        &[],
+    );
+    q.section(
+        "gpu",
+        "GPU",
+        CIMV2,
+        "SELECT Name,DriverVersion,DriverDate,PNPDeviceID FROM Win32_VideoController",
+        &["DriverDate"],
+    );
+    q.section(
+        "cs",
+        "RAM total",
+        CIMV2,
+        "SELECT TotalPhysicalMemory,Manufacturer,Model,PCSystemType FROM Win32_ComputerSystem",
+        &[],
+    );
+    q.section("memarr", "Memory slots", CIMV2, "SELECT MemoryDevices,Use FROM Win32_PhysicalMemoryArray", &[]);
+    q.section(
+        "mem",
+        "RAM modules",
+        CIMV2,
+        "SELECT Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,Manufacturer,BankLabel,DeviceLocator,PartNumber,FormFactor FROM Win32_PhysicalMemory",
+        &[],
+    );
+    q.section("board", "Motherboard", CIMV2, "SELECT Manufacturer,Product FROM Win32_BaseBoard", &[]);
+    q.section(
+        "bios",
+        "BIOS",
+        CIMV2,
+        "SELECT Manufacturer,SMBIOSBIOSVersion,ReleaseDate FROM Win32_BIOS",
+        &["ReleaseDate"],
+    );
+    q.section("os", "Windows edition", CIMV2, "SELECT Caption,OSArchitecture FROM Win32_OperatingSystem", &[]);
+    let pdisks = q.section(
+        "pdisk",
+        "Disks (storage)",
+        STORAGE,
+        "SELECT FriendlyName,Size,MediaType,BusType,HealthStatus FROM MSFT_PhysicalDisk",
+        &[],
+    );
+    if pdisks == 0 {
+        q.section("ddrive", "Disks", CIMV2, "SELECT Model,Size FROM Win32_DiskDrive", &[]);
+    }
+    q.section(
+        "net",
+        "Network adapters",
+        STANDARD_CIMV2,
+        "SELECT InterfaceDescription,DriverVersionString,DriverDate,DriverProvider FROM MSFT_NetAdapter WHERE ConnectorPresent=TRUE",
+        &[],
+    );
+    let drivers = format!(
+        "SELECT DeviceName,DriverVersion,DriverDate,DriverProviderName,DeviceClass FROM Win32_PnPSignedDriver WHERE {DRIVER_FILTER}"
+    );
+    q.section("drv", "Drivers", CIMV2, &drivers, &["DriverDate"]);
+
+    let CimQuery { mut root, err, .. } = q;
+    root.insert("err".into(), Value::Array(err));
+    Value::Object(root)
 }
 
-/// Waits for our own child with a timeout (kills it if it hangs, e.g. a stuck WMI provider).
-fn wait_child(mut child: std::process::Child, timeout: Duration) -> Result<String, String> {
-    let mut stdout = child.stdout.take().ok_or("no stdout pipe")?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                return Err(format!("timed out after {} s", timeout.as_secs()));
+struct CimQuery {
+    deadline: Instant,
+    root: serde_json::Map<String, Value>,
+    err: Vec<Value>,
+}
+
+impl CimQuery {
+    /// Run one query with the time left and store its rows under `key`.
+    /// Returns how many rows arrived (0 on error).
+    fn section(&mut self, key: &str, label: &str, namespace: &str, wql: &str, dates: &[&str]) -> usize {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        match crate::wmi::query(namespace, wql, left) {
+            Ok(rows) => {
+                let n = rows.len();
+                let items = rows
+                    .into_iter()
+                    .map(|mut row| {
+                        for d in dates {
+                            if let Some(v) = row.get_mut(*d) {
+                                *v = v.as_str().and_then(crate::wmi::cim_date).map_or(Value::Null, Value::String);
+                            }
+                        }
+                        Value::Object(row)
+                    })
+                    .collect();
+                self.root.insert(key.into(), Value::Array(items));
+                n
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("wait failed: {e}")),
+            Err(e) => {
+                self.err.push(Value::String(format!("{label}: {e}")));
+                0
+            }
         }
     }
-    let bytes = reader.join().map_err(|_| "reader thread panicked".to_string())?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    if text.trim().is_empty() {
-        return Err("no output".into());
-    }
-    Ok(text)
-}
-
-fn base64_encode(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
 }
 
 // ---- tolerant deserialization helpers ----
@@ -448,7 +493,7 @@ struct RawDriver {
     device_class: Option<String>,
 }
 
-/// Fill `info` from the parsed PowerShell JSON. Pure apart from the given registry entries.
+/// Fill `info` from the hardware query JSON (see [`query_cim`]). Pure apart from the given registry entries.
 fn apply_cim(info: &mut SystemInfo, root: &Value, vram: &[(String, u64)]) {
     let errs = &mut info.errors;
     if let Some(Value::Array(a)) = root.get("err") {
@@ -837,8 +882,8 @@ fn checked(s: &Option<String>, field: &str, found: &mut Vec<String>) -> Option<S
     v
 }
 
-/// Inventory from the hardware query's JSON (the shape `collect` gets from
-/// PowerShell) and the display-class VRAM entries. Pure: simulated hardware
+/// Inventory from the hardware query's JSON (the shape [`query_cim`]
+/// builds) and the display-class VRAM entries. Pure: simulated hardware
 /// profiles in test builds and unit tests go through the same parsing.
 pub(crate) fn from_cim(root: &Value, vram: &[(String, u64)]) -> SystemInfo {
     let mut info = SystemInfo::default();
@@ -971,13 +1016,99 @@ fn memory_total() -> Option<u64> {
 mod tests {
     use super::*;
 
+    // ---- parity check against the old PowerShell query (test only) ----
+
+    const PS_TIMEOUT: Duration = Duration::from_secs(20);
+
+    /// The PowerShell script `collect` ran up to 0.9.0, kept only to check the
+    /// in-process WMI version against it. Constant script (nothing
+    /// interpolated). Each section is independent; failures are reported in
+    /// `err` and the rest still runs.
+    const PS_SCRIPT: &str = r#"
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
+    function ConvertTo-WDate($d) { if ($d -is [datetime]) { $d.ToUniversalTime().ToString('yyyy-MM-dd') } }
+    $o = [ordered]@{ err = @() }
+    try { $o.cpu = @(Get-CimInstance Win32_Processor -Property Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors | Select-Object Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors) } catch { $o.err += "CPU: $($_.Exception.Message)" }
+    try { $o.gpu = @(Get-CimInstance Win32_VideoController -Property Name,DriverVersion,DriverDate,PNPDeviceID | Select-Object Name,DriverVersion,@{n='DriverDate';e={ConvertTo-WDate $_.DriverDate}},PNPDeviceID) } catch { $o.err += "GPU: $($_.Exception.Message)" }
+    try { $o.cs = Get-CimInstance Win32_ComputerSystem -Property TotalPhysicalMemory,Manufacturer,Model,PCSystemType | Select-Object TotalPhysicalMemory,Manufacturer,Model,PCSystemType } catch { $o.err += "RAM total: $($_.Exception.Message)" }
+    try { $o.memarr = @(Get-CimInstance Win32_PhysicalMemoryArray -Property MemoryDevices,Use | Select-Object MemoryDevices,Use) } catch { $o.err += "Memory slots: $($_.Exception.Message)" }
+    try { $o.mem = @(Get-CimInstance Win32_PhysicalMemory -Property Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,Manufacturer,BankLabel,DeviceLocator,PartNumber,FormFactor | Select-Object Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,Manufacturer,BankLabel,DeviceLocator,PartNumber,FormFactor) } catch { $o.err += "RAM modules: $($_.Exception.Message)" }
+    try { $o.board = Get-CimInstance Win32_BaseBoard -Property Manufacturer,Product | Select-Object Manufacturer,Product } catch { $o.err += "Motherboard: $($_.Exception.Message)" }
+    try { $o.bios = Get-CimInstance Win32_BIOS -Property Manufacturer,SMBIOSBIOSVersion,ReleaseDate | Select-Object Manufacturer,SMBIOSBIOSVersion,@{n='ReleaseDate';e={ConvertTo-WDate $_.ReleaseDate}} } catch { $o.err += "BIOS: $($_.Exception.Message)" }
+    try { $o.os = Get-CimInstance Win32_OperatingSystem -Property Caption,OSArchitecture | Select-Object Caption,OSArchitecture } catch { $o.err += "Windows edition: $($_.Exception.Message)" }
+    try { $o.pdisk = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -Property FriendlyName,Size,MediaType,BusType,HealthStatus | Select-Object FriendlyName,Size,MediaType,BusType,HealthStatus) } catch { $o.err += "Disks (storage): $($_.Exception.Message)" }
+    if (-not $o.pdisk) { try { $o.ddrive = @(Get-CimInstance Win32_DiskDrive -Property Model,Size | Select-Object Model,Size) } catch { $o.err += "Disks: $($_.Exception.Message)" } }
+    try { $o.net = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -Filter "ConnectorPresent=TRUE" -Property InterfaceDescription,DriverVersionString,DriverDate,DriverProvider | Select-Object InterfaceDescription,DriverVersionString,DriverDate,DriverProvider) } catch { $o.err += "Network adapters: $($_.Exception.Message)" }
+    try { $o.drv = @(Get-CimInstance Win32_PnPSignedDriver -Filter "(DeviceClass='MEDIA' AND (DeviceID LIKE 'HDAUDIO%' OR DeviceID LIKE 'PCI%' OR DeviceID LIKE 'USB%')) OR (DeviceClass='SYSTEM' AND (Manufacturer LIKE 'Advanced Micro%' OR Manufacturer LIKE 'AMD%' OR Manufacturer LIKE 'Intel%') AND (DeviceName LIKE '%Chipset%' OR DeviceName LIKE '%PCI Express Root%' OR DeviceName LIKE '%SMBus%' OR DeviceName LIKE '%GPIO%' OR DeviceName LIKE '%PSP%' OR DeviceName LIKE '%Management Engine%' OR DeviceName LIKE '%Serial IO%' OR DeviceName LIKE '%I2C%' OR DeviceName LIKE '%V-Cache%'))" -Property DeviceName,DriverVersion,DriverDate,DriverProviderName,DeviceClass | Select-Object DeviceName,DriverVersion,@{n='DriverDate';e={ConvertTo-WDate $_.DriverDate}},DriverProviderName,DeviceClass) } catch { $o.err += "Drivers: $($_.Exception.Message)" }
+    $o | ConvertTo-Json -Depth 4 -Compress
+    "#;
+
+    /// A section as `apply_cim` sees it: missing/null -> [], one object -> [it].
+    fn section_items(root: &Value, key: &str) -> Vec<Value> {
+        match root.get(key) {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(a)) => a.clone(),
+            Some(v) => vec![v.clone()],
+        }
+    }
+
+    /// Read-only. Runs the old PowerShell query and the new in-process WMI
+    /// query on this PC and checks they give the same results.
+    /// `cargo test parity_wmi_matches_powershell -- --ignored --nocapture`
+    ///
+    /// Allowed differences: WMI may return extra key properties next to the
+    /// selected ones (ignored by the parsers, so only the selected properties
+    /// are compared), and PowerShell writes a single object where WMI gives
+    /// a one-item array (`many` reads both the same way).
     #[test]
-    fn base64_matches_reference() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    #[ignore]
+    fn parity_wmi_matches_powershell() {
+        let vram = read_gpu_class_entries();
+        let t = Instant::now();
+        let text = crate::util::powershell_timeout(PS_SCRIPT, PS_TIMEOUT).expect("powershell output");
+        let ps_ms = t.elapsed().as_millis();
+        let old: Value = serde_json::from_str(text.trim()).expect("powershell json");
+        let t = Instant::now();
+        let new = query_cim(QUERY_TIMEOUT);
+        let wmi_ms = t.elapsed().as_millis();
+        println!("PowerShell: {ps_ms} ms, in-process WMI: {wmi_ms} ms");
+
+        let mut diffs = Vec::new();
+        for key in ["err", "cpu", "gpu", "cs", "memarr", "mem", "board", "bios", "os", "pdisk", "ddrive", "net", "drv"]
+        {
+            let a = section_items(&old, key);
+            let b = section_items(&new, key);
+            // Keep only the properties PowerShell selected.
+            let b: Vec<Value> = b
+                .into_iter()
+                .zip(a.iter().map(Some).chain(std::iter::repeat(None)))
+                .map(|(nv, ov)| match (nv, ov) {
+                    (Value::Object(n), Some(Value::Object(o))) => {
+                        Value::Object(n.into_iter().filter(|(k, _)| o.contains_key(k)).collect())
+                    }
+                    (nv, _) => nv,
+                })
+                .collect();
+            println!("{key}: PowerShell {} item(s), WMI {} item(s)", a.len(), b.len());
+            if a != b {
+                diffs.push(format!("{key}:\n  PowerShell: {}\n  WMI:        {}", Value::Array(a), Value::Array(b)));
+            }
+        }
+        for d in &diffs {
+            println!("DIFF {d}");
+        }
+
+        let a = from_cim(&old, &vram);
+        let b = from_cim(&new, &vram);
+        let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
+        if a != b {
+            println!("SystemInfo from PowerShell:\n{a}\nSystemInfo from WMI:\n{b}");
+        }
+        assert!(diffs.is_empty(), "{} section(s) differ", diffs.len());
+        assert_eq!(a, b, "parsed SystemInfo differs");
+        println!("parity: all sections and the parsed SystemInfo are equal");
     }
 
     #[test]

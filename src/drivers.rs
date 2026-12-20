@@ -74,7 +74,8 @@ impl Component {
     }
 }
 
-/// A device Windows reports a problem for (Win32_PnPEntity.ConfigManagerErrorCode != 0).
+/// A device Windows reports a problem for (its Device Manager problem code,
+/// the same number as Win32_PnPEntity.ConfigManagerErrorCode, is not 0).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ProblemDevice {
@@ -128,26 +129,113 @@ pub struct DriverReport {
     pub errors: Vec<String>,
 }
 
-/// Read problem devices (blocking, bounded by a timeout).
+/// Read problem devices (blocking, bounded by a timeout). In-process through
+/// the Configuration Manager API (cfgmgr32), the same data Device Manager and
+/// Win32_PnPEntity show: present devices whose status has a problem number
+/// (ConfigManagerErrorCode). No PowerShell, no WMI.
 pub fn read_problem_devices() -> Result<Vec<ProblemDevice>, String> {
-    let script = "$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } \
-                  catch {}; @(Get-CimInstance Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -Property \
-                  Name,PNPClass,ConfigManagerErrorCode,DeviceID | Select-Object \
-                  Name,PNPClass,ConfigManagerErrorCode,DeviceID) | ConvertTo-Json -Compress -Depth 2";
-    let out = crate::util::powershell_timeout(script, Duration::from_secs(20))?;
-    parse_problem_devices(&out)
+    // The calls are local and quick, but run them on a helper thread so a
+    // stuck Plug and Play service can never hold the caller.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("problem-devices".into())
+        .spawn(move || {
+            let _ = tx.send(read_problem_devices_now());
+        })
+        .map_err(|e| format!("couldn't start the device read: {e}"))?;
+    rx.recv_timeout(Duration::from_secs(20)).map_err(|_| "the device read did not finish within 20 s".to_string())?
 }
 
-pub fn parse_problem_devices(json: &str) -> Result<Vec<ProblemDevice>, String> {
-    let t = json.trim().trim_start_matches('\u{FEFF}');
-    if t.is_empty() {
-        return Ok(Vec::new());
+fn read_problem_devices_now() -> Result<Vec<ProblemDevice>, String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_Get_DevNode_Status, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_Locate_DevNodeW,
+        CM_GETIDLIST_FILTER_PRESENT, CM_LOCATE_DEVNODE_NORMAL, CR_BUFFER_SMALL, DN_HAS_PROBLEM,
+    };
+    use windows_sys::Win32::Devices::Properties::{
+        DEVPKEY_Device_Class, DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPKEY_NAME,
+    };
+
+    // The list can grow between the size and list calls (a device plugged
+    // in): retry a few times on CR_BUFFER_SMALL.
+    let mut list: Vec<u16> = Vec::new();
+    let mut ok = false;
+    for _ in 0..4 {
+        let mut len = 0u32;
+        // SAFETY: valid out pointer; null filter = all devices.
+        let r = unsafe { CM_Get_Device_ID_List_SizeW(&mut len, std::ptr::null(), CM_GETIDLIST_FILTER_PRESENT) };
+        if r != 0 {
+            return Err(format!("device list size (CONFIGRET {r})"));
+        }
+        if len == 0 || len > 16 * 1024 * 1024 {
+            return Err(format!("device list size out of range ({len})"));
+        }
+        list = vec![0u16; len as usize];
+        // SAFETY: the buffer holds `len` UTF-16 units.
+        let r =
+            unsafe { CM_Get_Device_ID_ListW(std::ptr::null(), list.as_mut_ptr(), len, CM_GETIDLIST_FILTER_PRESENT) };
+        if r == 0 {
+            ok = true;
+            break;
+        }
+        if r != CR_BUFFER_SMALL {
+            return Err(format!("device list (CONFIGRET {r})"));
+        }
     }
-    if t.starts_with('[') {
-        serde_json::from_str(t).map_err(|e| format!("device list: {e}"))
-    } else {
-        serde_json::from_str::<ProblemDevice>(t).map(|d| vec![d]).map_err(|e| format!("device list: {e}"))
+    if !ok {
+        return Err("device list kept changing while it was read".into());
     }
+
+    let mut out = Vec::new();
+    for id in list.split(|c| *c == 0).filter(|s| !s.is_empty()) {
+        let mut wid: Vec<u16> = id.to_vec();
+        wid.push(0);
+        let mut dn = 0u32;
+        // SAFETY: NUL-terminated id, valid out pointer.
+        if unsafe { CM_Locate_DevNodeW(&mut dn, wid.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) } != 0 {
+            continue; // removed since the list was taken
+        }
+        let (mut status, mut problem) = (0u32, 0u32);
+        // SAFETY: valid out pointers and a located devnode.
+        if unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dn, 0) } != 0 {
+            continue;
+        }
+        if status & DN_HAS_PROBLEM == 0 || problem == 0 {
+            continue;
+        }
+        let name = [DEVPKEY_NAME, DEVPKEY_Device_FriendlyName, DEVPKEY_Device_DeviceDesc]
+            .iter()
+            .find_map(|k| devnode_string(dn, k));
+        out.push(ProblemDevice {
+            name,
+            pnp_class: devnode_string(dn, &DEVPKEY_Device_Class),
+            config_manager_error_code: problem,
+            device_id: Some(String::from_utf16_lossy(id)),
+        });
+    }
+    Ok(out)
+}
+
+/// A string device property, or None when absent or empty.
+fn devnode_string(dn: u32, key: &windows_sys::Win32::Devices::Properties::DEVPROPKEY) -> Option<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Get_DevNode_PropertyW;
+    use windows_sys::Win32::Devices::Properties::DEVPROP_TYPE_STRING;
+    let mut ty = 0u32;
+    let mut size = 0u32;
+    // SAFETY: a null buffer asks for the size.
+    unsafe { CM_Get_DevNode_PropertyW(dn, key, &mut ty, std::ptr::null_mut(), &mut size, 0) };
+    if !(2..=64 * 1024).contains(&size) {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    // SAFETY: the buffer holds `size` bytes.
+    if unsafe { CM_Get_DevNode_PropertyW(dn, key, &mut ty, buf.as_mut_ptr(), &mut size, 0) } != 0
+        || ty != DEVPROP_TYPE_STRING
+    {
+        return None;
+    }
+    let w: Vec<u16> = buf[..size as usize].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+    let s = String::from_utf16_lossy(w.split(|c| *c == 0).next().unwrap_or_default());
+    (!s.is_empty()).then_some(s)
 }
 
 /// Collect and assess (blocking; worker thread).
@@ -490,6 +578,55 @@ mod tests {
     use super::*;
     use crate::hw::GpuFacts;
     use crate::sysinfo::SystemInfo;
+
+    /// The pre-0.9.1 PowerShell read, kept only for the parity test below.
+    const OLD_SCRIPT: &str = "$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = \
+                              [Text.Encoding]::UTF8 } catch {}; @(Get-CimInstance Win32_PnPEntity -Filter \
+                              'ConfigManagerErrorCode <> 0' -Property Name,PNPClass,ConfigManagerErrorCode,DeviceID | \
+                              Select-Object Name,PNPClass,ConfigManagerErrorCode,DeviceID) | ConvertTo-Json -Compress \
+                              -Depth 2";
+
+    /// The old PowerShell JSON parser (single object or list).
+    fn parse_problem_devices(json: &str) -> Result<Vec<ProblemDevice>, String> {
+        let t = json.trim().trim_start_matches('\u{FEFF}');
+        if t.is_empty() {
+            return Ok(Vec::new());
+        }
+        if t.starts_with('[') {
+            serde_json::from_str(t).map_err(|e| format!("device list: {e}"))
+        } else {
+            serde_json::from_str::<ProblemDevice>(t).map(|d| vec![d]).map_err(|e| format!("device list: {e}"))
+        }
+    }
+
+    /// Read-only parity check on this PC: the old PowerShell/WMI read and the
+    /// new cfgmgr32 read must list the same devices. Compared sorted by
+    /// device id; ids compared case-insensitively (both come from the same
+    /// Plug and Play store, but case is not part of a device's identity).
+    /// Run: cargo test problem_devices_parity -- --ignored --nocapture
+    #[test]
+    #[ignore = "reads this PC's devices and starts PowerShell"]
+    fn problem_devices_parity() {
+        let old_out = crate::util::powershell_timeout(OLD_SCRIPT, Duration::from_secs(60)).expect("old read");
+        let norm = |mut v: Vec<ProblemDevice>| {
+            for d in &mut v {
+                d.device_id = d.device_id.as_ref().map(|s| s.to_ascii_uppercase());
+            }
+            v.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+            v
+        };
+        let old = norm(parse_problem_devices(&old_out).expect("old parse"));
+        let new = norm(read_problem_devices().expect("new read"));
+        println!("old (PowerShell): {} device(s)", old.len());
+        for d in &old {
+            println!("  {d:?}");
+        }
+        println!("new (cfgmgr32):   {} device(s)", new.len());
+        for d in &new {
+            println!("  {d:?}");
+        }
+        assert_eq!(old, new);
+    }
 
     fn gpu(vendor: GpuVendor, name: &str, raw: Option<&str>) -> GpuFacts {
         GpuFacts {

@@ -5,28 +5,25 @@
 //!   adapter came up.
 //! - GetBestInterfaceEx: which adapter carries traffic to the internet (a
 //!   routing-table lookup; nothing is sent).
-//! - WlanQueryInterface: signal quality, PHY type and link rates of the
-//!   connected Wi-Fi adapter. The network name (SSID) and access point
+//! - WlanQueryInterface: signal strength (RSSI) and channel of the connected
+//!   Wi-Fi adapter, nothing else. The network name (SSID) and access point
 //!   (BSSID) are never read or kept: Windows treats them as location data.
 //!
-//! Since Windows 11 24H2 the connection query is refused (access denied)
-//! while location access is off for desktop apps, even though Warden reads
-//! none of the location fields. Warden then falls back to the RSSI and channel
-//! queries, which Windows still answers, and records that details were held
-//! back so the finding can say why (confirmed on the dev PC, 25H2).
+//! Warden never asks for the connection attributes
+//! (`wlan_intf_opcode_current_connection`). Since Windows 11 24H2 that query
+//! counts as location access: with location off for desktop apps it is
+//! refused and the first refusal shows a "let this app access your location?"
+//! prompt (seen on the dev PC, 25H2), even though Warden would read none of
+//! the location fields. The RSSI and channel queries aren't location-gated and
+//! are answered either way, so the Wi-Fi standard and link rates, which only
+//! that query gives, aren't shown.
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wifi {
-    /// 0–100 as Windows reports it (None if Windows withheld it).
+    /// 0–100, worked out from the RSSI the way Windows does (None if Windows
+    /// gave no reading).
     pub signal: Option<u32>,
-    /// "Wi-Fi 6E", "Wi-Fi 5", ...
-    pub standard: Option<&'static str>,
-    pub rx_mbps: Option<u32>,
-    pub tx_mbps: Option<u32>,
     pub channel: Option<u32>,
-    /// Windows refused the connection details because location access is off
-    /// for desktop apps (Windows 11 24H2 and later).
-    pub location_blocked: bool,
 }
 
 /// Windows' signal quality from RSSI: 0 at -100 dBm, 100 at -50 dBm, linear
@@ -85,23 +82,10 @@ pub fn rated_mbps(description: &str) -> Option<u64> {
     }
 }
 
-fn phy_name(phy: i32) -> Option<&'static str> {
-    // DOT11_PHY_TYPE: 7 HT (Wi-Fi 4), 8 VHT (Wi-Fi 5), 10 HE (Wi-Fi 6/6E), 11 EHT (Wi-Fi 7).
-    match phy {
-        7 => Some("Wi-Fi 4 (802.11n)"),
-        8 => Some("Wi-Fi 5 (802.11ac)"),
-        10 => Some("Wi-Fi 6 (802.11ax)"),
-        11 => Some("Wi-Fi 7 (802.11be)"),
-        4..=6 => Some("802.11a/b/g"),
-        _ => None,
-    }
-}
-
 fn wifi_now() -> Option<Wifi> {
     use windows_sys::Win32::NetworkManagement::WiFi::{
-        wlan_interface_state_connected, wlan_intf_opcode_channel_number, wlan_intf_opcode_current_connection,
-        wlan_intf_opcode_rssi, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface,
-        WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
+        wlan_interface_state_connected, wlan_intf_opcode_channel_number, wlan_intf_opcode_rssi, WlanCloseHandle,
+        WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_INTERFACE_INFO_LIST,
     };
     let mut version = 0u32;
     let mut h = std::ptr::null_mut();
@@ -122,76 +106,35 @@ fn wifi_now() -> Option<Wifi> {
             if info.isState != wlan_interface_state_connected {
                 continue;
             }
-            let (mut size, mut data) = (0u32, std::ptr::null_mut());
-            // SAFETY: valid handle and GUID; WLAN allocates the result.
-            let r = unsafe {
+            // Signal strength only: never wlan_intf_opcode_current_connection,
+            // which Windows 24H2+ treats as location access (see the top of
+            // this file). The RSSI query carries no location data.
+            let (mut size, mut rs) = (0u32, std::ptr::null_mut());
+            // SAFETY: valid handle and GUID; WLAN allocates the result, an i32 in dBm.
+            let ok = unsafe {
                 WlanQueryInterface(
                     h,
                     &info.InterfaceGuid,
-                    wlan_intf_opcode_current_connection,
+                    wlan_intf_opcode_rssi,
                     std::ptr::null(),
                     &mut size,
-                    &mut data,
+                    &mut rs,
                     std::ptr::null_mut(),
                 )
+            } == 0;
+            let rssi = if ok && !rs.is_null() && size as usize >= std::mem::size_of::<i32>() {
+                // SAFETY: an i32 RSSI value WLAN allocated.
+                let v = unsafe { *(rs as *const i32) };
+                // Windows reports 0 when it has no reading; real values are negative.
+                (v < 0).then_some(v)
+            } else {
+                None
             };
-            const ERROR_ACCESS_DENIED: u32 = 5;
-            let mut wifi =
-                if r == 0 && !data.is_null() && size as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
-                    // SAFETY: the result is a WLAN_CONNECTION_ATTRIBUTES. Only the
-                    // signal, PHY and rate fields are read; SSID and BSSID are not.
-                    let a = unsafe { &*(data as *const WLAN_CONNECTION_ATTRIBUTES) };
-                    let assoc = &a.wlanAssociationAttributes;
-                    let w = Wifi {
-                        signal: Some(assoc.wlanSignalQuality),
-                        standard: phy_name(assoc.dot11PhyType),
-                        rx_mbps: Some(assoc.ulRxRate / 1000),
-                        tx_mbps: Some(assoc.ulTxRate / 1000),
-                        ..Default::default()
-                    };
-                    // SAFETY: WLAN allocated it.
-                    unsafe { WlanFreeMemory(data) };
-                    w
-                } else if r == ERROR_ACCESS_DENIED {
-                    if !data.is_null() {
-                        // SAFETY: WLAN allocated it.
-                        unsafe { WlanFreeMemory(data) };
-                    }
-                    // Location access is off for desktop apps (24H2+). The RSSI
-                    // query carries no location data and is still answered.
-                    let (mut size, mut rs) = (0u32, std::ptr::null_mut());
-                    // SAFETY: as above; the result is an i32 in dBm.
-                    let ok = unsafe {
-                        WlanQueryInterface(
-                            h,
-                            &info.InterfaceGuid,
-                            wlan_intf_opcode_rssi,
-                            std::ptr::null(),
-                            &mut size,
-                            &mut rs,
-                            std::ptr::null_mut(),
-                        )
-                    } == 0;
-                    let rssi = if ok && !rs.is_null() && size as usize >= std::mem::size_of::<i32>() {
-                        // SAFETY: an i32 RSSI value WLAN allocated.
-                        let v = unsafe { *(rs as *const i32) };
-                        // Windows reports 0 when it has no reading; real values are negative.
-                        (v < 0).then_some(v)
-                    } else {
-                        None
-                    };
-                    if !rs.is_null() {
-                        // SAFETY: WLAN allocated it; freed once, on every path.
-                        unsafe { WlanFreeMemory(rs) };
-                    }
-                    Wifi { signal: rssi.map(signal_from_rssi), location_blocked: true, ..Default::default() }
-                } else {
-                    if !data.is_null() {
-                        // SAFETY: WLAN allocated it.
-                        unsafe { WlanFreeMemory(data) };
-                    }
-                    continue;
-                };
+            if !rs.is_null() {
+                // SAFETY: WLAN allocated it; freed once, on every path.
+                unsafe { WlanFreeMemory(rs) };
+            }
+            let mut wifi = Wifi { signal: rssi.map(signal_from_rssi), ..Default::default() };
             let (mut size, mut ch) = (0u32, std::ptr::null_mut());
             // SAFETY: as above; the result is a u32.
             if unsafe {
@@ -215,8 +158,15 @@ fn wifi_now() -> Option<Wifi> {
                 // SAFETY: WLAN allocated it; freed once, on every path.
                 unsafe { WlanFreeMemory(ch) };
             }
-            out = Some(wifi);
-            break;
+            // The first connected adapter with a reading wins; one without a
+            // reading is kept only in case no other adapter has one.
+            if wifi.signal.is_some() {
+                out = Some(wifi);
+                break;
+            }
+            if out.is_none() {
+                out = Some(wifi);
+            }
         }
         // SAFETY: WLAN allocated it.
         unsafe { WlanFreeMemory(list as *const _) };

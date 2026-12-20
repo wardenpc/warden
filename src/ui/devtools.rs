@@ -330,26 +330,38 @@ impl WardenApp {
             self.dev.demo_done = true;
             if demo("migration") {
                 let mut n = crate::legacy::Notice::default();
-                n.undone = vec![
-                    "Game Mode: turned back to the value it had before Warden".into(),
-                    "Network throttling: turned back to the value it had before Warden".into(),
-                ];
                 n.left = vec!["Power plan: changed since Warden set it, so your choice was kept".into()];
                 n.needs_you = vec!["DNS servers: Warden can't confirm this older record, so check them".into()];
-                n.waiting = vec!["Timer resolution: set for the whole PC by an older version of Warden".into()];
+                n.waiting = vec![
+                    "Game Mode: set by an older version of Warden".into(),
+                    "Timer resolution: set for the whole PC by an older version of Warden".into(),
+                ];
                 n.retry = true;
+                n.recorded = true;
                 self.older_notice = Some(n);
                 // Review lists a real waiting record, held in memory only:
                 // nothing is written, and choosing it only drops it from the demo.
-                self.older.demo = Some(vec![crate::legacy::Choice {
-                    key: "demo.timer_resolution".into(),
-                    name: "Timer resolution".into(),
-                    now: "Windows default".into(),
-                    would_write: "0.5 ms for the whole PC".into(),
-                    note: "Set by an older version of Warden (demo record).".into(),
-                    can_restore: true,
-                }]);
-                self.older.waiting = 1;
+                self.older.demo = Some(vec![
+                    crate::legacy::Choice {
+                        key: "demo.game_mode".into(),
+                        name: "Game Mode".into(),
+                        now: "on".into(),
+                        would_write: "off, as before the older version".into(),
+                        note: "Set by an older version of Warden (demo record).".into(),
+                        can_restore: true,
+                        needs_admin: false,
+                    },
+                    crate::legacy::Choice {
+                        key: "demo.timer_resolution".into(),
+                        name: "Timer resolution".into(),
+                        now: "Windows default".into(),
+                        would_write: "0.5 ms for the whole PC".into(),
+                        note: "Set by an older version of Warden (demo record).".into(),
+                        can_restore: true,
+                        needs_admin: true,
+                    },
+                ]);
+                self.older.waiting = 2;
             }
             if demo("bench") {
                 self.bench_demo_import();

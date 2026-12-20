@@ -58,6 +58,17 @@ elevated write on its own:
   current value and the value Warden would write. Nothing is sent to the helper before that, so there is no
   prompt at start. The notice is shown once per record (`asked` in `legacy-backup.json`); after that the
   action stays on History ("Restore older settings").
+- **Per-user records wait too (0.9.0).** Until 0.8.x, per-user records (HKCU values, per-user startup
+  switches) were undone at start without asking. Since 0.9.0 they wait for the same choice as machine-wide
+  ones, on the same screen ("Restore" or "Leave as it is"); restoring them needs no administrator permission.
+  Nothing is written to the PC at start, a failed restore waits for the user instead of being retried at the
+  next start, and the notice is still shown once per record.
+- **Explicit "undo everything" requests (0.9.0).** Overview's "Revert everything" also undoes every waiting
+  older record (`legacy::restore_all`), and the uninstaller's "Yes: undo all of them now" (`--revert-all`)
+  undoes this account's per-user ones (`legacy::run_for_uninstall`; nothing per-user when run as another
+  account); machine-wide ones keep waiting there. Both are the user's own request and use the same path as
+  the user's choice of one record (`legacy::process`): every check, the live value compared, a value changed
+  since left as it is, each result in History, and a failed undo keeps its record.
 - **Allowed sets.** `tweaks::legacy_value_rule` lists per setting the only originals that may be put back.
   No set holds a value that slows the PC down or weakens security: TRIM off, RSS off and HAGS forced off are
   never written; Windows' default (or deleting the value) is. A restore that would write the live value is

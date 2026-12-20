@@ -1018,7 +1018,8 @@ mod tests {
                 assert!(c >= min_text, "{} glass={glass}: text/raised {c:.2}", t.name);
                 let c = contrast_ratio(t.text_muted, bg);
                 assert!(c >= 4.5, "{} glass={glass}: muted/raised {c:.2}", t.name);
-                for (name, s) in [("success", t.success), ("warning", t.warning), ("info", t.info), ("danger", t.danger)]
+                for (name, s) in
+                    [("success", t.success), ("warning", t.warning), ("info", t.info), ("danger", t.danger)]
                 {
                     for (what, under) in [("raised", bg), ("sheet", t.sheet_solid())] {
                         let k = contrast_ratio(s, under);

@@ -152,17 +152,25 @@ Check 'no setup folder left behind' (@(Get-ChildItem C:\ProgramData -Directory -
 
 $r = Warden '--migrate-older'
 Log "- migration exit $($r.Code): $($r.Summary)"
-Check 'migration finished with nothing failed; machine-wide records wait for the user (exit 11)' ($r.Code -eq 11) "exit $($r.Code)"
+Check 'migration finished with nothing failed; every older record waits for the user (exit 11)' ($r.Code -eq 11) "exit $($r.Code)"
 Check 'older HAGS change NOT undone without the user''s choice (review M1): HwSchMode still 2' ((HwSch) -eq 2) "HwSchMode=$(HwSch)"
-Check 'summary lists HAGS as waiting for the user''s choice' ($r.Summary -match 'Waiting for your choice' -and $r.Summary -match 'HwSchMode') $r.Summary
-Check 'older Game Mode change undone (per-user, back to 0)' ((GameMode) -eq 0) "AutoGameModeEnabled=$(GameMode)"
+Check 'summary lists HAGS and Game Mode as waiting for the user''s choice' ($r.Summary -match 'Waiting for your choice' -and $r.Summary -match 'HwSchMode' -and $r.Summary -match 'AutoGameModeEnabled') $r.Summary
+Check 'older Game Mode change NOT undone without the user''s choice (0.9.0, per-user too): still 1' ((GameMode) -eq 1) "AutoGameModeEnabled=$(GameMode)"
 Check 'planted DNS server never applied to any adapter' (@(Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses -contains '203.0.113.66' }).Count -eq 0)
 Check 'legacy-backup.json kept for the waiting records; old files gone' ((Test-Path "$UserData\legacy-backup.json") -and -not (Test-Path "$UserData\backup.json") -and -not (Test-Path "$UserData\dns_backup.json"))
 Check 'settings.json kept' ((Get-Content "$UserData\settings.json" -Raw) -eq $settingsText)
-Check 'History records each result' ((Test-Path "$UserData\history.json") -and ((Get-Content "$UserData\history.json" -Raw) -match 'older version of Warden'))
+Check 'History records no result yet (nothing done without a choice)' (-not (Test-Path "$UserData\history.json") -or ((Get-Content "$UserData\history.json" -Raw) -notmatch 'checked when updating'))
 Check 'store still holds no older record' ((Get-Content "$Store\machine-backup.json" -Raw) -notmatch 'HwSchMode')
 $r = Warden '--migrate-older'
-Check 'second run: still nothing machine-wide done, nothing re-reported (exit 11)' ($r.Code -eq 11 -and (HwSch) -eq 2 -and $r.Summary -notmatch 'Undone') "exit $($r.Code): $($r.Summary)"
+Check 'second run: still nothing done, per-user or machine-wide, nothing re-reported (exit 11)' ($r.Code -eq 11 -and (HwSch) -eq 2 -and (GameMode) -eq 1 -and $r.Summary -notmatch 'Undone') "exit $($r.Code): $($r.Summary)"
+# The uninstaller's "Yes: undo all of them now" (--revert-all) is the user's choice: this account's per-user
+# older records are undone with every check; machine-wide ones keep waiting, as before.
+$r = Warden '--revert-all'
+Log "- revert-all exit $($r.Code): $($r.Summary)"
+Check '--revert-all undoes the older per-user Game Mode change (back to 0)' ((GameMode) -eq 0) "AutoGameModeEnabled=$(GameMode)"
+Check '--revert-all leaves machine-wide older records waiting (HwSchMode still 2, exit 11, summary says so)' ($r.Code -eq 11 -and (HwSch) -eq 2 -and $r.Summary -match 'Undone' -and $r.Summary -match 'left as they are') "exit $($r.Code): $($r.Summary)"
+Check 'History records the Game Mode undo' ((Test-Path "$UserData\history.json") -and ((Get-Content "$UserData\history.json" -Raw) -match 'AutoGameModeEnabled'))
+Check 'legacy-backup.json keeps HAGS, no longer Game Mode' ((Test-Path "$UserData\legacy-backup.json") -and ((Get-Content "$UserData\legacy-backup.json" -Raw) -match 'HwSchMode') -and ((Get-Content "$UserData\legacy-backup.json" -Raw) -notmatch 'AutoGameModeEnabled'))
 
 # ---------------------------------------------------------------------------
 Section '4. Standard user against the protected folder (real attempts)'

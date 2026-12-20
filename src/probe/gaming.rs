@@ -1,25 +1,31 @@
 //! Gaming setup readings (0.8 diagnostics): what the gaming findings in
 //! `findings::gaming` judge. Read-only, user mode, no administrator rights
-//! needed for anything but the memory compression state (without them a
-//! fallback is used and labelled as such).
+//! needed for anything but the memory compression state (without them it is
+//! reported as not read).
 //!
 //! Sources:
 //! - Registry (per-user Game Mode, Game Bar capture, background recording;
 //!   the indexer back-off policy).
 //! - The documented power API (active plan, core parking minimum, the
 //!   effective power mode through `PowerRegisterForEffectivePowerModeNotifications`).
-//! - One constant PowerShell script: AMD's V-Cache driver service state, the
-//!   Xbox Game Bar package, Defender's scan preferences and the memory
-//!   compression state; 0.9.0 adds whether the Microsoft Store and Gaming
-//!   Services packages are installed for this user and the start type of
-//!   Gaming Services' two services (by name, from the service manager).
+//! - The service manager (by service name): AMD's V-Cache driver service
+//!   state and the start type of Gaming Services' two services.
+//! - The app package list for the account Warden runs as
+//!   (`GetPackagesByPackageFamily`): the Xbox Game Bar version and whether
+//!   the Microsoft Store and Gaming Services packages are installed.
+//! - WMI, in process (`crate::wmi`): Defender's status and scan preferences,
+//!   other antivirus products from Windows Security Center, Memory Integrity
+//!   (Win32_DeviceGuard) and, only when Warden runs as administrator, the
+//!   memory compression state (PS_MMAgent.Get, what Get-MMAgent asks).
 //! - Folder sizes of the graphics shader caches (sizes only; no file is opened).
 //!
-//! Nothing here looks at a game or any other program's process: the only
-//! process looked up is Windows' own "Memory Compression" (by name, when the
-//! memory manager can't be asked directly).
+//! No PowerShell is started. Nothing here looks at a game or any other
+//! program's process.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::time::Duration;
+
+use crate::wmi;
 
 use crate::audit::{GameDvrValues, GameModeValues};
 
@@ -59,14 +65,13 @@ impl DefenderPrefs {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MemCompression {
-    /// Get-MMAgent answered (needs administrator rights).
+    /// The memory manager answered (PS_MMAgent.Get, what Get-MMAgent asks;
+    /// needs administrator rights).
     Reported(bool),
-    /// Get-MMAgent was refused; Windows' "Memory Compression" process is
-    /// present (true) or not. Indirect: the process stays until a restart.
-    ProcessPresent(bool),
 }
 
-/// The PowerShell part of the read, each item on its own.
+/// The service, package and WMI part of the read, each item on its own.
+/// (Named after the PowerShell script that used to read these.)
 #[derive(Clone, Debug, PartialEq)]
 pub struct PsReadings {
     pub vcache_service: Result<ServiceState, String>,
@@ -194,7 +199,7 @@ fn reg_dword(root: &str, path: &str, name: &str) -> Result<Option<u32>, String> 
     }
 }
 
-/// Read everything (about a second: one PowerShell start and a folder walk).
+/// Read everything (well under a second: a few WMI queries and a folder walk).
 pub fn read() -> GamingReadings {
     GamingReadings {
         game_mode: (|| {
@@ -338,111 +343,358 @@ fn read_power_mode() -> Result<PowerMode, String> {
 }
 
 // ---------------------------------------------------------------------------
-// PowerShell part
+// Service manager, app packages and WMI (no PowerShell)
 // ---------------------------------------------------------------------------
 
-/// Constant and read-only: no value from outside is put into it.
-const SCRIPT: &str = r#"
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$ErrorActionPreference = 'Stop'
-$o = [ordered]@{}
-try {
-  $s = Get-Service -Name 'amd3dvcache' -ErrorAction Stop
-  $o.svc = [string]$s.Status
-} catch {
-  if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { $o.svc = '' } else { $o.svcErr = $_.Exception.Message }
-}
-try {
-  $p = @(Get-AppxPackage -Name 'Microsoft.XboxGamingOverlay')
-  if ($p.Count -gt 0) { $o.gamebar = [string]$p[0].Version } else { $o.gamebar = '' }
-} catch { $o.gamebarErr = $_.Exception.Message }
-try {
-  $m = Get-MpComputerStatus
-  $o.amMode = [string]$m.AMRunningMode
-  $o.avOn = [bool]$m.AntivirusEnabled
-  $q = Get-MpPreference
-  $o.idleOnly = $q.ScanOnlyIfIdleEnabled
-  $o.rtp = [bool]$m.RealTimeProtectionEnabled
-  $o.cpuLoad = $q.ScanAvgCPULoadFactor
-} catch { $o.defErr = $_.Exception.Message }
-try {
-  $o.avOther = ((@(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop) | Where-Object { [string]$_.displayName -notmatch 'Defender' } | ForEach-Object { [string]$_.displayName }) -join '|')
-} catch {}
-try {
-  $o.mc = [bool](Get-MMAgent).MemoryCompression
-} catch {
-  $o.mcErr = $_.Exception.Message
-  $o.mcProc = [bool](Get-Process -Name 'Memory Compression' -ErrorAction SilentlyContinue)
-}
-try {
-  $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName 'Win32_DeviceGuard'
-  $o.hvci = [bool](@($dg.SecurityServicesRunning) -contains 2)
-} catch { $o.hvciErr = $_.Exception.Message }
-try {
-  $o.store = [bool](@(Get-AppxPackage -Name 'Microsoft.WindowsStore').Count -gt 0)
-} catch { $o.storeErr = $_.Exception.Message }
-try {
-  $o.gsPkg = [bool](@(Get-AppxPackage -Name 'Microsoft.GamingServices').Count -gt 0)
-} catch { $o.gsPkgErr = $_.Exception.Message }
-try {
-  $g = @()
-  foreach ($n in @('GamingServices', 'GamingServicesNet')) {
-    try {
-      $x = Get-Service -Name $n -ErrorAction Stop
-      $g += ($n + '=' + [string]$x.StartType)
-    } catch {
-      if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { $g += ($n + '=') } else { throw }
-    }
-  }
-  $o.gsSvc = ($g -join '|')
-} catch { $o.gsSvcErr = $_.Exception.Message }
-[pscustomobject]$o | ConvertTo-Json -Compress
-"#;
+/// Longest the whole read may take; past it every item is "not read".
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Each WMI query or call on its own.
+const WMI_TIMEOUT: Duration = Duration::from_secs(5); // five reads in a row must fit in READ_TIMEOUT
+
+const DEFENDER_NS: &str = r"root\Microsoft\Windows\Defender";
+const SECURITY_CENTER_NS: &str = r"root\SecurityCenter2";
+const DEVICE_GUARD_NS: &str = r"root\Microsoft\Windows\DeviceGuard";
+const MM_AGENT_NS: &str = r"root\Microsoft\Windows\PS_MMAgent";
+
+/// Package family names (name + Microsoft's publisher id).
+const GAME_BAR_FAMILY: &str = "Microsoft.XboxGamingOverlay_8wekyb3d8bbwe";
+const STORE_FAMILY: &str = "Microsoft.WindowsStore_8wekyb3d8bbwe";
+const GAMING_SERVICES_FAMILY: &str = "Microsoft.GamingServices_8wekyb3d8bbwe";
+
+/// Unelevated, the memory manager refuses to report memory compression.
+pub const MC_NEEDS_ADMIN: &str = "Windows only reports this to a program running as administrator.";
 
 fn read_ps() -> PsReadings {
-    match crate::util::powershell_timeout(SCRIPT, std::time::Duration::from_secs(30)) {
-        Ok(out) => {
-            let mut r = parse_ps(&out);
-            if crate::util::runs_as_other_account() {
-                // Get-AppxPackage would list the administrator's apps, not
-                // the signed-in user's: not a reading of this user.
-                let e = "Warden runs as another account than the one signed in.".to_string();
-                r.store_package = Err(e.clone());
-                r.gaming_services_package = Err(e);
-            }
-            r
-        }
-        Err(e) => PsReadings {
-            vcache_service: Err(e.clone()),
-            game_bar: Err(e.clone()),
-            defender: Err(e.clone()),
-            mem_compression: Err(e.clone()),
-            memory_integrity: Err(e.clone()),
-            store_package: Err(e.clone()),
-            gaming_services_package: Err(e.clone()),
-            gaming_services: Err(e),
-        },
+    // Each read below has its own timeout where Windows offers one; the
+    // thread bounds the rest (service manager, package list) as a whole.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new().name("gaming-read".into()).spawn(move || {
+        let _ = tx.send(read_native());
+    });
+    let v = match started {
+        Ok(_) => rx.recv_timeout(READ_TIMEOUT).map_err(|_| "Windows didn't answer in time.".to_string()),
+        Err(e) => Err(format!("Couldn't start the read ({e})")),
+    };
+    let mut r = match v {
+        Ok(v) => parse_json(&v),
+        Err(e) => all_ps_failed(&e),
+    };
+    if crate::util::runs_as_other_account() {
+        // The package list is per account: it would list the
+        // administrator's apps, not the signed-in user's.
+        let e = "Warden runs as another account than the one signed in.".to_string();
+        r.store_package = Err(e.clone());
+        r.gaming_services_package = Err(e);
+    }
+    r
+}
+
+fn all_ps_failed(e: &str) -> PsReadings {
+    PsReadings {
+        vcache_service: Err(e.into()),
+        game_bar: Err(e.into()),
+        defender: Err(e.into()),
+        mem_compression: Err(e.into()),
+        memory_integrity: Err(e.into()),
+        store_package: Err(e.into()),
+        gaming_services_package: Err(e.into()),
+        gaming_services: Err(e.into()),
     }
 }
 
-/// Pure: the script's JSON. A field that is missing counts as not read.
-pub fn parse_ps(out: &str) -> PsReadings {
-    let v: Value = match serde_json::from_str(out.trim()) {
-        Ok(v) => v,
-        Err(e) => {
-            let e = format!("Unexpected output from PowerShell: {e}");
-            return PsReadings {
-                vcache_service: Err(e.clone()),
-                game_bar: Err(e.clone()),
-                defender: Err(e.clone()),
-                mem_compression: Err(e.clone()),
-                memory_integrity: Err(e.clone()),
-                store_package: Err(e.clone()),
-                gaming_services_package: Err(e.clone()),
-                gaming_services: Err(e),
+/// Every reading, as one JSON object with the keys `parse_json` reads (the
+/// shape the PowerShell script used to print).
+fn read_native() -> Value {
+    let mut o = Map::new();
+    let mut put = |k: &str, v: Value| {
+        o.insert(k.to_string(), v);
+    };
+
+    match service_status("amd3dvcache") {
+        Ok(st) => put("svc", Value::from(st.unwrap_or_default())),
+        Err(e) => put("svcErr", Value::from(e)),
+    }
+    match package_full_names(GAME_BAR_FAMILY) {
+        Ok(names) => put("gamebar", Value::from(package_version(&names).unwrap_or_default())),
+        Err(e) => put("gamebarErr", Value::from(e)),
+    }
+    match read_defender() {
+        Ok(fields) => fields.into_iter().for_each(|(k, v)| put(&k, v)),
+        Err(e) => put("defErr", Value::from(e)),
+    }
+    if let Ok(list) = other_antivirus() {
+        put("avOther", Value::from(list.join("|")));
+    }
+    match read_mem_compression() {
+        Ok(on) => put("mc", Value::from(on)),
+        Err(e) => put("mcErr", Value::from(e)),
+    }
+    match memory_integrity_running() {
+        Ok(on) => put("hvci", Value::from(on)),
+        Err(e) => put("hvciErr", Value::from(e)),
+    }
+    match package_full_names(STORE_FAMILY) {
+        Ok(names) => put("store", Value::from(!names.is_empty())),
+        Err(e) => put("storeErr", Value::from(e)),
+    }
+    match package_full_names(GAMING_SERVICES_FAMILY) {
+        Ok(names) => put("gsPkg", Value::from(!names.is_empty())),
+        Err(e) => put("gsPkgErr", Value::from(e)),
+    }
+    let services: Result<Vec<String>, String> = GAMING_SERVICES
+        .iter()
+        .map(|n| service_start_type(n).map(|t| format!("{n}={}", t.unwrap_or_default())))
+        .collect();
+    match services {
+        Ok(list) => put("gsSvc", Value::from(list.join("|"))),
+        Err(e) => put("gsSvcErr", Value::from(e)),
+    }
+    Value::Object(o)
+}
+
+/// Closes a service manager or service handle.
+struct ScHandle(windows_sys::Win32::System::Services::SC_HANDLE);
+
+impl Drop for ScHandle {
+    fn drop(&mut self) {
+        // SAFETY: a handle opened by OpenSCManagerW/OpenServiceW, closed once.
+        unsafe { windows_sys::Win32::System::Services::CloseServiceHandle(self.0) };
+    }
+}
+
+/// Open `name` with `access`. Ok(None): the service isn't installed.
+fn open_service(name: &str, access: u32) -> Result<Option<ScHandle>, String> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_SERVICE_DOES_NOT_EXIST};
+    use windows_sys::Win32::System::Services::{OpenSCManagerW, OpenServiceW, SC_MANAGER_CONNECT};
+    // SAFETY: null machine and database name = this PC's active database.
+    let scm = unsafe { OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT) };
+    if scm.is_null() {
+        // SAFETY: no preconditions.
+        return Err(format!("Couldn't open the service manager (error {})", unsafe { GetLastError() }));
+    }
+    let scm = ScHandle(scm);
+    let wide = crate::util::wide(name);
+    // SAFETY: a live manager handle and a NUL-terminated name.
+    let svc = unsafe { OpenServiceW(scm.0, wide.as_ptr(), access) };
+    if svc.is_null() {
+        // SAFETY: no preconditions.
+        return match unsafe { GetLastError() } {
+            ERROR_SERVICE_DOES_NOT_EXIST => Ok(None),
+            e => Err(format!("Couldn't open the {name} service (error {e})")),
+        };
+    }
+    Ok(Some(ScHandle(svc)))
+}
+
+/// The service's state in Get-Service's words ("Running", "Stopped", ...).
+/// Ok(None): not installed.
+fn service_status(name: &str) -> Result<Option<String>, String> {
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::System::Services::{QueryServiceStatus, SERVICE_QUERY_STATUS, SERVICE_STATUS};
+    let Some(svc) = open_service(name, SERVICE_QUERY_STATUS)? else { return Ok(None) };
+    // SAFETY: SERVICE_STATUS is plain data; zero is a valid value.
+    let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+    // SAFETY: a live handle with SERVICE_QUERY_STATUS and a writable struct.
+    if unsafe { QueryServiceStatus(svc.0, &mut st) } == 0 {
+        // SAFETY: no preconditions.
+        return Err(format!("Couldn't read the {name} service state (error {})", unsafe { GetLastError() }));
+    }
+    Ok(Some(state_name(st.dwCurrentState)))
+}
+
+/// SERVICE_STATUS_CURRENT_STATE as Get-Service names it.
+fn state_name(state: u32) -> String {
+    match state {
+        1 => "Stopped".into(),
+        2 => "StartPending".into(),
+        3 => "StopPending".into(),
+        4 => "Running".into(),
+        5 => "ContinuePending".into(),
+        6 => "PausePending".into(),
+        7 => "Paused".into(),
+        o => o.to_string(),
+    }
+}
+
+/// The service's start type in Get-Service's words ("Automatic", "Manual",
+/// "Disabled", ...). Like Windows PowerShell's Get-Service, a delayed start
+/// counts as "Automatic". Ok(None): not installed.
+fn service_start_type(name: &str) -> Result<Option<String>, String> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_INSUFFICIENT_BUFFER};
+    use windows_sys::Win32::System::Services::{QueryServiceConfigW, QUERY_SERVICE_CONFIGW, SERVICE_QUERY_CONFIG};
+    let Some(svc) = open_service(name, SERVICE_QUERY_CONFIG)? else { return Ok(None) };
+    let mut needed = 0u32;
+    // SAFETY: a null buffer of size 0 asks for the size.
+    let ok = unsafe { QueryServiceConfigW(svc.0, std::ptr::null_mut(), 0, &mut needed) };
+    // SAFETY: no preconditions.
+    let err = unsafe { GetLastError() };
+    if ok != 0 || err != ERROR_INSUFFICIENT_BUFFER || needed == 0 {
+        return Err(format!("Couldn't read the {name} service settings (error {err})"));
+    }
+    // u64 elements keep the buffer aligned for the struct and its pointers.
+    let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+    let cfg = buf.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
+    // SAFETY: `buf` holds at least `needed` bytes, suitably aligned.
+    if unsafe { QueryServiceConfigW(svc.0, cfg, needed, &mut needed) } == 0 {
+        // SAFETY: no preconditions.
+        return Err(format!("Couldn't read the {name} service settings (error {})", unsafe { GetLastError() }));
+    }
+    // SAFETY: filled in by the successful call above.
+    let start = unsafe { (*cfg).dwStartType };
+    Ok(Some(start_type_name(start)))
+}
+
+/// SERVICE_START_TYPE as Get-Service names it.
+fn start_type_name(start: u32) -> String {
+    match start {
+        0 => "Boot".into(),
+        1 => "System".into(),
+        2 => "Automatic".into(),
+        3 => "Manual".into(),
+        4 => "Disabled".into(),
+        o => o.to_string(),
+    }
+}
+
+/// Full names of the packages of `family` installed for the account Warden
+/// runs as (empty: none).
+fn package_full_names(family: &str) -> Result<Vec<String>, String> {
+    use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS};
+    use windows_sys::Win32::Storage::Packaging::Appx::GetPackagesByPackageFamily;
+    let fam = crate::util::wide(family);
+    let name = family.split('_').next().unwrap_or(family);
+    // The list can grow between the two calls (an app update): retry a few times.
+    for _ in 0..3 {
+        let (mut count, mut len) = (0u32, 0u32);
+        // SAFETY: null buffers with zero sizes ask for the sizes.
+        let r = unsafe {
+            GetPackagesByPackageFamily(fam.as_ptr(), &mut count, std::ptr::null_mut(), &mut len, std::ptr::null_mut())
+        };
+        if r == ERROR_SUCCESS || count == 0 {
+            return if r == ERROR_SUCCESS || r == ERROR_INSUFFICIENT_BUFFER {
+                Ok(Vec::new())
+            } else {
+                Err(format!("Couldn't list the {name} package (error {r})"))
             };
         }
+        if r != ERROR_INSUFFICIENT_BUFFER {
+            return Err(format!("Couldn't list the {name} package (error {r})"));
+        }
+        let mut ptrs: Vec<*mut u16> = vec![std::ptr::null_mut(); count as usize];
+        let mut chars = vec![0u16; len as usize];
+        // SAFETY: `ptrs` has room for `count` pointers and `chars` for `len`
+        // characters; Windows points each entry into `chars`.
+        let r = unsafe {
+            GetPackagesByPackageFamily(fam.as_ptr(), &mut count, ptrs.as_mut_ptr(), &mut len, chars.as_mut_ptr())
+        };
+        if r == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        if r != ERROR_SUCCESS {
+            return Err(format!("Couldn't list the {name} package (error {r})"));
+        }
+        let base = chars.as_ptr() as usize;
+        let end = base + chars.len() * 2;
+        let mut out = Vec::new();
+        for p in ptrs.iter().take(count as usize) {
+            let at = *p as usize;
+            if at < base || at >= end {
+                continue;
+            }
+            let start = (at - base) / 2;
+            let rest = &chars[start..];
+            let n = rest.iter().position(|&c| c == 0).unwrap_or(rest.len());
+            out.push(String::from_utf16_lossy(&rest[..n]));
+        }
+        return Ok(out);
+    }
+    Err(format!("Couldn't list the {name} package (the list kept changing)"))
+}
+
+/// The version of the main package among `full_names`
+/// (`Name_Version_Architecture_ResourceId_PublisherId`; resource packages,
+/// which Get-AppxPackage doesn't list, have a resource id).
+fn package_version(full_names: &[String]) -> Option<String> {
+    let parts = |n: &String| n.split('_').map(str::to_string).collect::<Vec<_>>();
+    let all: Vec<Vec<String>> = full_names.iter().map(parts).filter(|p| p.len() >= 2).collect();
+    let main = all.iter().find(|p| p.get(3).is_none_or(|r| r.is_empty())).or_else(|| all.first())?;
+    Some(main[1].clone())
+}
+
+/// Defender's status and scan preferences, under the script's keys.
+fn read_defender() -> Result<Vec<(String, Value)>, String> {
+    let first = |rows: Vec<wmi::Row>, what: &str| {
+        rows.into_iter().next().ok_or_else(|| format!("Defender's {what} wasn't reported"))
     };
+    let st = wmi::query(
+        DEFENDER_NS,
+        "SELECT AMRunningMode, AntivirusEnabled, RealTimeProtectionEnabled FROM MSFT_MpComputerStatus",
+        WMI_TIMEOUT,
+    )
+    .map_err(|e| format!("Couldn't read Defender's status: {e}"))
+    .and_then(|r| first(r, "status"))?;
+    let pref = wmi::query(
+        DEFENDER_NS,
+        "SELECT ScanOnlyIfIdleEnabled, ScanAvgCPULoadFactor FROM MSFT_MpPreference",
+        WMI_TIMEOUT,
+    )
+    .map_err(|e| format!("Couldn't read Defender's settings: {e}"))
+    .and_then(|r| first(r, "settings"))?;
+    let get = |row: &wmi::Row, k: &str| row.get(k).cloned().unwrap_or(Value::Null);
+    let flag = |row: &wmi::Row, k: &str| Value::from(row.get(k).and_then(Value::as_bool).unwrap_or(false));
+    Ok(vec![
+        ("amMode".into(), Value::from(st.get("AMRunningMode").and_then(Value::as_str).unwrap_or_default())),
+        ("avOn".into(), flag(&st, "AntivirusEnabled")),
+        ("idleOnly".into(), get(&pref, "ScanOnlyIfIdleEnabled")),
+        ("rtp".into(), flag(&st, "RealTimeProtectionEnabled")),
+        ("cpuLoad".into(), get(&pref, "ScanAvgCPULoadFactor")),
+    ])
+}
+
+/// Antivirus products Windows Security Center lists, Defender left out.
+fn other_antivirus() -> Result<Vec<String>, String> {
+    let rows = wmi::query(SECURITY_CENTER_NS, "SELECT displayName FROM AntiVirusProduct", WMI_TIMEOUT)?;
+    Ok(rows
+        .iter()
+        .map(|r| r.get("displayName").and_then(Value::as_str).unwrap_or_default().to_string())
+        .filter(|n| !n.to_ascii_lowercase().contains("defender"))
+        .collect())
+}
+
+/// Memory Integrity (HVCI) is running: Win32_DeviceGuard's
+/// SecurityServicesRunning contains 2.
+fn memory_integrity_running() -> Result<bool, String> {
+    let rows = wmi::query(DEVICE_GUARD_NS, "SELECT SecurityServicesRunning FROM Win32_DeviceGuard", WMI_TIMEOUT)
+        .map_err(|e| format!("Couldn't read the Memory Integrity state: {e}"))?;
+    Ok(rows.iter().any(|r| {
+        r.get("SecurityServicesRunning")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|x| x.as_u64() == Some(2)))
+    }))
+}
+
+/// Memory compression, from the memory manager (what Get-MMAgent asks:
+/// PS_MMAgent.Get). Windows only answers an administrator, so unelevated
+/// this is not read; nothing else (such as a process list) stands in for it.
+fn read_mem_compression() -> Result<bool, String> {
+    if !crate::util::is_admin() {
+        return Err(MC_NEEDS_ADMIN.into());
+    }
+    read_mm_agent()
+}
+
+fn read_mm_agent() -> Result<bool, String> {
+    let out = wmi::call_static_method(MM_AGENT_NS, "PS_MMAgent", "Get", WMI_TIMEOUT)
+        .map_err(|e| format!("Couldn't read the memory compression state: {e}"))?;
+    out.get("CmdletOutput")
+        .and_then(|o| o.get("MemoryCompression"))
+        .and_then(Value::as_bool)
+        .ok_or_else(|| "The memory compression state wasn't reported".into())
+}
+
+/// Pure: the readings object (see `read_native`). A field that is missing
+/// counts as not read.
+fn parse_json(v: &Value) -> PsReadings {
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let b = |k: &str| v.get(k).and_then(Value::as_bool);
     let err = |k: &str, what: &str| s(k).unwrap_or_else(|| format!("{what} wasn't reported"));
@@ -471,10 +723,9 @@ pub fn parse_ps(out: &str) -> PsReadings {
                 .map(|x| x.split('|').map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect()),
         })
     };
-    let mem_compression = match (b("mc"), b("mcProc")) {
-        (Some(on), _) => Ok(MemCompression::Reported(on)),
-        (None, Some(p)) => Ok(MemCompression::ProcessPresent(p)),
-        (None, None) => Err(err("mcErr", "The memory compression state")),
+    let mem_compression = match b("mc") {
+        Some(on) => Ok(MemCompression::Reported(on)),
+        None => Err(err("mcErr", "The memory compression state")),
     };
     let memory_integrity = match b("hvci") {
         Some(on) => Ok(on),
@@ -617,6 +868,15 @@ pub fn all_failed(why: &str) -> GamingReadings {
 mod tests {
     use super::*;
 
+    /// Parse text holding the readings object (tests; the parity test feeds
+    /// it the old PowerShell script's output).
+    fn parse_ps(out: &str) -> PsReadings {
+        match serde_json::from_str::<Value>(out.trim()) {
+            Ok(v) => parse_json(&v),
+            Err(e) => all_ps_failed(&format!("Unexpected output: {e}")),
+        }
+    }
+
     #[test]
     fn parses_a_full_answer() {
         let r = parse_ps(
@@ -632,7 +892,8 @@ mod tests {
         assert_eq!(r.game_bar, Ok(Some("7.326.11042.0".into())));
         let d = r.defender.unwrap();
         assert_eq!((d.active(), d.scan_only_if_idle, d.scan_avg_cpu_load), (Some(true), Some(true), Some(50)));
-        assert_eq!(r.mem_compression, Ok(MemCompression::ProcessPresent(true)));
+        // The old process-list fallback (mcProc) is ignored: not read.
+        assert_eq!(r.mem_compression, Err("Access is denied.".into()));
     }
 
     #[test]
@@ -710,5 +971,162 @@ mod tests {
     fn reads_this_pc() {
         let r = read();
         println!("{r:#?}");
+        // The in-process WMI readings must work on any Windows PC (CI too).
+        assert!(r.ps.memory_integrity.is_ok() || r.ps.defender.is_ok(), "no WMI reading worked: {r:#?}");
+    }
+
+    #[test]
+    fn service_and_package_names() {
+        assert_eq!(state_name(4), "Running");
+        assert_eq!(state_name(1), "Stopped");
+        assert_eq!(state_name(2), "StartPending");
+        assert_eq!(state_name(99), "99");
+        assert_eq!(start_type_name(2), "Automatic");
+        assert_eq!(start_type_name(3), "Manual");
+        assert_eq!(start_type_name(4), "Disabled");
+        let v = |names: &[&str]| package_version(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(v(&[]), None);
+        assert_eq!(
+            v(&["Microsoft.XboxGamingOverlay_7.326.11042.0_x64__8wekyb3d8bbwe"]).as_deref(),
+            Some("7.326.11042.0")
+        );
+        // A resource package is skipped in favour of the main package.
+        assert_eq!(
+            v(&[
+                "Microsoft.XboxGamingOverlay_7.1.0.0_neutral_split.scale-100_8wekyb3d8bbwe",
+                "Microsoft.XboxGamingOverlay_7.2.0.0_x64__8wekyb3d8bbwe",
+            ])
+            .as_deref(),
+            Some("7.2.0.0")
+        );
+        assert_eq!(v(&["garbage"]), None);
+    }
+
+    #[test]
+    fn missing_services_and_packages_read_as_absent() {
+        assert_eq!(service_status("WardenNoSuchService_1f3a"), Ok(None));
+        assert_eq!(service_start_type("WardenNoSuchService_1f3a"), Ok(None));
+        assert_eq!(package_full_names("Warden.NoSuchPackage_8wekyb3d8bbwe"), Ok(vec![]));
+    }
+
+    // -----------------------------------------------------------------------
+    // Parity with the PowerShell script these readings replaced (0.9.0).
+    // Read-only. Run: cargo test gaming_parity -- --ignored --nocapture
+    // -----------------------------------------------------------------------
+
+    /// The script as Warden 0.9.0 ran it (kept here only for the parity
+    /// test; Warden itself no longer starts PowerShell for this), minus its
+    /// memory compression fallback that looked up the "Memory Compression"
+    /// process: the anti-cheat boundary keeps process lookups out of the
+    /// source, tests included.
+    const OLD_SCRIPT: &str = r#"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$o = [ordered]@{}
+try {
+  $s = Get-Service -Name 'amd3dvcache' -ErrorAction Stop
+  $o.svc = [string]$s.Status
+} catch {
+  if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { $o.svc = '' } else { $o.svcErr = $_.Exception.Message }
+}
+try {
+  $p = @(Get-AppxPackage -Name 'Microsoft.XboxGamingOverlay')
+  if ($p.Count -gt 0) { $o.gamebar = [string]$p[0].Version } else { $o.gamebar = '' }
+} catch { $o.gamebarErr = $_.Exception.Message }
+try {
+  $m = Get-MpComputerStatus
+  $o.amMode = [string]$m.AMRunningMode
+  $o.avOn = [bool]$m.AntivirusEnabled
+  $q = Get-MpPreference
+  $o.idleOnly = $q.ScanOnlyIfIdleEnabled
+  $o.rtp = [bool]$m.RealTimeProtectionEnabled
+  $o.cpuLoad = $q.ScanAvgCPULoadFactor
+} catch { $o.defErr = $_.Exception.Message }
+try {
+  $o.avOther = ((@(Get-CimInstance -Namespace 'root/SecurityCenter2' -ClassName AntiVirusProduct -ErrorAction Stop) | Where-Object { [string]$_.displayName -notmatch 'Defender' } | ForEach-Object { [string]$_.displayName }) -join '|')
+} catch {}
+try {
+  $o.mc = [bool](Get-MMAgent).MemoryCompression
+} catch {
+  $o.mcErr = $_.Exception.Message
+}
+try {
+  $dg = Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName 'Win32_DeviceGuard'
+  $o.hvci = [bool](@($dg.SecurityServicesRunning) -contains 2)
+} catch { $o.hvciErr = $_.Exception.Message }
+try {
+  $o.store = [bool](@(Get-AppxPackage -Name 'Microsoft.WindowsStore').Count -gt 0)
+} catch { $o.storeErr = $_.Exception.Message }
+try {
+  $o.gsPkg = [bool](@(Get-AppxPackage -Name 'Microsoft.GamingServices').Count -gt 0)
+} catch { $o.gsPkgErr = $_.Exception.Message }
+try {
+  $g = @()
+  foreach ($n in @('GamingServices', 'GamingServicesNet')) {
+    try {
+      $x = Get-Service -Name $n -ErrorAction Stop
+      $g += ($n + '=' + [string]$x.StartType)
+    } catch {
+      if ($_.FullyQualifiedErrorId -like 'NoServiceFoundForGivenName*') { $g += ($n + '=') } else { throw }
+    }
+  }
+  $o.gsSvc = ($g -join '|')
+} catch { $o.gsSvcErr = $_.Exception.Message }
+[pscustomobject]$o | ConvertTo-Json -Compress
+"#;
+
+    /// Documented differences, checked rather than compared:
+    /// - Memory compression: unelevated, Get-MMAgent is refused (the old
+    ///   script then looked for the "Memory Compression" process; that
+    ///   fallback is left out above). The new read reports "not read"
+    ///   without asking. Run as administrator, both must report the same
+    ///   value.
+    /// - Error texts differ (PowerShell exception messages vs Win32/WMI
+    ///   codes); only whether an item was read is compared for errors.
+    #[test]
+    #[ignore]
+    fn gaming_parity_with_powershell() {
+        let out = crate::util::powershell_timeout(OLD_SCRIPT, Duration::from_secs(60)).expect("old script ran");
+        println!("old script output: {}", out.trim());
+        let mut old = parse_ps(&out);
+        if crate::util::runs_as_other_account() {
+            let e = "Warden runs as another account than the one signed in.".to_string();
+            old.store_package = Err(e.clone());
+            old.gaming_services_package = Err(e);
+        }
+        let new = read_ps();
+        println!("new: {new:#?}");
+        println!("old: {old:#?}");
+
+        fn same<T: PartialEq + std::fmt::Debug>(what: &str, a: &Result<T, String>, b: &Result<T, String>) {
+            match (a, b) {
+                (Ok(x), Ok(y)) => assert_eq!(x, y, "{what}"),
+                (Err(_), Err(_)) => {}
+                _ => panic!("{what}: old {a:?} vs new {b:?}"),
+            }
+            println!("{what}: same ({b:?})");
+        }
+        same("V-Cache service", &old.vcache_service, &new.vcache_service);
+        same("Game Bar", &old.game_bar, &new.game_bar);
+        same("Defender", &old.defender, &new.defender);
+        same("Memory Integrity", &old.memory_integrity, &new.memory_integrity);
+        same("Store package", &old.store_package, &new.store_package);
+        same("Gaming Services package", &old.gaming_services_package, &new.gaming_services_package);
+        same("Gaming Services services", &old.gaming_services, &new.gaming_services);
+
+        let raw: Value = serde_json::from_str(out.trim()).unwrap();
+        if crate::util::is_admin() {
+            same("Memory compression", &old.mem_compression, &new.mem_compression);
+        } else {
+            assert!(raw.get("mc").is_none(), "Get-MMAgent answered unelevated: {raw}");
+            assert_eq!(new.mem_compression, Err(MC_NEEDS_ADMIN.to_string()));
+            // The new code refuses unelevated before asking; the memory
+            // manager itself must refuse too, or it should be read.
+            let direct = read_mm_agent();
+            println!("PS_MMAgent.Get unelevated: {direct:?}");
+            assert!(direct.is_err(), "PS_MMAgent.Get answered unelevated: {direct:?}");
+            assert!(old.mem_compression.is_err(), "old script: {:?}", old.mem_compression);
+            println!("Memory compression: not read unelevated by either (needs administrator)");
+        }
     }
 }

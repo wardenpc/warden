@@ -822,14 +822,14 @@ pub struct HardwareReading {
 // ---------------------------------------------------------------------------
 
 /// A simulated hardware profile file (`tests/fixtures/hardware/*.json`): the
-/// hardware query's JSON exactly as PowerShell returns it, plus the few
+/// hardware query's JSON (the shape `sysinfo::query_cim` builds), plus the few
 /// readings Warden takes elsewhere. Used only by test builds
 /// (`WARDEN_TEST_HARDWARE`, see `util::test_hardware`) and unit tests.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct SimulatedFile {
     pub description: String,
-    /// Same keys as the PowerShell query: cpu, gpu, cs, mem, memarr, board, bios, os.
+    /// Same keys as the hardware query: cpu, gpu, cs, mem, memarr, board, bios, os.
     pub cim: serde_json::Value,
     /// (DriverDesc, HardwareInformation.qwMemorySize) display-class entries.
     pub vram: Vec<(String, u64)>,

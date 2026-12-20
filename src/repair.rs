@@ -93,8 +93,6 @@ impl Job {
                 vec![
                     "-NoProfile".into(),
                     "-NonInteractive".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
                     "-Command".into(),
                     format!(
                         "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; \

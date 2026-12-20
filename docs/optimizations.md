@@ -841,7 +841,9 @@ supporting adapters that disagree are reported as "different states", never as o
 Both are corrections (listed only while there is something to correct or something Warden changed).
 
 - **fix_tcp_defaults, "Restore Windows' TCP settings"** (Situational / Recommended; Competitive and
-  Balanced). Reads `Get-NetTCPSetting -SettingName Internet,InternetCustom` (enum names, not localized).
+  Balanced). Reads the Internet and InternetCustom templates in-process from WMI (`root\StandardCimv2`
+  `MSFT_NetTCPSetting`, the class behind `Get-NetTCPSetting`; no PowerShell), mapping its numbers to the
+  `Get-NetTCPSetting` enum names with a fixed table (an unknown number makes the item Unknown).
   Flags auto-tuning other than Normal and ECN other than Disabled (Internet template, set globally with
   `netsh interface tcp set global`), and a congestion provider other than CUBIC or Default per template
   (`netsh interface tcp set supplemental template=... congestionprovider=...`). Backup: each changed
@@ -851,8 +853,8 @@ Both are corrections (listed only while there is something to correct or somethi
   (an edited backup can't inject arguments). A value Warden couldn't restore (for example LEDBAT) makes
   the item Unsupported and nothing is changed. The text mentions the BBR2 loopback reports on 24H2.
   **Unverified:** that `netsh ... set global` changes the Internet template's AutoTuningLevelLocal and
-  EcnCapability as read back (the read-back check fails safe if not), that Get-NetTCPSetting works
-  unelevated, and the ECN default on 24H2/25H2 (Disabled on a reference 25H2 PC).
+  EcnCapability as read back (the read-back check fails safe if not), and the ECN default
+  on 24H2/25H2 (Disabled on a reference 25H2 PC).
 - **fix_wifi_power, "Wi-Fi at full performance when plugged in"** (Situational / Advanced; Competitive
   only). The power plan value Wireless Adapter Settings > Power Saving Mode (subgroup
   `19cbb8fa-5279-450e-9fac-8a3d5fedd0c1`, setting `12bbebe6-58d6-4636-95bb-3217ef867c1a`), plugged-in (AC)
@@ -896,7 +898,7 @@ decision D6. Debloat's Snipping Tool text belongs to the debloat feature (see op
    item 1 above for new applications; applications by older versions still turned capture off entirely.
 2. **HAGS caps** on real NVIDIA and AMD hardware (see above).
 3. **TCP correction** in Sandbox, elevated: set autotuning restricted, ECN enabled and BBR2, then apply
-   and revert, and check every value read back; confirm Get-NetTCPSetting unelevated; ECN default on
+   and revert, and check every value read back; ECN default on
    24H2.
 4. **Wi-Fi correction** on a laptop with Wi-Fi: apply, check `powercfg /query` AC index 0, revert to the
    earlier index.

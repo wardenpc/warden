@@ -831,6 +831,48 @@ pub(crate) fn older_startup_plan(recorded: &str, current: Option<&[u8]>, filetim
     OlderStartupPlan::Restore { enabled: was_enabled, value }
 }
 
+/// Clean migration, before the user chooses: what restoring one per-user
+/// startup switch from an older record would do (reads only). `Ok((now,
+/// would set, note))`, or the outcome when nothing would be written.
+pub(crate) fn older_record_preview_user(
+    id: &str,
+    recorded: &str,
+) -> Result<(String, String, String), crate::legacy::Outcome> {
+    older_record_preview_user_as(id, recorded, crate::util::runs_as_other_account())
+}
+
+/// [`older_record_preview_user`]. `other_account`: Warden runs as another
+/// account than the one signed in. Then the restore is refused (the switch
+/// is that account's, not the user's), so it isn't offered either.
+pub(crate) fn older_record_preview_user_as(
+    id: &str,
+    recorded: &str,
+    other_account: bool,
+) -> Result<(String, String, String), crate::legacy::Outcome> {
+    use crate::legacy::Outcome;
+    let Some((loc, name)) = split_id(id) else {
+        return Err(Outcome::LeftUnverifiable("the older record doesn't name a startup entry Warden knows".into()));
+    };
+    if loc.is_machine() || name.is_empty() {
+        return Err(Outcome::LeftUnverifiable("not a per-user startup entry".into()));
+    }
+    if other_account {
+        return Err(Outcome::Failed(crate::util::OTHER_ACCOUNT.into()));
+    }
+    let current = read_approved(loc, name).map_err(Outcome::Failed)?;
+    let state = |on: bool| if on { "starts with Windows" } else { "doesn't start with Windows" }.to_string();
+    let now = state(current.as_deref().is_none_or(approved_enabled));
+    match older_startup_plan(recorded, current.as_deref(), filetime_now()) {
+        OlderStartupPlan::Restore { enabled, .. } => Ok((now, state(enabled), String::new())),
+        OlderStartupPlan::Changed => Err(Outcome::LeftChanged(format!(
+            "{now} now: it was switched after Warden's change (for example in Task Manager), so Warden leaves it"
+        ))),
+        OlderStartupPlan::Unreadable => Err(Outcome::LeftUnverifiable(
+            "the older record is unreadable, so Warden leaves this entry as it is".into(),
+        )),
+    }
+}
+
 /// Clean migration: restore one per-user startup switch from an older
 /// record, then read it back. All-users entries are never changed this way.
 pub(crate) fn older_record_restore_user(id: &str, recorded: &str) -> crate::legacy::Outcome {
@@ -919,6 +961,18 @@ mod tests {
         let p = older_startup_plan("hex:0201ffffffffffffffffffff", Some(&disabled), 9);
         assert_eq!(p, OlderStartupPlan::Restore { enabled: true, value: Some(approved_bytes(true, 9)) });
         assert_eq!(older_startup_plan("garbage", Some(&disabled), 9), OlderStartupPlan::Unreadable);
+    }
+
+    /// Run as another account than the one signed in, the restore of a
+    /// per-user switch is refused (`legacy::Live::startup`), so the preview
+    /// doesn't offer it either. Returns before any registry read.
+    #[test]
+    fn older_startup_preview_offers_nothing_as_another_account() {
+        let r = older_record_preview_user_as("RunUser|SomeApp", "absent", true);
+        assert_eq!(r, Err(crate::legacy::Outcome::Failed(crate::util::OTHER_ACCOUNT.into())));
+        // An all-users id keeps its own reason.
+        let r = older_record_preview_user_as("RunMachine|SomeApp", "absent", true);
+        assert!(matches!(r, Err(crate::legacy::Outcome::LeftUnverifiable(_))), "{r:?}");
     }
 
     /// C3 for real, in Windows Sandbox only: Warden disables a throwaway

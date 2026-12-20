@@ -20,16 +20,22 @@
 //!    power plan only while Warden's plan is active; a per-game CPU priority
 //!    only while it is still the value Warden wrote; per-user startup
 //!    switches only while still as Warden set them. Never over a record this
-//!    version keeps for the same setting ([`held_by`]). Per-user records are
-//!    undone at start. **Machine-wide ones only after the user chose them**
-//!    ([`choices`], [`choose`]; release review A, M1): they go through the
-//!    administrator helper ([`LegacyOp`]), which runs the same checks itself.
-//!    Every restored value is read back.
+//!    version keeps for the same setting ([`held_by`]). **Nothing is undone
+//!    until the user chose it** ([`choices`], [`choose`]; release review A,
+//!    M1), per-user records included (0.9.0: "nothing is applied without
+//!    your say"): at start Warden only sets aside, checks the records that
+//!    need no live write ([`precheck`]) and lists the rest as waiting.
+//!    "Revert everything" ([`restore_all`]) and the uninstaller's "undo all
+//!    of them now" ([`run_for_uninstall`], per-user only) are the user's
+//!    choice too, through the same checks ([`Pick`]).
+//!    Machine-wide ones go through the administrator helper ([`LegacyOp`]),
+//!    which runs the same checks itself; per-user ones run in the window's
+//!    own account. Every restored value is read back.
 //! 3. **Record and clean up**: each record's result goes to History. Records
 //!    that are done (restored, left by rule or by the user's choice, nothing
-//!    to undo) are removed from `legacy-backup.json`; failed per-user ones are
-//!    tried again at the next start, machine-wide ones wait for the user.
-//!    Only when none is left is the file deleted.
+//!    to undo) are removed from `legacy-backup.json`; one whose restore
+//!    failed keeps waiting for the user (never tried again at start). Only
+//!    when none is left is the file deleted.
 //! 4. **Tell the user once** ([`Notice`]), also about the settings waiting
 //!    for a choice (then History's "Restore older settings"). A damaged older file
 //!    (`dns_backup.json`, or a `backup.json` not in this version's format) is
@@ -1061,8 +1067,9 @@ pub(crate) fn item_key(item: &Item) -> String {
     }
 }
 
-/// Undoing it needs the administrator helper: done only after the user
-/// chose it (review M1).
+/// Undoing it needs the administrator helper (restoring it asks for
+/// administrator permission). Like every older record, it is undone only
+/// after the user chose it (review M1).
 pub(crate) fn machine_wide(item: &Item) -> bool {
     match item {
         Item::Registry { entry, .. } => !entry.root.eq_ignore_ascii_case("HKCU"),
@@ -1400,24 +1407,35 @@ pub struct Notice {
     pub ask: bool,
     /// Something failed: the records are kept.
     pub retry: bool,
+    /// The failures among `needs_you` (the rest are notes, such as DNS
+    /// servers an older record listed).
+    pub(crate) failed: Vec<String>,
+    /// Some result here was recorded in History (the waiting settings and
+    /// a problem that stopped the run aren't).
+    pub(crate) recorded: bool,
     waiting_keys: Vec<String>,
 }
 
 impl Notice {
     fn problem(msg: String) -> Notice {
-        Notice { needs_you: vec![msg], retry: true, ..Default::default() }
+        Notice { needs_you: vec![msg.clone()], failed: vec![msg], retry: true, ..Default::default() }
     }
 
-    fn add(&mut self, name: &str, o: &Outcome, retried: bool) {
+    /// Saving the reduced file failed: stop, keep the records.
+    fn save_failed(&mut self, e: &str) {
+        let line = format!("Warden couldn't save its progress ({e}); it tries again next start");
+        self.retry = true;
+        self.failed.push(line.clone());
+        self.needs_you.push(line);
+    }
+
+    fn add(&mut self, name: &str, o: &Outcome) {
         let line = format!("{name}: {}", o.message());
         match o {
             Outcome::Restored(_) => self.undone.push(line),
-            Outcome::Failed(_) if retried => {
-                self.retry = true;
-                self.needs_you.push(format!("{line} (Warden tries again next time it starts)"));
-            }
             Outcome::Failed(_) => {
                 self.retry = true;
+                self.failed.push(line.clone());
                 self.needs_you.push(line);
             }
             _ => self.left.push(line),
@@ -1438,6 +1456,26 @@ impl Notice {
     /// History's "Restore older settings" without a notice (review L2).
     pub fn should_show(&self) -> bool {
         !(self.undone.is_empty() && self.left.is_empty() && self.needs_you.is_empty() && !self.retry) || self.ask
+    }
+
+    /// The start-up notice's opening, built from what it lists. Nothing is
+    /// changed at start, so it always says so; it mentions the choice only
+    /// when something waits for one, and History only for results that are
+    /// really in it.
+    pub fn intro(&self) -> String {
+        let mut out = vec!["Warden changed nothing."];
+        if !self.waiting.is_empty() {
+            out.push("Each setting waiting for your choice stays as it is until you undo it or keep it.");
+        }
+        let in_history = !self.undone.is_empty() || !self.left.is_empty() || self.recorded;
+        if in_history {
+            out.push(if self.waiting.is_empty() {
+                "Each result is also listed in History."
+            } else {
+                "The other results are also listed in History."
+            });
+        }
+        out.join(" ")
     }
 
     /// Plain text (command-line summary, `--migrate-older`).
@@ -1477,15 +1515,44 @@ impl Notice {
     }
 }
 
+/// Which waiting records a run may undo. Every one but [`Pick::Nothing`] is
+/// the user's own explicit request; each item still goes through every check
+/// ([`precheck`], then the live checks of the restore itself).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick<'a> {
+    /// Start-up and `--migrate-older`: nothing on the PC is changed.
+    Nothing,
+    /// The one item the user chose on the "Settings from an older version"
+    /// screen (History > Restore older settings).
+    One(&'a str),
+    /// The uninstaller's "undo all of them now" (`--revert-all`): every
+    /// per-user record of the account it runs as; machine-wide ones keep
+    /// waiting, as before.
+    PerUser,
+    /// Overview's "Revert everything": every record.
+    All,
+}
+
+impl Pick<'_> {
+    /// This run undoes `item` (once [`precheck`] left it to the live checks).
+    fn acts_on(self, item: &Item) -> bool {
+        match self {
+            Pick::Nothing => false,
+            Pick::One(_) | Pick::All => true,
+            Pick::PerUser => !machine_wide(item),
+        }
+    }
+}
+
 /// Process the items: act, record in History, and drop finished items from
 /// the file (saved after each, so a second run never repeats or re-reports
-/// one). Stops if the file can't be saved.
+/// one). Stops if the file can't be saved. A failed restore keeps its record.
 ///
-/// `chosen: None` (start-up and the command-line options): every item that
-/// can be settled without the administrator helper is; machine-wide ones
-/// that would need it are never undone, only listed as waiting for the
-/// user's choice (review M1). `chosen: Some(key)`: only that item, which the
-/// user chose to restore on the "Settings from an older version" screen.
+/// `Pick::Nothing` (start-up and `--migrate-older`): nothing on the PC is
+/// changed. Items settled by [`precheck`] alone (left by rule, held by this
+/// version) are recorded; every other item, per-user or machine-wide, is only
+/// listed as waiting for the user's choice (review M1). The other picks undo
+/// what the user asked for ([`Pick`]); the rest is listed as waiting.
 ///
 /// Result recording is idempotent across retries (review F2): if an earlier
 /// run already recorded a final result for an item but couldn't save the
@@ -1495,13 +1562,13 @@ pub(crate) fn process(
     file: &mut LegacyFile,
     fx: &mut impl Effects,
     mut save: impl FnMut(&LegacyFile) -> Result<(), String>,
-    chosen: Option<&str>,
+    pick: Pick,
 ) -> Notice {
     let mut notice = Notice::default();
     let since = file.set_aside_at;
     for item in items(file) {
         let key = item_key(&item);
-        if chosen.is_some_and(|k| k != key) {
+        if matches!(pick, Pick::One(k) if k != key) {
             continue;
         }
         let (kind, target, name, original) = describe(&item);
@@ -1511,15 +1578,14 @@ pub(crate) fn process(
             }
             remove_item(file, &item);
             if let Err(e) = save(file) {
-                notice.retry = true;
-                notice.needs_you.push(format!("Warden couldn't save its progress ({e}); it tries again next start"));
+                notice.save_failed(&e);
                 break;
             }
             continue;
         }
         let mut outcome = match precheck(&item, fx) {
             Some(o) => o,
-            None if chosen.is_none() && machine_wide(&item) => {
+            None if !pick.acts_on(&item) => {
                 notice.waiting.push(name);
                 notice.waiting_keys.push(key);
                 continue;
@@ -1546,15 +1612,15 @@ pub(crate) fn process(
             }
         }
         fx.record(kind, &target, &name, &original, &outcome, since);
-        notice.add(&name, &outcome, chosen.is_none());
+        notice.recorded = true;
+        notice.add(&name, &outcome);
         if held {
             file.keep_for_reference(&item);
         }
         if outcome.resolved() {
             remove_item(file, &item);
             if let Err(e) = save(file) {
-                notice.retry = true;
-                notice.needs_you.push(format!("Warden couldn't save its progress ({e}); it tries again next start"));
+                notice.save_failed(&e);
                 break;
             }
         }
@@ -1566,18 +1632,25 @@ pub(crate) fn process(
 /// was nothing to do (every upgrade from 0.7.0 or later). A damaged file of
 /// an older version is kept as it is and reported once, first in the notice.
 pub(crate) fn run_with(user_path: &Path, fx: &mut impl Effects) -> Option<Notice> {
+    run_picking(user_path, fx, Pick::Nothing)
+}
+
+/// [`run_with`], undoing the records `pick` names (the user's explicit
+/// request: "Revert everything", or the uninstaller's "undo all of them").
+pub(crate) fn run_picking(user_path: &Path, fx: &mut impl Effects, pick: Pick) -> Option<Notice> {
     let damaged = report_damaged(damaged_older_files(user_path), fx);
-    let notice = run_records(user_path, fx);
+    let notice = run_records(user_path, fx, pick);
     if damaged.is_empty() {
         return notice;
     }
     let mut notice = notice.unwrap_or_default();
+    notice.recorded = true;
     notice.needs_you.splice(0..0, damaged);
     Some(notice)
 }
 
 /// The migration of the readable records (see [`run_with`]).
-fn run_records(user_path: &Path, fx: &mut impl Effects) -> Option<Notice> {
+fn run_records(user_path: &Path, fx: &mut impl Effects, pick: Pick) -> Option<Notice> {
     if let Err(e) = quarantine(user_path) {
         return Some(Notice::problem(format!(
             "Warden couldn't set aside the records of an older version ({e}). Nothing was changed; Warden tries \
@@ -1593,16 +1666,13 @@ fn run_records(user_path: &Path, fx: &mut impl Effects) -> Option<Notice> {
     let had_items = !items(&file).is_empty();
     // Warden's own backup can't be read whole (damaged, missing, newer):
     // restores are paused, this migration's included. The older records are
-    // kept and tried again at the next start.
+    // kept and checked again at the next start.
     if had_items {
         if let Some(reason) = crate::backup::restores_blocked() {
-            return Some(Notice::problem(format!(
-                "Warden didn't undo the changes of an older version yet: {reason} The older records are kept; \
-                 Warden tries again next time it starts."
-            )));
+            return Some(Notice::problem(blocked_text(&reason)));
         }
     }
-    let mut notice = process(&mut file, fx, |f| save_legacy(&lpath, f), None);
+    let mut notice = process(&mut file, fx, |f| save_legacy(&lpath, f), pick);
     // Ask once (review L2): choices the user was told about don't bring the
     // notice back at every start.
     let new: Vec<String> = notice.waiting_keys.iter().filter(|k| !file.asked.contains(k)).cloned().collect();
@@ -1621,13 +1691,42 @@ fn run_records(user_path: &Path, fx: &mut impl Effects) -> Option<Notice> {
     (had_items && !notice.is_empty()).then_some(notice)
 }
 
+/// What the user is told when Warden's own backup can't be read whole, so
+/// the older records can't be checked.
+fn blocked_text(reason: &str) -> String {
+    format!(
+        "Warden changed nothing for the settings an older version of Warden changed: {reason} Their records are \
+         kept, and Warden checks them again next time it starts. You choose what to undo."
+    )
+}
+
 static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 
 /// Run the migration (window start-up and the command-line options). It
-/// never undoes a machine-wide setting and never asks for administrator
-/// rights: those wait for the user's choice.
+/// never undoes a setting, per-user or machine-wide, and never asks for
+/// administrator rights: every older change waits for the user's choice.
 pub fn run() -> Option<Notice> {
     run_with(&crate::backup::backup_path(), &mut Live::default())
+}
+
+/// The uninstaller's "undo all of them now" (`--revert-all`, the user's
+/// explicit choice): the migration, then every waiting per-user record of
+/// this account is undone with the same checks as the user's own choice.
+/// Machine-wide ones keep waiting, as before. Run as another account than
+/// the one signed in (threat model B2), nothing per-user is undone: it
+/// would be that account's settings, not the user's. A record whose undo
+/// fails is kept.
+pub fn run_for_uninstall() -> Option<Notice> {
+    let pick = if crate::util::runs_as_other_account() { Pick::Nothing } else { Pick::PerUser };
+    run_picking(&crate::backup::backup_path(), &mut Live::default(), pick)
+}
+
+/// Overview's "Revert everything" (the user's explicit request): every
+/// waiting older record is undone, with the same checks as History > Restore
+/// older settings (checked against the live value, left if it changed since,
+/// each result in History). A record whose undo fails is kept.
+pub fn restore_all() -> Option<Notice> {
+    run_picking(&crate::backup::backup_path(), &mut Live::default(), Pick::All)
 }
 
 /// Start-up: run it and keep the notice for the window, if it has anything
@@ -1646,8 +1745,8 @@ pub fn take_notice() -> Option<Notice> {
 // The user's choice (review M1)
 // ---------------------------------------------------------------------------
 
-/// One machine-wide setting from an older record, as the user sees it before
-/// choosing: what it is now and what Warden would write.
+/// One setting from an older record, as the user sees it before choosing:
+/// what it is now and what Warden would write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub key: String,
@@ -1657,13 +1756,16 @@ pub struct Choice {
     pub note: String,
     /// Restore would change something (otherwise only "Leave as it is").
     pub can_restore: bool,
+    /// Restoring it asks for administrator permission (a setting for the
+    /// whole PC).
+    pub needs_admin: bool,
 }
 
-/// Number of machine-wide older records waiting for the user's choice (a
-/// read of one small file).
+/// Number of older records waiting for the user's choice (a read of one
+/// small file).
 pub fn waiting_count() -> usize {
     match load_legacy(&legacy_path(&crate::backup::backup_path())) {
-        Ok(Some(f)) => items(&f).iter().filter(|i| machine_wide(i)).count(),
+        Ok(Some(f)) => items(&f).len(),
         _ => 0,
     }
 }
@@ -1675,7 +1777,15 @@ pub fn choices() -> Vec<Choice> {
         return Vec::new();
     };
     let (b, dns) = (Backup::load(), crate::net_dns::backup_guids());
-    items(&f).into_iter().filter(machine_wide).map(|item| preview(&item, &b, &dns)).collect()
+    items(&f).into_iter().map(|item| preview(&item, &b, &dns)).collect()
+}
+
+/// A per-user registry value can't be restored: Warden runs as another
+/// account than the one signed in (`elevated::legacy_restore` refuses it),
+/// so it isn't offered. Per-user startup switches check this in
+/// [`crate::startup::older_record_preview_user`].
+fn per_user_value_refused(item: &Item, other_account: bool) -> bool {
+    other_account && matches!(item, Item::Registry { .. }) && !machine_wide(item)
 }
 
 /// What restoring `item` would do on this PC now (reads only).
@@ -1688,9 +1798,14 @@ fn preview(item: &Item, b: &Backup, dns: &[String]) -> Choice {
         would_write: "nothing: Warden leaves it as it is".into(),
         note: String::new(),
         can_restore: false,
+        needs_admin: machine_wide(item),
     };
     if held_by(b, dns, item) {
         c.note = HELD.into();
+        return c;
+    }
+    if per_user_value_refused(item, crate::util::runs_as_other_account()) {
+        c.note = crate::util::OTHER_ACCOUNT.into();
         return c;
     }
     // (now, would write, note) or why nothing would be written.
@@ -1761,7 +1876,10 @@ fn preview(item: &Item, b: &Backup, dns: &[String]) -> Choice {
             plan_game_priority(&reg, exe, *wrote, *pending)
                 .map(|now| (now, "no value: normal priority (Windows' default)".into(), priority_location(exe)))
         }
-        Item::Startup { .. } | Item::Correction { .. } => Err(Outcome::LeftUnverifiable(String::new())),
+        Item::Startup { id, recorded } => crate::startup::older_record_preview_user(id, recorded),
+        Item::Correction { .. } => Err(Outcome::LeftUnverifiable(
+            "Warden can't check this older record, so it leaves the setting as it is".into(),
+        )),
     };
     match plan {
         Ok((now, would, note)) => {
@@ -1796,7 +1914,7 @@ pub(crate) fn choose_with(user_path: &Path, fx: &mut impl Effects, key: &str, re
         return (false, format!("Nothing was changed: {reason}"));
     }
     let (ok, text) = if restore {
-        let n = process(&mut file, fx, |f| save_legacy(&lpath, f), Some(key));
+        let n = process(&mut file, fx, |f| save_legacy(&lpath, f), Pick::One(key));
         let text = n.undone.iter().chain(&n.left).chain(&n.needs_you).cloned().collect::<Vec<_>>().join(" ");
         if text.is_empty() {
             (!n.retry, "This older record was already dealt with.".to_string())

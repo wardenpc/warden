@@ -146,7 +146,12 @@ and only then removed from the old files (`backup.json` is deleted, or rewritten
 locked or newer files are left alone. A file this version would otherwise save over while it still holds
 older records is refused (`backup::Backup::older_records`).
 
-**Undo, checked against the live system** (`legacy::process`, at every start while records remain):
+**Undo, checked against the live system** (`legacy::process`), only for a record the user chose on "Settings
+from an older version" (`legacy::choose`). Since 0.9.0 this holds for per-user records too: at start Warden only
+sets the records aside, settles the ones that need no change (left by rule, held by this version) and lists the
+rest as waiting, so nothing is written to the PC without the user's say. "Revert everything" (all waiting records)
+and the uninstaller's "undo all of them now" (`--revert-all`: this account's per-user ones) are such a say, and go
+through the same checks (`legacy::Pick`):
 
 | Record | Acts only if | Puts back |
 |---|---|---|
@@ -166,13 +171,14 @@ restores. Every restored value is read back.
 **Record, retry, clean up.** Each record's result goes to History (restored, left because changed, left
 because not verifiable, nothing to undo, failed with the reason); older History entries for the same target
 are marked as handled. Finished records are removed from `legacy-backup.json` one by one, so a second run never
-repeats or re-reports them. Failed ones stay and are tried again at the next start. Only when none is left is
-the file deleted. If a record's result was recorded but the file couldn't be saved without it, the next start
+repeats or re-reports them. Failed ones stay and wait for the user to try again; nothing is tried again at
+start. Only when none is left is the file deleted. If a record's result was recorded but the file couldn't be saved without it, the next start
 finds that final result in History (`history::migration_resolved`: same record, recorded since the records
 were set aside, not a failure) and only drops the record: no second change, History entry or notice line
 (review F2). A History entry planted by another program could at most make Warden skip a record, leaving the
 setting as it is, which deleting the record from the user-writable file could do anyway. The window shows
-the result once ("Changes from an older version of Warden"); a start with nothing new shows nothing.
+the result once ("Changes from an older version of Warden", with Review for the waiting settings); a start
+with nothing new shows nothing, and the waiting settings stay on History ("Restore older settings").
 
 **Records 0.7.0 already moved into the store (item 7).** Registry entries and DNS entries Warden 0.7.0 made
 carry what Warden wrote (`written`); those moved in from 0.6 don't. Before a Revert uses an entry without it,

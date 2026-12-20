@@ -56,8 +56,55 @@ pub fn revert_everything() -> (bool, String) {
 }
 
 /// Like `revert_everything`, plus whether some entries were deliberately left
-/// unchanged (game priorities Warden can't confirm as its own).
+/// unchanged (game priorities Warden can't confirm as its own, settings of
+/// an older version left as they are).
 pub fn revert_everything_detailed() -> (bool, bool, String) {
+    revert_with(true)
+}
+
+fn push_err(errors: &mut Vec<String>, e: String) {
+    if !errors.contains(&e) {
+        errors.push(e);
+    }
+}
+
+/// The summary of the settings an older version of Warden (0.3 to 0.6)
+/// changed, for "Revert everything": counts in `parts`, failures in
+/// `errors`. Returns whether some were left as they are or still wait.
+fn older_summary(n: &crate::legacy::Notice, parts: &mut Vec<String>, errors: &mut Vec<String>) -> bool {
+    let count = |v: &Vec<String>| (v.len(), plural(v.len()));
+    let (undone, s) = count(&n.undone);
+    if undone > 0 {
+        parts.push(format!("undid {undone} setting{s} an older version of Warden changed"));
+    }
+    let (left, s) = count(&n.left);
+    if left > 0 {
+        let are = if left == 1 { "it is" } else { "they are" };
+        parts.push(format!("left {left} setting{s} from an older version of Warden as {are} (see History)"));
+    }
+    let (waiting, s) = count(&n.waiting);
+    if waiting > 0 {
+        let wait = if waiting == 1 { "waits" } else { "wait" };
+        parts.push(format!(
+            "{waiting} setting{s} from an older version of Warden still {wait} for your choice (History > Restore \
+             older settings)"
+        ));
+    }
+    for f in &n.failed {
+        push_err(errors, f.clone());
+    }
+    // Notes that aren't failures (such as the DNS servers an older record
+    // listed, to enter again by hand): shown here too, not only in History.
+    for note in n.needs_you.iter().filter(|l| !n.failed.contains(l)) {
+        parts.push(format!("needs your attention: {note}"));
+    }
+    left > 0 || waiting > 0
+}
+
+/// "Revert everything". `older`: also undo the settings an older version of
+/// Warden changed (the Overview button; `--revert-all` does that first
+/// itself, for this account only).
+fn revert_with(older: bool) -> (bool, bool, String) {
     // A backup that can't be read whole would look empty or partial: stop
     // before anything is restored, and say why (never "Nothing to revert").
     if let Some(reason) = crate::backup::restores_blocked() {
@@ -65,11 +112,19 @@ pub fn revert_everything_detailed() -> (bool, bool, String) {
     }
     let mut parts: Vec<String> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
-    let push_err = |errors: &mut Vec<String>, e: String| {
-        if !errors.contains(&e) {
-            errors.push(e);
+    let mut kept = false;
+
+    // 0) Settings an older version of Warden (0.3 to 0.6) changed, still
+    //    waiting: the user asked to revert everything, so they are undone
+    //    with the same checks as History > Restore older settings. First,
+    //    while this version's own records still exist: an older record for a
+    //    setting this version also changed is set aside, never used (review
+    //    M4), so this version's Revert puts back the value from before it.
+    if older {
+        if let Some(n) = crate::legacy::restore_all() {
+            kept |= older_summary(&n, &mut parts, &mut errors);
         }
-    };
+    }
 
     // 1) Everything recorded in history: tweaks, DNS, game priorities, startup entries.
     let mut restored = 0;
@@ -139,8 +194,8 @@ pub fn revert_everything_detailed() -> (bool, bool, String) {
             "game priorities from an older version of Warden (their records couldn't be converted yet, so nothing was changed)".into(),
         );
     }
-    let kept = !skipped.is_empty();
-    if kept {
+    if !skipped.is_empty() {
+        kept = true;
         parts.push(format!("not changed: {}", skipped.join(", ")));
     }
 
@@ -313,8 +368,10 @@ fn write_kept_notice() -> i32 {
 pub fn run_cli(args: &[String]) -> Option<i32> {
     // Records of a Warden version before 0.7.0 are handled first by the clean
     // migration's checks (never trusted for values), before anything else
-    // reads the per-user backup.
-    let older = args.iter().any(|a| a == FLAG_REVERT).then(crate::legacy::run).flatten();
+    // reads the per-user backup. The user chose "undo all of them now", so
+    // this account's waiting per-user records are undone too; machine-wide
+    // ones keep waiting, as before.
+    let older = args.iter().any(|a| a == FLAG_REVERT).then(crate::legacy::run_for_uninstall).flatten();
     if args.iter().any(|a| a == FLAG_CHECK || a == FLAG_REVERT) {
         // The uninstaller may run before v0.4 was ever opened: convert v0.3
         // priority records first (registry read-only) so none are missed.
@@ -324,7 +381,7 @@ pub fn run_cli(args: &[String]) -> Option<i32> {
         return Some(if has_active_changes() { EXIT_HAS_CHANGES } else { EXIT_NOTHING });
     }
     if args.iter().any(|a| a == FLAG_REVERT) {
-        let (mut ok, mut kept, mut text) = revert_everything_detailed();
+        let (mut ok, mut kept, mut text) = revert_with(false);
         if let Some(n) = older {
             ok &= !n.retry;
             kept |= !n.left.is_empty() || !n.waiting.is_empty();
@@ -499,5 +556,55 @@ mod tests {
         assert_eq!(skip_reason(&State::Unclear { reason: String::new() }), "ownership unclear");
         assert_eq!(skip_reason(&State::RemovedOutside), "removed outside Warden");
         assert_eq!(skip_reason(&State::ChangedOutside { current: "1".into() }), "changed outside Warden");
+    }
+
+    /// Revert everything counts the settings an older version of Warden
+    /// changed: never "Nothing to revert" while some were undone, left or
+    /// still waiting; a failure is an error (its record is kept).
+    #[test]
+    fn revert_everything_counts_the_older_versions_settings() {
+        let mut n = crate::legacy::Notice::default();
+        n.undone = vec!["Windows Game Mode (AutoGameModeEnabled): set back to 0".into(), "App: starts again".into()];
+        n.left = vec!["HAGS (HwSchMode): is 1 now".into()];
+        n.failed = vec!["DNS: access denied".into()];
+        let (mut parts, mut errors) = (Vec::new(), Vec::new());
+        assert!(older_summary(&n, &mut parts, &mut errors), "one was left as it is");
+        assert_eq!(
+            parts,
+            [
+                "undid 2 settings an older version of Warden changed",
+                "left 1 setting from an older version of Warden as it is (see History)",
+            ]
+        );
+        assert_eq!(errors, ["DNS: access denied"]);
+
+        let mut n = crate::legacy::Notice::default();
+        n.undone = vec!["Windows Game Mode (AutoGameModeEnabled): set back to 0".into()];
+        let (mut parts, mut errors) = (Vec::new(), Vec::new());
+        assert!(!older_summary(&n, &mut parts, &mut errors));
+        assert_eq!(parts, ["undid 1 setting an older version of Warden changed"]);
+        assert!(errors.is_empty());
+
+        let mut n = crate::legacy::Notice::default();
+        n.waiting = vec!["HAGS (HwSchMode)".into()];
+        let (mut parts, mut errors) = (Vec::new(), Vec::new());
+        assert!(older_summary(&n, &mut parts, &mut errors));
+        assert!(
+            parts[0].contains("1 setting from an older version of Warden still waits for your choice"),
+            "{parts:?}"
+        );
+
+        // A note that isn't a failure (DNS servers to enter again) is shown;
+        // a failure, also in needs_you, is an error only, never twice.
+        let mut n = crate::legacy::Notice::default();
+        n.undone = vec!["DNS (Wi-Fi): set back to automatic".into()];
+        let note = "DNS (Wi-Fi): the older record listed 192.168.1.5. If you used these servers, enter them again";
+        n.needs_you = vec![note.into(), "Game Mode: access denied".into()];
+        n.failed = vec!["Game Mode: access denied".into()];
+        let (mut parts, mut errors) = (Vec::new(), Vec::new());
+        older_summary(&n, &mut parts, &mut errors);
+        assert_eq!(parts[1], format!("needs your attention: {note}"));
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert_eq!(errors, ["Game Mode: access denied"]);
     }
 }

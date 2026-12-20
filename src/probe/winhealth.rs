@@ -6,9 +6,9 @@
 //!   7034, last 30 days.
 //! - Windows Update results: System log, WindowsUpdateClient 19 (installed)
 //!   and 20 (installation failure), last 30 days.
-//! - System Protection: the `SystemRestore` registry values. The
-//!   `SystemRestore` CIM class needs admin and Warden only reaches CIM through
-//!   PowerShell, so the restore point list isn't read here.
+//! - System Protection: the `SystemRestore` registry values. The list of
+//!   existing restore points (WMI `root\default` `SystemRestore`, read in
+//!   process) needs admin, so it is only read when Warden runs elevated.
 //! - Values other optimizers commonly change: `Win32PrioritySeparation`,
 //!   `SystemResponsiveness`, `GlobalTimerResolutionRequests`. Boot options
 //!   (`useplatformclock`, `disabledynamictick`) need `bcdedit` as admin, so
@@ -583,7 +583,7 @@ pub fn restore_event(e: &Event) -> Option<RestoreEvent> {
     Some(RestoreEvent { kind, description, time: e.time.clone() })
 }
 
-/// A restore point that still exists (Get-ComputerRestorePoint, admin only).
+/// A restore point that still exists (WMI `SystemRestore`, admin only).
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct RestorePoint {
     #[serde(rename = "Seq")]
@@ -601,20 +601,9 @@ impl RestorePoint {
     }
 }
 
-/// Pure: Get-ComputerRestorePoint output as JSON (one object, a list, or nothing).
-pub fn parse_restore_points(json: &str) -> Result<Vec<RestorePoint>, String> {
-    let t = json.trim();
-    if t.is_empty() {
-        return Ok(Vec::new());
-    }
-    if t.starts_with('[') {
-        serde_json::from_str(t).map_err(|e| format!("Unexpected restore point list: {e}"))
-    } else {
-        serde_json::from_str::<RestorePoint>(t)
-            .map(|p| vec![p])
-            .map_err(|e| format!("Unexpected restore point list: {e}"))
-    }
-}
+/// WQL for the existing restore points (the class Get-ComputerRestorePoint
+/// wraps).
+const RESTORE_POINTS_WQL: &str = "SELECT SequenceNumber,Description,CreationTime FROM SystemRestore";
 
 /// Existing restore points, oldest first. Needs administrator rights (the
 /// SystemRestore class refuses others); Warden never calls it otherwise.
@@ -622,12 +611,93 @@ pub fn read_restore_points() -> Result<Vec<RestorePoint>, String> {
     if !crate::util::is_admin() {
         return Err(RESTORE_POINTS_NEED_ADMIN.into());
     }
-    let script = "$ErrorActionPreference='Stop'; @(Get-ComputerRestorePoint | ForEach-Object { \
-                  [pscustomobject]@{ Seq = [uint32]$_.SequenceNumber; Description = [string]$_.Description; \
-                  Created = $_.ConvertToDateTime($_.CreationTime).ToUniversalTime().ToString('o') } }) | \
-                  ConvertTo-Json -Compress";
-    let out = crate::util::powershell_timeout(script, std::time::Duration::from_secs(30))?;
-    parse_restore_points(&out)
+    query_restore_points()
+}
+
+/// The WMI read itself, without the admin check (30 s deadline).
+fn query_restore_points() -> Result<Vec<RestorePoint>, String> {
+    let rows = crate::wmi::query(r"root\default", RESTORE_POINTS_WQL, std::time::Duration::from_secs(30))
+        .map_err(|e| format!("Windows didn't list the restore points ({e})."))?;
+    restore_points_from_rows(&rows)
+}
+
+/// Pure: WMI `SystemRestore` rows as restore points, oldest first. The rows
+/// are turned into the JSON shape the PowerShell read used to produce
+/// (`Seq`, `Description`, `Created` as UTC ISO 8601), so `RestorePoint`
+/// parses them as before. A creation time that can't be read fails the whole
+/// list, as the PowerShell read did.
+pub fn restore_points_from_rows(rows: &[crate::wmi::Row]) -> Result<Vec<RestorePoint>, String> {
+    let mut points = rows
+        .iter()
+        .map(|r| {
+            let raw = r.get("CreationTime").and_then(|v| v.as_str()).unwrap_or("");
+            let created = cim_datetime_utc(raw)
+                .ok_or_else(|| format!("Unexpected restore point list: unreadable creation time \"{raw}\""))?;
+            let description = r.get("Description").and_then(|v| v.as_str()).unwrap_or("");
+            let shaped = serde_json::json!({
+                "Seq": r.get("SequenceNumber").cloned().unwrap_or(serde_json::Value::Null),
+                "Description": description,
+                "Created": created,
+            });
+            serde_json::from_value::<RestorePoint>(shaped).map_err(|e| format!("Unexpected restore point list: {e}"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    points.sort_by_key(|p| p.sequence);
+    Ok(points)
+}
+
+/// Pure: a full CIM DATETIME (`yyyymmddHHMMSS.ffffff+UUU`, UUU = minutes
+/// ahead of UTC) as UTC ISO 8601 with seven fraction digits, the format
+/// .NET's `ToString('o')` gave (`2026-12-11T22:53:14.0000000Z`). None for
+/// intervals, wildcards and anything malformed.
+pub fn cim_datetime_utc(s: &str) -> Option<String> {
+    let s = s.trim();
+    let b = s.as_bytes();
+    if b.len() != 25 || b[14] != b'.' || !matches!(b[21], b'+' | b'-') {
+        return None;
+    }
+    let digits = |a: usize, z: usize| -> Option<i64> {
+        b[a..z].iter().all(u8::is_ascii_digit).then(|| s[a..z].parse().ok()).flatten()
+    };
+    let (year, month, day) = (digits(0, 4)?, digits(4, 6)?, digits(6, 8)?);
+    let (hour, minute, second) = (digits(8, 10)?, digits(10, 12)?, digits(12, 14)?);
+    let micros = digits(15, 21)?;
+    let offset = digits(22, 25)? * if b[21] == b'-' { -1 } else { 1 };
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let mdays = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if year == 0 || !(1..=12).contains(&month) || day == 0 || day > mdays || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let unix = days * 86_400 + hour * 3600 + minute * 60 + second - offset * 60;
+    // Back to a civil date (civil_from_days).
+    let (days, secs) = (unix.div_euclid(86_400), unix.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    Some(format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:07}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+        micros * 10
+    ))
 }
 
 pub const RESTORE_POINTS_NEED_ADMIN: &str =
@@ -871,12 +941,90 @@ mod tests {
         let d: Vec<&str> = created_points(&ev).iter().map(|e| e.time.as_str()).collect();
         assert_eq!(d, vec!["2026-12-11T22:53:10Z", "2026-11-01T00:00:00Z"], "one per point, skips left out");
 
-        assert_eq!(parse_restore_points(""), Ok(vec![]));
-        let one = r#"{"Seq":12,"Description":"Scheduled Checkpoint","Created":"2026-12-11T22:53:14.0000000Z"}"#;
-        assert_eq!(parse_restore_points(one).unwrap()[0].sequence, 12);
-        let two = format!("[{one},{}]", one.replace("12", "13"));
-        assert_eq!(parse_restore_points(&two).unwrap().len(), 2);
-        assert!(parse_restore_points("oops").is_err());
+        let row = |seq: u64, desc: Option<&str>, created: &str| -> crate::wmi::Row {
+            let mut r = crate::wmi::Row::new();
+            r.insert("SequenceNumber".into(), seq.into());
+            r.insert("Description".into(), desc.map_or(serde_json::Value::Null, Into::into));
+            r.insert("CreationTime".into(), created.into());
+            r
+        };
+        assert_eq!(restore_points_from_rows(&[]), Ok(vec![]));
+        let rows = [
+            row(13, None, "20261212010000.000000-300"),
+            row(12, Some("Scheduled Checkpoint"), "20261211225314.123456+000"),
+        ];
+        let p = restore_points_from_rows(&rows).unwrap();
+        assert_eq!(p.iter().map(|p| p.sequence).collect::<Vec<_>>(), vec![12, 13], "oldest first");
+        assert_eq!(p[0].description, "Scheduled Checkpoint");
+        assert_eq!(p[0].created, "2026-12-11T22:53:14.1234560Z");
+        assert_eq!((p[1].description.as_str(), p[1].created.as_str()), ("", "2026-12-12T06:00:00.0000000Z"));
+        assert!(restore_points_from_rows(&[row(1, None, "oops")]).is_err());
+        let mut no_seq = row(1, None, "20261211225314.000000+000");
+        no_seq.remove("SequenceNumber");
+        assert!(restore_points_from_rows(&[no_seq]).is_err());
+    }
+
+    #[test]
+    fn cim_datetime_to_utc() {
+        let c = cim_datetime_utc;
+        assert_eq!(c("20261211225314.000000+000").as_deref(), Some("2026-12-11T22:53:14.0000000Z"));
+        assert_eq!(c("20261231230000.500000-060").as_deref(), Some("2027-01-01T00:00:00.5000000Z"), "west of UTC");
+        assert_eq!(c("20240301003000.000000+060").as_deref(), Some("2024-02-29T23:30:00.0000000Z"), "leap day");
+        assert_eq!(c(" 19700101000000.000000+000 ").as_deref(), Some("1970-01-01T00:00:00.0000000Z"));
+        for bad in [
+            "",
+            "2026",
+            "20261211225314",
+            "00000001000000.000000:000",
+            "2026121122****.000000+000",
+            "20260230000000.000000+000",
+        ] {
+            assert_eq!(c(bad), None, "{bad}");
+        }
+    }
+
+    /// Parity with the old PowerShell read (Get-ComputerRestorePoint), kept
+    /// here only for this comparison. Read-only. Run it as administrator to
+    /// compare real lists; unelevated both sides must fail (access denied).
+    /// `cargo test restore_points_parity -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn restore_points_parity() {
+        const OLD_SCRIPT: &str = "$ErrorActionPreference='Stop'; @(Get-ComputerRestorePoint | ForEach-Object { \
+                  [pscustomobject]@{ Seq = [uint32]$_.SequenceNumber; Description = [string]$_.Description; \
+                  Created = $_.ConvertToDateTime($_.CreationTime).ToUniversalTime().ToString('o') } }) | \
+                  ConvertTo-Json -Compress";
+        fn parse_old(json: &str) -> Result<Vec<RestorePoint>, String> {
+            let t = json.trim();
+            if t.is_empty() {
+                return Ok(Vec::new());
+            }
+            if t.starts_with('[') {
+                serde_json::from_str(t).map_err(|e| format!("Unexpected restore point list: {e}"))
+            } else {
+                serde_json::from_str::<RestorePoint>(t)
+                    .map(|p| vec![p])
+                    .map_err(|e| format!("Unexpected restore point list: {e}"))
+            }
+        }
+        let old = crate::util::powershell_timeout(OLD_SCRIPT, std::time::Duration::from_secs(30))
+            .and_then(|out| parse_old(&out));
+        let new = query_restore_points();
+        println!("admin: {}", crate::util::is_admin());
+        println!("old (PowerShell): {old:?}");
+        println!("new (WMI):        {new:?}");
+        match (&old, &new) {
+            // The old list came back in WMI's order; the new one is sorted
+            // by sequence number (oldest first, as documented).
+            (Ok(o), Ok(n)) => {
+                let mut o = o.clone();
+                o.sort_by_key(|p| p.sequence);
+                assert_eq!(&o, n);
+            }
+            // Error texts differ (PowerShell's vs WMI's); both must fail.
+            (Err(_), Err(_)) => {}
+            _ => panic!("one side failed and the other didn't"),
+        }
     }
 
     const SCM_7031: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>\
