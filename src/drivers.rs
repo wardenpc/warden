@@ -579,7 +579,7 @@ mod tests {
     use crate::hw::GpuFacts;
     use crate::sysinfo::SystemInfo;
 
-    /// The pre-0.9.1 PowerShell read, kept only for the parity test below.
+    /// The pre-0.9.0 PowerShell read, kept only for the parity test below.
     const OLD_SCRIPT: &str = "$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = \
                               [Text.Encoding]::UTF8 } catch {}; @(Get-CimInstance Win32_PnPEntity -Filter \
                               'ConfigManagerErrorCode <> 0' -Property Name,PNPClass,ConfigManagerErrorCode,DeviceID | \

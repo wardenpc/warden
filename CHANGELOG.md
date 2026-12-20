@@ -17,7 +17,8 @@
   settings that other optimizers or debloat tools commonly leave behind (IPv6, network throttling,
   timer and scheduling values, update pauses, UAC, disabled core services, PATH, hosts file, Store
   and Gaming Services), Overview shows a single line with the count and Review, which opens
-  Diagnostics with each of them expanded. It never claims which program made the change.
+  Diagnostics with each of them expanded. It never claims which program made the change, and on a
+  work or school PC (or an edition such as LTSC) some of these may be set on purpose.
 - **Diagnostics: Windows folders missing from the system PATH.** When the machine-wide PATH lacks
   System32 (Needs attention) or Windows' other own folders (Windows, Wbem, WindowsPowerShell;
   Informational), a card names each missing folder, what stops working without it and how to add it
@@ -32,7 +33,7 @@
   recommended "Prefer IPv4 over IPv6" (0x20). Microsoft doesn't recommend turning IPv6 off; the
   card quotes that, notes the five-second startup delay the incorrect 0xFFFFFFFF value causes, and
   explains how to go back. Read only; Warden never changes this value.
-- **Diagnostics: Windows mouse-stutter fix not installed.** On Windows 11 24H2, 25H2 and 26H1,
+- **Diagnostics: Windows mouse-stutter fix not installed.** On Windows 11 24H2, 25H2 and 26H2,
   an Informational card when the build is older than Microsoft's October 2026 update (KB5127648,
   build x.9711), which "fixes an issue that could cause mouse input to stutter in some games". Read
   only, from the build number; quiet on other Windows versions and once the update is installed.
@@ -51,9 +52,10 @@
   and pings it once a second, watches this PC's own traffic, and adds an IPv6 line. It ends with one
   plain verdict: home network, busy connection, ISP, route, or looks healthy. Before the check or
   the bufferbloat test starts, Warden samples the adapters for 3 seconds; if something is
-  downloading or uploading it says so, names likely sources it can see without administrator rights
-  (Windows Update, Delivery Optimization, BITS, the Microsoft Store install service, a Steam game
-  update) and lets you run anyway. Read-only and started by you; nothing on the PC changes.
+  downloading or uploading it says so, names possible sources it can see without administrator
+  rights (Windows Update, Delivery Optimization, BITS, the Microsoft Store install service, a Steam
+  game update; a service that's running isn't proof it's the one downloading) and lets you run
+  anyway. Read-only and started by you; nothing on the PC changes.
 - **Latency monitor: Wi-Fi scan spikes.** When your internet connection runs over Wi-Fi, the
   latency monitor now listens for the background Wi-Fi scans Windows reports and, once it has seen
   at least 5 lag spikes, says how many came right after a scan ("6 of 7 lag spikes came right after
@@ -66,7 +68,8 @@
   a cumulative update, a network or graphics driver update (a network driver reinstall resets the
   adapter's settings), or a change outside Warden. Microsoft Defender's definition updates don't
   count. Warden never changes anything back on its own: Re-apply first shows exactly what it would
-  write, and Revert still restores the values you had before Warden. The check needs no
+  write, and Revert still restores the values you had before Warden. Re-applying a setting for the
+  whole PC asks for administrator permission, as applying it did. The check itself needs no
   administrator rights and keeps a small record of Windows and driver versions in Warden's folder.
 - **Diagnostics: wired link speed set by hand.** Warden now notes when an Ethernet adapter's Speed &
   Duplex setting is fixed instead of Auto Negotiation, a common leftover from tweak packs that
@@ -99,13 +102,14 @@
 - **Diagnostics: frame cap for 360-500 Hz monitors.** For a monitor running at 360-500 Hz, Warden
   suggests the refresh-scaled cap that NVIDIA Reflex is reported to use (about 327 FPS at 360 Hz,
   439 at 500 Hz) for players who use G-SYNC or FreeSync. Information only: Windows doesn't say
-  whether variable refresh is on, so the advice says when it applies.
+  whether variable refresh is on, so the advice says up front that it assumes G-SYNC or FreeSync
+  is on, and that the cap doesn't apply if it's off.
 - **Restore network offload defaults.** The offloads finding now has an Apply button (also on
   Optimize > Tweaks > Network when it applies): it sets only the offloads listed there back to the
   value your adapter's driver uses by default, then restarts the adapter, so the connection drops
-  for a few seconds. Warden asks first, asks you to close games, and refuses while a full-screen
-  game is in front. Revert puts back exactly the values you had. If the adapter doesn't restart
-  properly, Warden puts the previous values back and restarts it again, so nothing is left half
+  for a few seconds. It needs administrator permission (Windows asks). Warden asks first, asks you
+  to close games, and refuses while a full-screen game is in front. Revert puts back exactly the
+  values you had. If the adapter doesn't restart properly, Warden puts the previous values back and restarts it again, so nothing is left half
   changed; the same goes for Revert, which keeps its backup so you can try again. If even putting
   the values back fails, Warden keeps its backup and says so.
 - **Bufferbloat test: download and upload at once, and a check that the line was full.** The test
@@ -129,22 +133,23 @@
 - **Overview: one line when settings changed back.** When settings you applied with Warden are no
   longer in place, Overview shows a single line saying how many, with Review to open the details
   on Diagnostics, scrolled to them. Nothing is shown when everything is still in place.
-- **Diagnostics: settings other tools leave behind.** Warden now notices when Windows Update is
-  paused far beyond the 5 weeks Settings allows, when a policy turns automatic updates off, and
+- **Diagnostics: Windows Update, UAC and other settings other tools leave behind.** Warden now
+  notices when Windows Update is paused far beyond the 5 weeks Settings allows, when a policy turns automatic updates off, and
   when User Account Control is off, set to never ask, or prompting outside the secure desktop.
   Some optimisers and custom Windows builds change these and uninstalling them doesn't change
   them back. Warden only reads them and explains how to undo them in Windows; it never changes
   them itself, and it says so when a work or school PC may have them set on purpose.
   It also notes when another tool turned off Windows' network throttling limit (NetworkThrottlingIndex);
   that limit doesn't affect ping, and Warden stays quiet when its own Experimental setting did it.
-  Two more read-only checks: a warning when Microsoft Defender's real-time protection is off and
-  Windows lists no other antivirus, and the Memory Integrity card now says when it's off that Riot
-  Vanguard can refuse to start games without it (error VAN: RESTRICTION 5).
   It also notes when the Microsoft Store isn't installed for your account (some Windows editions
   and work PCs come without it), and when Gaming Services is only half there: the app installed
   with a service missing or set to Disabled, or its services left behind without the app. Not
   having Gaming Services at all is normal without the Xbox app, so that stays quiet. Warden's own
   Debloat never removes either one.
+- **Diagnostics: antivirus off, and Vanguard's Memory Integrity requirement.** A warning when
+  Microsoft Defender's real-time protection is off and Windows lists no other antivirus. The Memory
+  Integrity card now says, when it's off, that Riot Vanguard can refuse to start games without it
+  (error VAN: RESTRICTION 5). Both are read-only.
 
 ### Changed
 - **A lighter, cleaner look.** Cards on dark themes are filled instead of outlined (light themes
@@ -193,6 +198,23 @@
   their manuals, including the MSI B650 GAMING PLUS WIFI and B850 GAMING PLUS WIFI, ASUS ROG STRIX
   B650-A, B850-A and X870-A GAMING WIFI, and Gigabyte B650 GAMING X AX and B760 GAMING X AX.
 
+### Security
+- **Warden only loads Windows' own DLLs.** `warden.exe` and the setup window load system libraries
+  only from System32, so a DLL planted next to them (for example in Downloads) is never loaded.
+- **Uninstalling with someone else's administrator password no longer deletes the wrong Warden data.** If
+  a standard user uninstalled Warden and typed an administrator's password, "delete my data" removed the
+  administrator's Warden folder and left the user's own. Now the uninstaller leaves the signed-in user's
+  folder in place, names it so they can delete it themselves (it may still hold records of changes in
+  effect), and puts the "changes still in effect" note there instead of in the administrator's folder.
+  When Warden runs as administrator and can't tell which account is signed in (possible under Windows'
+  Administrator Protection), it now plays safe and treats you as a different account from the
+  administrator: it leaves your per-user settings and your Warden folder alone rather than risk
+  changing the wrong account's.
+- **Bufferbloat test: curl reads no settings from your user folders.** The test runs Windows' own
+  curl. It now starts curl with Warden's clean environment and tells it to skip curl's settings file
+  (`.curlrc`). Before, if you started Warden as administrator, a settings file planted in your user
+  folders by another program could have changed where curl connected or written files.
+
 ### Fixed
 - **No more empty "Warden speed test" folder left on a drive.** Closing Warden during a storage speed
   test on a drive other than the system drive could leave that empty folder at the drive's root. Warden
@@ -205,23 +227,9 @@
   change saved the file without it, losing the original values needed to undo. Such a file is now
   handled like any damaged backup: a copy is kept, nothing is saved over it, and Warden explains what
   to do.
-- **Warden only loads Windows' own DLLs.** `warden.exe` and the setup window load system libraries
-  only from System32, so a DLL planted next to them (for example in Downloads) is never loaded.
 - **A window that can't open now says so.** If Windows can't provide working graphics for Warden's
   window (a missing or updating graphics driver, Remote Desktop, no active display), Warden shows a
   message explaining the likely cause instead of closing with no sign. Nothing on the PC is changed.
-- **Uninstalling with someone else's administrator password no longer deletes the wrong Warden data.** If
-  a standard user uninstalled Warden and typed an administrator's password, "delete my data" removed the
-  administrator's Warden folder and left the user's own. Now the uninstaller leaves the signed-in user's
-  folder in place, names it so they can delete it themselves (it may still hold records of changes in
-  effect), and puts the "changes still in effect" note there instead of in the administrator's folder.
-  When Warden runs as administrator and can't tell which account is signed in (possible under Windows'
-  Administrator Protection), it now assumes a different account: it leaves per-user settings and the
-  user's folder alone rather than risk changing the wrong account's.
-- **Bufferbloat test: curl reads no settings from your user folders.** The test runs Windows' own
-  curl. It now starts curl with Warden's clean environment and tells it to skip curl's settings file
-  (`.curlrc`). Before, if you started Warden as administrator, a settings file planted in your user
-  folders by another program could have changed where curl connected or written files.
 - **Intel 13th/14th Gen instability check: processors named without the generation.** Windows can
   name these processors without the "13th Gen" or "14th Gen" prefix (for example "Intel(R)
   Core(TM) i9-14900K"). The check now reads the generation from the processor number, so it also
@@ -235,9 +243,6 @@
   `%LOCALAPPDATA%\Warden` explains how to put them back: install Warden again and choose Revert
   everything on Overview. If Warden is open, a silent uninstall now stops without removing
   anything (exit code 1) instead of waiting. A normal uninstall still asks, as before.
-- **Frame cap advice says plainly what it assumes.** Windows doesn't report whether G-SYNC or
-  FreeSync is on, so the advice for 360-500 Hz monitors now says up front that it assumes they
-  are, and that the cap doesn't apply if they're off.
 - **No more location prompt from Warden on Wi-Fi.** On Windows 11 24H2 and later, Windows treats
   Wi-Fi connection details as location information. When Warden asked for them, Windows could show
   a "let Warden access your location?" prompt, and with location off Warden showed nothing for

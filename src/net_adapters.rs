@@ -825,7 +825,7 @@ mod tests {
         assert_eq!(parse(&doc.to_string()).unwrap().len(), 2);
     }
 
-    /// The PowerShell script this module used before 0.9.1, kept only to
+    /// The PowerShell script this module used before 0.9.0, kept only to
     /// check the in-process read against it.
     const OLD_SCRIPT: &str = r#"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8

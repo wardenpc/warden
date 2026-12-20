@@ -803,7 +803,7 @@ fn uac(r: &Result<Uac, String>) -> Option<Finding> {
 // Known fixes in a Windows update (0.9.0)
 // ---------------------------------------------------------------------------
 
-/// Windows 11 24H2, 25H2 and 26H1 share one servicing branch: the October
+/// Windows 11 24H2, 25H2 and 26H2 (26100, 26200, 26300) share one servicing branch: the October
 /// 2026 update (KB5127648) is build x.9711 on each.
 const MOUSE_STUTTER_BUILDS: [u32; 3] = [26100, 26200, 26300];
 const MOUSE_STUTTER_UBR: u32 = 9711;
