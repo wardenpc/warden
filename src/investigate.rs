@@ -929,7 +929,12 @@ mod tests {
     #[test]
     fn records_real_samples() {
         let r = Recorder::start(1, Context::default(), || {});
-        std::thread::sleep(Duration::from_millis(3300));
+        // Wait for samples, not a fixed time: opening the counters can take
+        // several seconds on a slow or busy PC (CI runners included).
+        let deadline = Instant::now() + Duration::from_secs(50);
+        while Instant::now() < deadline && r.report().is_some_and(|rep| rep.samples.len() < 2) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
         r.stop();
         while r.running() {
             std::thread::sleep(Duration::from_millis(20));
