@@ -15,14 +15,15 @@ use super::super::widgets::{self, card, card_title, header_row, small_button};
 use super::super::WardenApp;
 use crate::audit::PowerPlan;
 use crate::display::{fmt_hz, fmt_res, monitor_label, Monitor};
-use crate::settings::{DisplayExpectation, Expectations};
+use crate::settings::{expectation_for, DisplayExpectation, Expectations};
 
 impl WardenApp {
     /// Shown under the readiness card when "Edit expectations" is open.
     pub(in crate::ui) fn expectations_editor(&mut self, ui: &mut Ui) {
         // Power plan names come from a read-only `powercfg /list` (the checklist
-        // read); fetch it once when the editor opens without one.
-        if self.readiness_facts().is_none() {
+        // read); fetch it once when the editor opens without one. Asking while
+        // a read runs would ask for another after it, on every frame.
+        if self.readiness_facts().is_none() && !self.readiness_facts_loading() {
             self.readiness_request_facts();
         }
         let t = self.theme;
@@ -76,18 +77,19 @@ impl WardenApp {
                             if i > 0 {
                                 widgets::divider(ui, &t);
                             }
-                            display_row(ui, &t, &mut exp, m);
+                            display_row(ui, &t, &mut exp, m, list);
                         }
                     }
                 }
                 // Saved monitors that are not connected right now: keep or remove.
-                let connected = |d: &DisplayExpectation| {
-                    monitors
-                        .as_ref()
-                        .is_some_and(|l| l.iter().any(|m| m.device_name.eq_ignore_ascii_case(&d.device_name)))
-                };
-                let mut remove: Option<String> = None;
-                for d in exp.displays.iter().filter(|d| monitors.is_some() && !connected(d)) {
+                let list = monitors.as_deref().unwrap_or_default();
+                let connected: Vec<usize> =
+                    list.iter().filter_map(|m| expectation_for(&exp.displays, m, list)).collect();
+                let mut remove: Option<DisplayExpectation> = None;
+                for (i, d) in exp.displays.iter().enumerate() {
+                    if monitors.is_none() || connected.contains(&i) {
+                        continue;
+                    }
                     widgets::divider(ui, &t);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -95,12 +97,12 @@ impl WardenApp {
                         ui.label(RichText::new(name).color(t.text));
                         widgets::note(ui, &t, format!("{} · not connected right now", saved_summary(d)));
                         if ui.add(widgets::small_danger_button(&t, "Remove")).clicked() {
-                            remove = Some(d.device_name.clone());
+                            remove = Some(d.clone());
                         }
                     });
                 }
-                if let Some(dev) = remove {
-                    exp.displays.retain(|d| d.device_name != dev);
+                if let Some(gone) = remove {
+                    exp.displays.retain(|d| *d != gone);
                 }
 
                 ui.add_space(4.0);
@@ -143,8 +145,8 @@ fn section(ui: &mut Ui, t: &Theme, title: &str) {
     ui.label(RichText::new(title).font(semibold(widgets::CAPTION_SIZE)).color(t.text_muted));
 }
 
-fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor) {
-    let saved = exp.displays.iter().find(|d| d.device_name.eq_ignore_ascii_case(&m.device_name)).cloned();
+fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor, connected: &[Monitor]) {
+    let saved = expectation_for(&exp.displays, m, connected).map(|i| exp.displays[i].clone());
     let (mut res, mut hz) = saved.as_ref().map(|d| (d.resolution, d.refresh_hz)).unwrap_or((None, None));
     let label = monitor_label(m);
     ui.horizontal_wrapped(|ui| {
@@ -156,7 +158,8 @@ fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor) {
         }
         widgets::note(ui, t, format!("({where_})"));
 
-        ComboBox::from_id_salt(("exp_res", &m.device_name))
+        // Duplicated displays share a device name.
+        ComboBox::from_id_salt(("exp_res", &m.device_name, &m.device_path))
             .icon(widgets::combo_icon)
             .selected_text(res.map(fmt_res).unwrap_or_else(|| "Resolution: not set".into()))
             .show_ui(ui, |ui| {
@@ -165,7 +168,7 @@ fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor) {
                     ui.selectable_value(&mut res, Some(r), fmt_res(r));
                 }
             });
-        ComboBox::from_id_salt(("exp_hz", &m.device_name))
+        ComboBox::from_id_salt(("exp_hz", &m.device_name, &m.device_path))
             .icon(widgets::combo_icon)
             .selected_text(hz.map(fmt_hz).unwrap_or_else(|| "Refresh rate: not set".into()))
             .show_ui(ui, |ui| {
@@ -186,7 +189,7 @@ fn display_row(ui: &mut Ui, t: &Theme, exp: &mut Expectations, m: &Monitor) {
     });
     let before = saved.map(|d| (d.resolution, d.refresh_hz)).unwrap_or((None, None));
     if (res, hz) != before {
-        set_display(&mut exp.displays, &m.device_name, Some(label), res, hz);
+        set_display(&mut exp.displays, m, connected, res, hz);
     }
 }
 
@@ -268,29 +271,28 @@ fn saved_summary(d: &DisplayExpectation) -> String {
 /// removed, so it can never count as an expectation.
 fn set_display(
     list: &mut Vec<DisplayExpectation>,
-    device: &str,
-    label: Option<String>,
+    m: &Monitor,
+    connected: &[Monitor],
     resolution: Option<(u32, u32)>,
     refresh_hz: Option<f64>,
 ) {
+    let saved = expectation_for(list, m, connected);
     if resolution.is_none() && refresh_hz.is_none() {
-        list.retain(|d| !d.device_name.eq_ignore_ascii_case(device));
+        if let Some(i) = saved {
+            list.remove(i);
+        }
         return;
     }
-    match list.iter_mut().find(|d| d.device_name.eq_ignore_ascii_case(device)) {
-        Some(d) => {
-            d.resolution = resolution;
-            d.refresh_hz = refresh_hz;
-            if label.is_some() {
-                d.friendly_name = label;
-            }
-        }
-        None => list.push(DisplayExpectation {
-            device_name: device.to_string(),
-            friendly_name: label,
-            resolution,
-            refresh_hz,
-        }),
+    let new = DisplayExpectation {
+        device_name: m.device_name.clone(),
+        friendly_name: Some(monitor_label(m)),
+        device_path: m.device_path.clone(),
+        resolution,
+        refresh_hz,
+    };
+    match saved {
+        Some(i) => list[i] = new,
+        None => list.push(new),
     }
 }
 
@@ -338,22 +340,32 @@ mod tests {
 
     #[test]
     fn set_display_adds_updates_and_clears() {
-        let mut list = Vec::new();
-        set_display(&mut list, r"\\.\DISPLAY1", Some("Mon".into()), Some((2560, 1440)), None);
+        let on = |dev: &str, path: &str| Monitor {
+            device_name: dev.into(),
+            device_path: Some(path.into()),
+            friendly_name: Some("Mon".into()),
+            ..Default::default()
+        };
+        // Saved by 0.9.0, without a device path.
+        let mut list = vec![DisplayExpectation {
+            device_name: r"\\.\display1".into(),
+            friendly_name: Some("Mon".into()),
+            resolution: Some((2560, 1440)),
+            ..Default::default()
+        }];
+        // Device names match case-insensitively; a change also saves the path.
+        set_display(&mut list, &on(r"\\.\DISPLAY1", "A"), &[], Some((2560, 1440)), Some(144.0));
         assert_eq!(list.len(), 1);
-        // Device names match case-insensitively; partial sets are kept as partial.
-        set_display(&mut list, r"\\.\display1", None, Some((2560, 1440)), Some(144.0));
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].refresh_hz, Some(144.0));
-        assert_eq!(list[0].friendly_name.as_deref(), Some("Mon"), "label kept");
-        set_display(&mut list, r"\\.\DISPLAY2", None, None, Some(60.0));
+        assert_eq!((list[0].refresh_hz, list[0].device_path.as_deref()), (Some(144.0), Some("A")));
+        // An identical monitor that has the number now keeps its own entry.
+        set_display(&mut list, &on(r"\\.\DISPLAY1", "B"), &[], None, Some(60.0));
         assert_eq!(list.len(), 2);
         // Nothing set => entry removed (never an empty expectation).
-        set_display(&mut list, r"\\.\DISPLAY1", None, None, None);
+        set_display(&mut list, &on(r"\\.\DISPLAY2", "A"), &[], None, None);
         assert_eq!(list.len(), 1);
-        assert_eq!(list[0].device_name, r"\\.\DISPLAY2");
+        assert_eq!(list[0].device_path.as_deref(), Some("B"));
         // Clearing a monitor with no entry is a no-op.
-        set_display(&mut list, r"\\.\DISPLAY9", None, None, None);
+        set_display(&mut list, &on(r"\\.\DISPLAY9", "C"), &[], None, None);
         assert_eq!(list.len(), 1);
     }
 

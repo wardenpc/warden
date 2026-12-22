@@ -33,7 +33,7 @@ use crate::audit::{self, AuditRaw, ConfigState, PowerPlan};
 use crate::display::{self, DisplayReport, FeatureState, Finding, Level, Monitor};
 use crate::hw::CpuFacts;
 use crate::net_ping::PingStats;
-use crate::probe::gaming::PlanReading;
+use crate::probe::gaming::{PlanReading, ServiceState};
 use crate::settings::Expectations;
 use crate::tweaks::Status;
 
@@ -114,6 +114,8 @@ pub struct ReadinessInput {
     pub current_dns: Vec<String>,
     /// From a finished DNS benchmark: (best name, best score, current score).
     pub dns_bench: Option<(String, f64, Option<f64>)>,
+    /// What may stop working when the DNS servers in use now are replaced.
+    pub dns_replaced: Option<String>,
     /// A DNS benchmark is running now: (servers done, servers total).
     pub dns_progress: Option<(usize, usize)>,
     /// False until the startup / memory / notification reads have finished.
@@ -129,6 +131,8 @@ pub struct ReadinessInput {
     pub display: Option<DisplayInput>,
     /// The ping monitor is running now. When false, ping stats are stale and ignored.
     pub ping_running: bool,
+    /// Live ping is turned off (its default until the user presses Start).
+    pub ping_off: bool,
     /// The user's expectations (unset fields are ignored).
     pub expectations: Expectations,
     /// Read by the last "Run checklist" (None = not run yet).
@@ -136,8 +140,15 @@ pub struct ReadinessInput {
     /// Processor facts (the one canonical `hw::CpuFacts`). None when unknown
     /// (then the generic power-plan advice applies).
     pub cpu: Option<CpuFacts>,
-    /// AMD's 3D V-Cache Performance Optimizer driver is installed (dual-CCD X3D only).
-    pub vcache_driver: Option<bool>,
+    /// AMD's 3D V-Cache Performance Optimizer driver, the same reading as the
+    /// Diagnostics V-Cache audit (judged on a dual-CCD X3D only). None = not read.
+    pub vcache_driver: Option<ServiceState>,
+    /// Xbox Game Bar was read and isn't installed: that driver can't tell when
+    /// a game runs (the same reading as the audit).
+    pub game_bar_missing: bool,
+    /// A laptop running on battery now: many lower the screen's refresh rate
+    /// then.
+    pub on_battery: bool,
     /// The hardware is still being read: the power-plan check waits for it, so a
     /// dual-CCD X3D never shows the generic advice first.
     pub cpu_loading: bool,
@@ -188,7 +199,8 @@ pub enum Outcome {
 /// One user expectation compared with what was found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExpectationResult {
-    /// "game_mode", "game_dvr", "power_plan", "display_res:<device>", "display_hz:<device>".
+    /// "game_mode", "game_dvr", "power_plan", "display_res:<monitor>", "display_hz:<monitor>"
+    /// (see `monitor_key`).
     pub key: String,
     /// What is compared, e.g. "Game Mode", "AW2524HF refresh rate".
     pub what: String,
@@ -311,9 +323,14 @@ fn compare_flag(
     });
 }
 
+/// Tells the connected monitors apart. Duplicated displays share a device name.
+fn monitor_key(m: &Monitor) -> &str {
+    m.device_path.as_deref().unwrap_or(&m.device_name)
+}
+
 /// Pure: compare every *set* expectation with what was found. Unset
-/// expectations produce no result at all. Monitors are matched by GDI device
-/// name (case-insensitive); a saved monitor that is not connected is
+/// expectations produce no result at all. Each belongs to one monitor
+/// (`settings::expectation_for`); a saved monitor that is not connected is
 /// "unable to verify", never a mismatch.
 pub fn check_expectations(
     exp: &Expectations,
@@ -322,13 +339,19 @@ pub fn check_expectations(
 ) -> Vec<ExpectationResult> {
     let mut out = Vec::new();
 
-    for d in &exp.displays {
+    for (i, d) in exp.displays.iter().enumerate() {
         let name = d
             .friendly_name
             .clone()
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| d.device_name.trim_start_matches(r"\\.\").to_string());
-        let monitor = display.map(|r| r.monitors.iter().find(|m| m.device_name.eq_ignore_ascii_case(&d.device_name)));
+        let own = |m: &&Monitor, all: &[Monitor]| crate::settings::expectation_for(&exp.displays, m, all) == Some(i);
+        let monitor = display.map(|r| r.monitors.iter().find(|m| own(m, &r.monitors)));
+        let key = match monitor.flatten() {
+            Some(m) => monitor_key(m).to_string(),
+            // Never the key of a connected monitor.
+            None => format!("not connected:{}", d.device_path.as_deref().unwrap_or(&d.device_name)),
+        };
         // (outcome, found) when the monitor itself is missing / unread.
         let missing = || -> Option<(Outcome, String)> {
             match monitor {
@@ -345,7 +368,7 @@ pub fn check_expectations(
                 None => (Outcome::UnableToVerify, "Windows didn't report the resolution".into()),
             });
             out.push(ExpectationResult {
-                key: format!("display_res:{}", d.device_name),
+                key: format!("display_res:{key}"),
                 what: format!("{name} resolution"),
                 expected: display::fmt_res(want),
                 found,
@@ -367,7 +390,7 @@ pub fn check_expectations(
                 })
             };
             out.push(ExpectationResult {
-                key: format!("display_hz:{}", d.device_name),
+                key: format!("display_hz:{key}"),
                 what: format!("{name} refresh rate"),
                 expected,
                 found,
@@ -539,14 +562,27 @@ pub fn read_notifications() -> Option<bool> {
 /// Shown instead of stale numbers when the ping monitor is not running or has no samples.
 pub const NETWORK_NOT_MEASURED: &str = "Network stability: not measured right now";
 
+/// Shown while live ping is turned off.
+pub const NETWORK_PING_OFF: &str = "Live ping is off, so this isn't checked (not scored)";
+
 /// Minimum ping samples before network stability is judged.
 const MIN_PING_SAMPLES: usize = 20;
 const MAX_LOSS_PCT: f64 = 1.0;
 const MAX_JITTER_MS: f64 = 5.0;
+/// One lost ping is over [`MAX_LOSS_PCT`] until 100 samples are in, and
+/// happens on a healthy line, so loss takes at least this many.
+const MIN_LOST_PINGS: usize = 2;
 const LOW_MEMORY_PCT: f64 = 15.0;
 const MAX_STARTUP_APPS: usize = 15;
 /// Fewer verified checks than this => no score.
 pub const MIN_VERIFIED: usize = 3;
+
+fn startup_apps(n: usize) -> String {
+    match n {
+        1 => "1 app starts with Windows".into(),
+        _ => format!("{n} apps start with Windows"),
+    }
+}
 
 fn check(
     id: &'static str,
@@ -629,9 +665,10 @@ fn power_check(input: &ReadinessInput) -> Check {
         match input.tweak_status.get("power_plan").copied().unwrap_or(Status::Unknown) {
             Status::Applied => "A high-performance plan is active (not scored)",
             Status::NotApplied | Status::Partial | Status::WindowsDefault => {
-                "Warden's high-performance plan isn't active (not scored)"
+                "Warden's high-performance plan is off. That's fine: it's optional (not scored)"
             }
-            Status::Unsupported | Status::Unknown => "Couldn't read the current setting (not scored)",
+            Status::Unsupported => "A high-performance plan doesn't suit this PC (not scored)",
+            Status::Unknown => "Couldn't read the current setting (not scored)",
         }
     };
     check("power_plan", "Power plan", Verdict::Informational, detail, POWER_EXPLANATION)
@@ -640,8 +677,9 @@ fn power_check(input: &ReadinessInput) -> Check {
 const X3D_POWER_EXPLANATION: &str = "On dual-CCD X3D processors only one CCD has the extra 3D V-Cache. AMD's \
      driver keeps games on it by parking the other CCD's cores while a game runs, which needs the Balanced plan's \
      core parking and Windows Game Mode. High-performance plans turn core parking off, so games can spread onto \
-     the cores without the cache. Reviewers measured cache-sensitive games running much faster on the V-Cache \
-     cores (20% or more in some titles). AMD recommends the Balanced plan for these processors.";
+     the cores without the cache. Reviewers measured cache-sensitive games running faster on the V-Cache \
+     cores (about 20% in one game in one test; far less in most). AMD recommends the Balanced plan for these \
+     processors.";
 
 /// Power plan on a dual-CCD X3D: the generic advice is reversed. Judged by the
 /// same rule as the Diagnostics V-Cache audit (`findings::gaming::x3d_audit`):
@@ -676,7 +714,10 @@ fn dual_x3d_power_check(input: &ReadinessInput, cpu: &CpuFacts) -> Check {
     let attention = |detail: String, rec: String| {
         let mut c = check(id, name, Verdict::NeedsAttention, detail, X3D_POWER_EXPLANATION);
         c.recommendation = Some(rec);
-        c.action = Some(Action::OpenPage("performance"));
+        // Only Warden's own plan can be undone there; the fix is in Windows.
+        if !warden_hint.is_empty() {
+            c.action = Some(Action::OpenPage("performance"));
+        }
         c
     };
     match plan.core_parking_allowed() {
@@ -718,14 +759,46 @@ const VCACHE_EXPLANATION: &str = "AMD's 3D V-Cache Performance Optimizer driver,
      and Xbox Game Bar's game detection, so keep both on. Without the driver, Windows schedules games on either \
      CCD.";
 
-/// Dual-CCD X3D only: is AMD's V-Cache driver installed?
-fn vcache_driver_check(cpu: &CpuFacts, driver: Option<bool>) -> Check {
+/// What to do when AMD's V-Cache driver is installed but not running. Shared
+/// with the Diagnostics V-Cache audit.
+pub(crate) const VCACHE_NOT_RUNNING_FIX: &str =
+    "Restart the PC. If the driver still doesn't run, set CPPC Dynamic Preferred Cores to Auto or Driver in the \
+     BIOS (System > BIOS guide shows where), then reinstall the AMD chipset driver.";
+
+/// Dual-CCD X3D only: is AMD's V-Cache driver installed and running?
+fn vcache_driver_check(cpu: &CpuFacts, driver: Option<&ServiceState>, game_bar_missing: bool) -> Check {
     let (id, name) = ("x3d_driver", "3D V-Cache driver");
     match driver {
-        Some(true) => {
-            check(id, name, Verdict::Optimized, "AMD 3D V-Cache Performance Optimizer is installed", VCACHE_EXPLANATION)
+        Some(ServiceState::Running) if game_bar_missing => {
+            let mut c = check(
+                id,
+                name,
+                Verdict::NeedsAttention,
+                "AMD's driver is running, but Xbox Game Bar isn't installed, so it can't tell when a game is running",
+                VCACHE_EXPLANATION,
+            );
+            c.recommendation = Some("Install Xbox Game Bar from the Microsoft Store and keep it updated.".into());
+            c
         }
-        Some(false) => {
+        Some(ServiceState::Running) => check(
+            id,
+            name,
+            Verdict::Optimized,
+            "AMD 3D V-Cache Performance Optimizer is installed and running",
+            VCACHE_EXPLANATION,
+        ),
+        Some(ServiceState::NotRunning(_)) => {
+            let mut c = check(
+                id,
+                name,
+                Verdict::NeedsAttention,
+                "AMD's 3D V-Cache Performance Optimizer driver is installed but not running",
+                VCACHE_EXPLANATION,
+            );
+            c.recommendation = Some(VCACHE_NOT_RUNNING_FIX.into());
+            c
+        }
+        Some(ServiceState::NotInstalled) => {
             let mut c = check(
                 id,
                 name,
@@ -857,9 +930,14 @@ fn display_checks(input: &ReadinessInput, expected: &[ExpectationResult]) -> (Ch
             ),
         },
     };
+    if input.on_battery && refresh.verdict == Verdict::NeedsAttention {
+        refresh.verdict = Verdict::Informational;
+        refresh.detail.push_str(" The laptop runs on battery, and many lower the rate then: check again plugged in.");
+        refresh.recommendation = None;
+    }
     // A refresh-rate expectation for the primary monitor replaces Warden's own judgement.
     if let Some(m) = primary {
-        let key = format!("display_hz:{}", m.device_name);
+        let key = format!("display_hz:{}", monitor_key(m));
         if let Some(r) = expected.iter().find(|r| r.key.eq_ignore_ascii_case(&key)) {
             judge_by_expectation(&mut refresh, r);
         }
@@ -892,6 +970,12 @@ pub fn evaluate(input: &ReadinessInput) -> Report {
     let expected =
         check_expectations(&input.expectations, input.display.as_ref().map(|d| &d.report), input.facts.as_ref());
     let by_key = |key: &str| expected.iter().find(|r| r.key == key);
+
+    // --- Display -------------------------------------------------------------
+    // First: of everything on this list, a monitor below its refresh rate
+    // costs a player the most.
+    let (refresh, hdr_vrr) = display_checks(input, &expected);
+    checks.push(refresh);
 
     // --- Game Mode -------------------------------------------------------
     let mut game_mode = tweak_check(
@@ -955,12 +1039,9 @@ pub fn evaluate(input: &ReadinessInput) -> Report {
 
     // --- 3D V-Cache driver (dual-CCD X3D only) -------------------------------
     if let Some(cpu) = dual_x3d {
-        checks.push(vcache_driver_check(cpu, input.vcache_driver));
+        checks.push(vcache_driver_check(cpu, input.vcache_driver.as_ref(), input.game_bar_missing));
     }
 
-    // --- Display -------------------------------------------------------------
-    let (refresh, hdr_vrr) = display_checks(input, &expected);
-    checks.push(refresh);
     checks.push(hdr_vrr);
 
     // --- Memory --------------------------------------------------------------
@@ -994,24 +1075,12 @@ pub fn evaluate(input: &ReadinessInput) -> Report {
         you actually need.";
     checks.push(match input.enabled_startup_count {
         Some(n) if n > MAX_STARTUP_APPS => {
-            let mut c = check(
-                "startup",
-                "Startup apps",
-                Verdict::NeedsAttention,
-                format!("{n} apps start with Windows"),
-                STARTUP_EXPLANATION,
-            );
+            let mut c = check("startup", "Startup apps", Verdict::NeedsAttention, startup_apps(n), STARTUP_EXPLANATION);
             c.recommendation = Some("Disable startup apps you don't need (they can be re-enabled any time).".into());
             c.action = Some(Action::OpenPage("system"));
             c
         }
-        Some(n) => check(
-            "startup",
-            "Startup apps",
-            Verdict::Optimized,
-            format!("{n} apps start with Windows"),
-            STARTUP_EXPLANATION,
-        ),
+        Some(n) => check("startup", "Startup apps", Verdict::Optimized, startup_apps(n), STARTUP_EXPLANATION),
         None if !input.system_loaded => {
             check("startup", "Startup apps", Verdict::NotChecked, "Reading the startup list…", STARTUP_EXPLANATION)
         }
@@ -1028,12 +1097,30 @@ pub fn evaluate(input: &ReadinessInput) -> Report {
     // Samples kept from before the monitor stopped are stale: never judged.
     let ping = input.ping.filter(|p| input.ping_running && p.count > 0);
     checks.push(match ping {
+        // Many work, school and hotel networks and VPNs block ping, so no
+        // answer at all doesn't show a bad connection.
+        Some(p) if p.count >= MIN_PING_SAMPLES && p.loss_pct >= 100.0 => {
+            let mut c = check(
+                "network_stability",
+                "Network stability",
+                Verdict::Unavailable,
+                format!(
+                    "None of {} pings to {target} got an answer. The network may block ping, or the connection may be \
+                     down",
+                    p.count
+                ),
+                NET_EXPLANATION,
+            );
+            c.action = Some(Action::OpenPage("network"));
+            c
+        }
         Some(p) if p.count >= MIN_PING_SAMPLES => {
+            let lost = (p.loss_pct * p.count as f64 / 100.0).round() as usize;
             let detail = format!(
                 "{} samples to {target}: avg {:.0} ms, jitter {:.1} ms, loss {:.1}% (endpoint ping, not a game-server measurement)",
                 p.count, p.avg, p.jitter, p.loss_pct
             );
-            if p.loss_pct > MAX_LOSS_PCT || p.jitter > MAX_JITTER_MS {
+            if (p.loss_pct > MAX_LOSS_PCT && lost >= MIN_LOST_PINGS) || p.jitter > MAX_JITTER_MS {
                 let mut c = check("network_stability", "Network stability", Verdict::NeedsAttention, detail, NET_EXPLANATION);
                 c.recommendation = Some(
                     "Prefer a wired connection, pause downloads/streams on the network, and check Wi-Fi signal or router load."
@@ -1059,6 +1146,19 @@ pub fn evaluate(input: &ReadinessInput) -> Report {
                 NET_EXPLANATION,
             );
             c.progress = Some((p.count, MIN_PING_SAMPLES));
+            c
+        }
+        // The user's choice, so it never costs points.
+        None if input.ping_off => {
+            let mut c = check(
+                "network_stability",
+                "Network stability",
+                Verdict::Informational,
+                NETWORK_PING_OFF,
+                NET_EXPLANATION,
+            );
+            c.recommendation = Some("Press Start on Network > DNS and latency to include it.".into());
+            c.action = Some(Action::OpenPage("network"));
             c
         }
         None => {
@@ -1099,8 +1199,7 @@ pub fn evaluate(input: &ReadinessInput) -> Report {
             c
         }
         Some((best_name, best, Some(current))) if best.is_finite() => {
-            let worse_by = current - best;
-            if !current.is_finite() || (worse_by > 10.0 && *current > best * 1.3) {
+            if crate::net_dns::clearly_slower(*current, *best) {
                 let cur_txt = if current.is_finite() { format!("{current:.0}") } else { "unreachable".into() };
                 let mut c = check(
                     "dns",
@@ -1111,8 +1210,12 @@ pub fn evaluate(input: &ReadinessInput) -> Report {
                     ),
                     DNS_EXPLANATION,
                 );
-                c.recommendation =
-                    Some(format!("Consider switching to {best_name} on Network > DNS and latency (fully reversible)."));
+                let mut advice =
+                    format!("Consider switching to {best_name} on Network > DNS and latency (fully reversible).");
+                if let Some(note) = &input.dns_replaced {
+                    advice += &format!(" {note}");
+                }
+                c.recommendation = Some(advice);
                 c.action = Some(Action::OpenPage("network"));
                 c
             } else {
@@ -1262,6 +1365,7 @@ mod tests {
             ping_target: "1.1.1.1".into(),
             current_dns: vec!["1.1.1.1".into()],
             dns_bench: Some(("Cloudflare".into(), 20.0, Some(22.0))),
+            dns_replaced: None,
             dns_progress: None,
             system_loaded: true,
             enabled_startup_count: Some(5),
@@ -1270,10 +1374,13 @@ mod tests {
             notifications_enabled: Some(false),
             display: Some(display_input(Some(Level::Optimal))),
             ping_running: true,
+            ping_off: false,
             expectations: Expectations::default(),
             facts: None,
             cpu: None,
             vcache_driver: None,
+            game_bar_missing: false,
+            on_battery: false,
             cpu_loading: false,
             plan: None,
         }
@@ -1297,6 +1404,7 @@ mod tests {
         DisplayExpectation {
             device_name: dev.into(),
             friendly_name: Some("TestMon".into()),
+            device_path: None,
             resolution: res,
             refresh_hz: hz,
         }
@@ -1306,6 +1414,51 @@ mod tests {
         let mut m = monitor(true, Some(hz));
         m.resolution = Some(res);
         DisplayReport { monitors: vec![m], errors: vec![] }
+    }
+
+    /// Two identical monitors whose numbers Windows swapped: each is still
+    /// compared with its own expectation.
+    #[test]
+    fn expectations_follow_the_monitor_when_windows_renumbers_displays() {
+        let at = |dev: &str, path: &str, primary: bool, hz: f64| Monitor {
+            device_name: dev.into(),
+            device_path: Some(path.into()),
+            ..monitor(primary, Some(hz))
+        };
+        let saved = |dev: &str, path: &str, hz: f64| DisplayExpectation {
+            device_path: Some(path.into()),
+            ..disp_exp(dev, None, Some(hz))
+        };
+        let mut i = good_input();
+        i.expectations.displays = vec![saved(r"\\.\DISPLAY1", "A", 360.0), saved(r"\\.\DISPLAY2", "B", 60.0)];
+        i.display = Some(display_input(Some(Level::Optimal)));
+        let report = |v| DisplayReport { monitors: v, errors: vec![] };
+        let swapped = report(vec![at(r"\\.\DISPLAY2", "A", true, 360.0), at(r"\\.\DISPLAY1", "B", false, 60.0)]);
+        let r = check_expectations(&i.expectations, Some(&swapped), None);
+        assert_eq!(r.iter().map(|r| r.outcome).collect::<Vec<_>>(), vec![Outcome::Met; 2], "{r:?}");
+        i.display.as_mut().unwrap().report = swapped;
+        assert_eq!(get(&evaluate(&i), "display_refresh").verdict, Verdict::Optimized);
+
+        // A unplugged, B now on its number: A isn't connected, and B isn't judged by A's rate.
+        let only_b = report(vec![at(r"\\.\DISPLAY1", "B", true, 60.0)]);
+        i.expectations.displays.pop();
+        let r = check_expectations(&i.expectations, Some(&only_b), None);
+        assert_eq!(r[0].outcome, Outcome::UnableToVerify);
+        assert!(r[0].found.contains("isn't connected"));
+        i.display.as_mut().unwrap().report = only_b.clone();
+        let base = get(&evaluate(&good_input()), "display_refresh").verdict;
+        assert_eq!(get(&evaluate(&i), "display_refresh").verdict, base, "Warden's own judgement");
+
+        // Saved before 0.9.1: by number, only while the same monitor is on it.
+        let old = |name: &str| Expectations {
+            displays: vec![DisplayExpectation {
+                friendly_name: Some(name.into()),
+                ..disp_exp(r"\\.\DISPLAY1", None, Some(60.0))
+            }],
+            ..Default::default()
+        };
+        assert_eq!(check_expectations(&old("TestMon"), Some(&only_b), None)[0].outcome, Outcome::Met);
+        assert_eq!(check_expectations(&old("Other"), Some(&only_b), None)[0].outcome, Outcome::UnableToVerify);
     }
 
     #[test]
@@ -1642,6 +1795,30 @@ mod tests {
         assert_eq!(get(&evaluate(&i), "network_stability").detail, NETWORK_NOT_MEASURED);
     }
 
+    #[test]
+    fn live_ping_turned_off_is_left_out_of_the_score() {
+        let mut i = good_input();
+        i.ping_off = true;
+        i.ping_running = false; // stale samples stay ignored
+        let r = evaluate(&i);
+        let c = get(&r, "network_stability");
+        assert_eq!((c.verdict, c.detail.as_str()), (Verdict::Informational, NETWORK_PING_OFF));
+        assert!(c.recommendation.as_deref().unwrap().contains("Press Start"));
+        assert_eq!((r.score_text().as_str(), r.provisional, r.coverage), ("100", false, (7, 7)));
+
+        // Started: measured and scored again, from the first moment.
+        i.ping_off = false;
+        i.ping_running = true;
+        i.ping = None;
+        let r = evaluate(&i);
+        assert_eq!(get(&r, "network_stability").verdict, Verdict::NotChecked);
+        assert!(r.provisional && r.coverage == (7, 8));
+        i.ping = good_input().ping;
+        let r = evaluate(&i);
+        assert_eq!(get(&r, "network_stability").verdict, Verdict::Optimized);
+        assert_eq!((r.score, r.coverage), (Some(100), (8, 8)));
+    }
+
     fn get<'a>(r: &'a Report, id: &str) -> &'a Check {
         r.checks.iter().find(|c| c.id == id).unwrap()
     }
@@ -1664,10 +1841,10 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "display_refresh",
                 "game_mode",
                 "game_dvr",
                 "power_plan",
-                "display_refresh",
                 "display_hdr_vrr",
                 "memory",
                 "startup",
@@ -1841,7 +2018,7 @@ mod tests {
         // High-performance plan active: needs attention, pointing at Balanced.
         let mut i = good_input();
         i.cpu = cpu("AMD Ryzen 9 9950X3D 16-Core Processor", 16, 2);
-        i.vcache_driver = Some(true);
+        i.vcache_driver = Some(ServiceState::Running);
         i.plan = Some(Ok(plan(HIGH, Some(100))));
         let r = evaluate(&i);
         let p = find(&r, "power_plan").unwrap();
@@ -1868,7 +2045,7 @@ mod tests {
     fn dual_ccd_x3d_power_check_agrees_with_the_vcache_audit() {
         let mut i = good_input();
         i.cpu = cpu("AMD Ryzen 9 9950X3D 16-Core Processor", 16, 2);
-        i.vcache_driver = Some(true);
+        i.vcache_driver = Some(ServiceState::Running);
         // The power_plan tweak reads "not applied" (minimum state under 100%)
         // whatever the core-parking value is: it must not decide this check.
         i.tweak_status.insert("power_plan".into(), Status::NotApplied);
@@ -1904,9 +2081,11 @@ mod tests {
         // tune for Balanced. Either plan is shown, never scored or recommended.
         for cpu in [None, cpu("AMD Ryzen 7 9800X3D", 8, 1), cpu("Intel(R) Core(TM) Ultra 9 285K", 24, 1)] {
             for (status, detail) in [
-                (Status::NotApplied, "Warden's high-performance plan isn't active (not scored)"),
+                (Status::NotApplied, "Warden's high-performance plan is off. That's fine: it's optional (not scored)"),
                 (Status::Applied, "A high-performance plan is active (not scored)"),
                 (Status::Unknown, "Couldn't read the current setting (not scored)"),
+                // Modern Standby: Windows allows Balanced-based plans only.
+                (Status::Unsupported, "A high-performance plan doesn't suit this PC (not scored)"),
             ] {
                 let mut i = good_input();
                 i.cpu = cpu.clone();
@@ -1931,10 +2110,25 @@ mod tests {
         let mut i = good_input();
         i.tweak_status.insert("power_plan".into(), Status::NotApplied);
         i.cpu = cpu("AMD Ryzen 9 9950X3D 16-Core Processor", 16, 2);
-        i.vcache_driver = Some(true);
+        i.vcache_driver = Some(ServiceState::Running);
         assert_eq!(find(&evaluate(&i), "x3d_driver").unwrap().verdict, Verdict::Optimized);
+        // Running, but without Game Bar it can't recognise games (Diagnostics says the same).
+        i.game_bar_missing = true;
+        let r = evaluate(&i);
+        let d = find(&r, "x3d_driver").unwrap();
+        assert_eq!(d.verdict, Verdict::NeedsAttention);
+        assert!(d.recommendation.as_deref().unwrap().contains("Game Bar"));
+        i.game_bar_missing = false;
+        // Installed but stopped (the BIOS setting, or a pending restart): never a pass.
+        i.vcache_driver = Some(ServiceState::NotRunning("Stopped".into()));
+        let r = evaluate(&i);
+        let d = find(&r, "x3d_driver").unwrap();
+        assert_eq!(d.verdict, Verdict::NeedsAttention);
+        assert!(d.detail.contains("not running"), "{}", d.detail);
+        assert_eq!(d.recommendation.as_deref(), Some(VCACHE_NOT_RUNNING_FIX));
+        assert!(r.score.unwrap() < 100);
         i.cpu = cpu("AMD Ryzen 9 9950X3D 16-Core Processor", 16, 2);
-        i.vcache_driver = Some(false);
+        i.vcache_driver = Some(ServiceState::NotInstalled);
         let r = evaluate(&i);
         let d = find(&r, "x3d_driver").unwrap();
         assert_eq!(d.verdict, Verdict::NeedsAttention);
@@ -1945,6 +2139,18 @@ mod tests {
         let r = evaluate(&i);
         assert_eq!(find(&r, "x3d_driver").unwrap().verdict, Verdict::Unavailable);
         assert!(r.score.unwrap() < 100, "unable to verify is never a pass");
+    }
+
+    #[test]
+    fn a_low_refresh_rate_comes_first_and_isnt_a_fault_on_battery() {
+        let mut i = good_input();
+        i.display = Some(display_input(Some(Level::NeedsAttention)));
+        let r = evaluate(&i);
+        assert_eq!((r.checks[0].id, r.checks[0].verdict), ("display_refresh", Verdict::NeedsAttention));
+        i.on_battery = true;
+        let r = evaluate(&i);
+        assert_eq!(r.checks[0].verdict, Verdict::Informational);
+        assert!(r.checks[0].detail.contains("plugged in"), "{}", r.checks[0].detail);
     }
 
     #[test]
@@ -2154,13 +2360,30 @@ mod tests {
         assert_eq!(c.progress, Some((19, MIN_PING_SAMPLES)));
         assert!(c.detail.contains("1.1.1.1"));
 
-        i.ping = Some(PingStats { count: 20, loss_pct: 2.0, jitter: 1.0, ..Default::default() });
+        i.ping = Some(PingStats { count: 20, loss_pct: 10.0, jitter: 1.0, ..Default::default() });
         let r = evaluate(&i);
         let c = get(&r, "network_stability");
         assert_eq!(c.verdict, Verdict::NeedsAttention);
         assert!(c.detail.contains("1.1.1.1") && c.detail.contains("not a game-server"));
 
         i.ping = Some(PingStats { count: 40, loss_pct: 0.0, jitter: 6.0, ..Default::default() });
+        assert_eq!(get(&evaluate(&i), "network_stability").verdict, Verdict::NeedsAttention);
+    }
+
+    #[test]
+    fn blocked_ping_is_not_a_bad_connection_and_one_lost_ping_is_not_a_failure() {
+        let mut i = good_input();
+        // Nothing answered: not judged, and never a pass.
+        i.ping = Some(PingStats { count: 60, loss_pct: 100.0, ..Default::default() });
+        let r = evaluate(&i);
+        let c = get(&r, "network_stability");
+        assert_eq!(c.verdict, Verdict::Unavailable);
+        assert!(c.detail.contains("may block ping") && !c.detail.contains("0 ms"), "{}", c.detail);
+        assert!(r.score.unwrap() < 100);
+        // One lost of 20 is 5%, two are 10%.
+        i.ping = Some(PingStats { avg: 12.0, jitter: 1.0, count: 20, loss_pct: 5.0, ..Default::default() });
+        assert_eq!(get(&evaluate(&i), "network_stability").verdict, Verdict::Optimized);
+        i.ping = Some(PingStats { avg: 12.0, jitter: 1.0, count: 20, loss_pct: 10.0, ..Default::default() });
         assert_eq!(get(&evaluate(&i), "network_stability").verdict, Verdict::NeedsAttention);
     }
 
@@ -2179,6 +2402,9 @@ mod tests {
         assert_eq!(get(&r, "notifications").verdict, Verdict::Informational);
         assert!(get(&r, "notifications").recommendation.is_some());
 
+        i.dns_replaced = Some("Your router answers DNS now.".into());
+        let advice = get(&evaluate(&i), "dns").recommendation.clone().unwrap();
+        assert!(advice.contains("Cloudflare") && advice.ends_with("Your router answers DNS now."), "{advice}");
         // DNS: 30% worse but only 6 ms => fine; 12 ms but only 20% worse => fine.
         i.dns_bench = Some(("Cloudflare".into(), 20.0, Some(26.0)));
         assert_eq!(get(&evaluate(&i), "dns").verdict, Verdict::Optimized);

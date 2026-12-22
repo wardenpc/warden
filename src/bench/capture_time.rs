@@ -123,18 +123,7 @@ pub fn local_to_utc(s: LocalStamp) -> Option<u64> {
         }
         u
     };
-    let days = days_from_civil(utc.wYear as i64, utc.wMonth as i64, utc.wDay as i64);
-    let secs = days * 86_400 + utc.wHour as i64 * 3600 + utc.wMinute as i64 * 60 + utc.wSecond as i64;
-    u64::try_from(secs).ok()
-}
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+    u64::try_from(crate::civil::seconds(&utc)).ok()
 }
 
 /// A file's last-written time (Unix seconds, UTC).
@@ -149,13 +138,13 @@ mod tests {
 
     /// Test zone: UTC−5 (a fixed zone, standard time).
     fn est(s: LocalStamp) -> Option<u64> {
-        let days = days_from_civil(s.year as i64, s.month as i64, s.day as i64);
+        let days = crate::civil::to_days(s.year.into(), s.month.into(), s.day.into());
         Some((days * 86_400 + s.hour as i64 * 3600 + s.minute as i64 * 60 + s.second as i64 + 5 * 3600) as u64)
     }
 
     fn utc(h: u64, m: u64, s: u64) -> u64 {
         // 2026-12-12 00:00 UTC.
-        days_from_civil(2026, 12, 12) as u64 * 86_400 + h * 3600 + m * 60 + s
+        crate::civil::to_days(2026, 12, 12) as u64 * 86_400 + h * 3600 + m * 60 + s
     }
 
     #[test]

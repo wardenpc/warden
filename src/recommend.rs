@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::hw::{GpuVendor, HwFacts};
-use crate::tweaks::{HagsCaps, Status, Tier, TweakClass, TweakInfo};
+use crate::tweaks::{Elsewhere, HagsCaps, Status, Tier, TweakClass, TweakInfo};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RecStatus {
@@ -66,6 +66,35 @@ pub struct RecInput<'a> {
     pub statuses: &'a HashMap<&'static str, Status>,
     /// Tweaks with a Warden backup (i.e. Warden changed them).
     pub warden_owned: &'a HashSet<&'static str>,
+    /// Of those, the ones that still hold on another adapter or in another
+    /// power plan than the one in use (`tweaks::recorded_status`).
+    pub elsewhere: &'a HashMap<&'static str, Elsewhere>,
+}
+
+/// Why Warden's own profiles leave hardware GPU scheduling as it is.
+pub const HAGS_LEFT: &str = "Left as it is: only DLSS Frame Generation on a GeForce RTX 40 series or newer card is \
+                             known to need it, and Warden doesn't see such a card.";
+
+/// Is there a known benefit from hardware GPU scheduling on this PC? DLSS Frame
+/// Generation requires it; multi-game tests on other cards show no overall
+/// gain. Unknown hardware: no.
+pub fn hags_needed(facts: Option<&HwFacts>) -> bool {
+    facts.is_some_and(|f| f.gpus.iter().any(|g| g.is_rtx_40_or_newer()))
+}
+
+/// What to say about a change that holds elsewhere, and what applying it here
+/// takes. `plan`: the other power plan's name, when known.
+pub fn elsewhere_reason(e: Elsewhere, plan: Option<&str>) -> String {
+    let what = match plan.filter(|_| e == Elsewhere::OtherPlan) {
+        Some(p) => format!("Warden corrected this in the power plan \"{p}\"; the active plan has its own value."),
+        None => e.note().to_string(),
+    };
+    let then = match e {
+        Elsewhere::OtherPlan => "Revert it first to apply it here.",
+        Elsewhere::PlanGone => "Revert clears Warden's record of it, then it can be applied here.",
+        _ => "Applying it sets it on the one in use too.",
+    };
+    format!("{what} {then}")
 }
 
 pub fn recommend_all(catalogue: &[TweakInfo], input: &RecInput) -> Vec<Recommendation> {
@@ -119,6 +148,13 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
         );
     }
 
+    let base = match (t.tier, t.class) {
+        (_, TweakClass::Experimental) => RecStatus::Experimental,
+        (Tier::Recommended, _) => RecStatus::Recommended,
+        (Tier::Advanced, _) => RecStatus::Situational,
+        (Tier::PerformanceExperimental, _) => RecStatus::Experimental,
+    };
+
     // 1. State first: what is true on this PC right now.
     match status {
         Status::Unsupported if t.id == "hags" => {
@@ -127,14 +163,7 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
         Status::Unsupported if t.id == crate::corrections::WIFI_POWER => {
             return rec(RecStatus::Unsupported, vec!["No Wi-Fi adapter with a network address was found.".into()]);
         }
-        Status::Unsupported if t.id == "power_plan" => {
-            return rec(
-                RecStatus::Unsupported,
-                vec!["This PC uses Modern Standby, where Windows only allows Balanced and power plans based on it, \
-                      so a high-performance plan can't take effect."
-                    .into()],
-            );
-        }
+
         Status::Unsupported if t.id == crate::corrections::TCP_DEFAULTS => {
             return rec(
                 RecStatus::Unsupported,
@@ -148,7 +177,7 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
             );
         }
         Status::Unsupported => {
-            return rec(RecStatus::Unsupported, vec!["No hardware in this PC offers this setting.".into()]);
+            return rec(RecStatus::Unsupported, vec![crate::tweaks::unsupported_reason(t.id).into()]);
         }
         Status::Applied if owned => {
             return rec(RecStatus::AlreadyConfigured, vec!["Applied by Warden and still in place.".into()]);
@@ -178,11 +207,14 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
                 vec!["Already set this way by Windows, a driver or another tool.".into()],
             );
         }
+        // Nobody undid it: another adapter or power plan is in use.
+        Status::NotApplied | Status::Partial if owned && input.elsewhere.contains_key(t.id) => {
+            return rec(base, vec![elsewhere_reason(input.elsewhere[t.id], None)]);
+        }
         Status::NotApplied | Status::Partial | Status::WindowsDefault if owned => {
             return rec(
                 RecStatus::ConflictDetected,
-                vec!["Changed outside Warden after Warden applied it. Warden won't overwrite that. Revert restores \
-                      your original values."
+                vec!["Changed outside Warden after Warden applied it. Applying it here sets Warden's value again."
                     .into()],
             );
         }
@@ -202,12 +234,6 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
 
     // 2. Hardware and Windows applicability.
     let f = input.facts;
-    let base = match (t.tier, t.class) {
-        (_, TweakClass::Experimental) => RecStatus::Experimental,
-        (Tier::Recommended, _) => RecStatus::Recommended,
-        (Tier::Advanced, _) => RecStatus::Situational,
-        (Tier::PerformanceExperimental, _) => RecStatus::Experimental,
-    };
     let mut reasons: Vec<String> = Vec::new();
     let needs_facts = matches!(t.id, "power_plan" | "hags" | "windowed_opt" | "nic_eee_off" | "nic_im_off");
     let Some(f) = f else {
@@ -232,8 +258,9 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
                 );
             }
             if laptop {
-                reasons
-                    .push("This PC has a battery. A high-performance plan shortens battery life and adds heat.".into());
+                reasons.push(
+                    "This PC looks like a laptop or handheld. A high-performance plan shortens battery life and adds heat.".into(),
+                );
             } else {
                 reasons.push(
                     "Desktop on AC power. Costs some idle power. Clocks respond faster, but no reliable test shows a \
@@ -267,20 +294,23 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
                 )),
                 None => {}
             }
-            if f.gpus.iter().any(|g| g.vendor == GpuVendor::Nvidia) {
+            if hags_needed(Some(f)) {
                 reasons.push(
-                    "NVIDIA GPU. Required for DLSS Frame Generation on RTX 40 series and newer. Otherwise most games \
-                     show no difference."
+                    "Your graphics card needs it for DLSS Frame Generation. Otherwise most games show no difference."
                         .into(),
                 );
             } else {
-                reasons.push("Results vary by GPU, driver and game. Most games show no difference.".into());
+                reasons.push(
+                    "Only DLSS Frame Generation on GeForce RTX 40 series and newer is known to need it. Otherwise most \
+                     games show no difference, so Warden's profiles leave it as it is on this PC."
+                        .into(),
+                );
             }
             base
         }
         "windowed_opt" => {
-            if f.windows_build.is_some_and(|b| b < 22000) {
-                return rec(RecStatus::Unsupported, vec!["This setting exists on Windows 11 only.".into()]);
+            if f.windows_build.is_some_and(|b| b < crate::audit::WIN11_22H2_BUILD) {
+                return rec(RecStatus::Unsupported, vec![crate::tweaks::unsupported_reason("windowed_opt").into()]);
             }
             if f.windows_build.is_none() {
                 return rec(RecStatus::Unknown, vec!["The Windows version couldn't be read.".into()]);
@@ -297,10 +327,12 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
         }
         "nic_eee_off" => {
             if laptop {
-                reasons.push("This PC has a battery. EEE saves power, so keep it unless the link drops.".into());
-            } else {
-                reasons.push("Wired adapter with EEE on. Mainly useful if the link drops or stalls.".into());
+                reasons.push(
+                    "This PC looks like a laptop or handheld. EEE saves power, so keep it unless the link drops."
+                        .into(),
+                );
             }
+            reasons.push("Wired adapter with EEE on. Mainly useful if the link drops or stalls.".into());
             base
         }
         "nic_im_off" => {
@@ -351,7 +383,30 @@ mod tests {
         if owned {
             o.insert(key);
         }
-        recommend_with(&t, &RecInput { facts: f, statuses: &s, warden_owned: &o }, None)
+        recommend_with(&t, &RecInput { facts: f, statuses: &s, warden_owned: &o, elsewhere: &HashMap::new() }, None)
+    }
+
+    #[test]
+    fn a_change_that_holds_elsewhere_was_not_changed_outside_warden() {
+        let f = facts("Intel Core i7", 8, false, 26100, GpuVendor::Nvidia);
+        for (id, status, place, says) in [
+            ("nagle_off", Status::NotApplied, Elsewhere::OtherAdapter, "not on the one in use now. Applying it"),
+            ("nic_eee_off", Status::Partial, Elsewhere::NotEveryAdapter, "not on every adapter in use now."),
+            ("nic_eee_off", Status::NotApplied, Elsewhere::AdapterGone, "was removed or reinstalled."),
+            (crate::corrections::BOOST, Status::NotApplied, Elsewhere::OtherPlan, "has its own value. Revert it first"),
+            (crate::corrections::BOOST, Status::NotApplied, Elsewhere::PlanGone, "Revert clears Warden's record"),
+        ] {
+            let t = tweaks::all().into_iter().find(|t| t.id == id).unwrap();
+            let (statuses, owned) = (HashMap::from([(t.id, status)]), HashSet::from([t.id]));
+            let run = |elsewhere: &HashMap<&'static str, Elsewhere>| {
+                let input = RecInput { facts: Some(&f), statuses: &statuses, warden_owned: &owned, elsewhere };
+                recommend_with(&t, &input, None)
+            };
+            let r = run(&HashMap::from([(t.id, place)]));
+            assert_ne!(r.status, RecStatus::ConflictDetected, "{id}");
+            assert!(r.reasons[0].contains(says) && !r.reasons[0].contains("outside Warden"), "{:?}", r.reasons);
+            assert_eq!(run(&HashMap::new()).status, RecStatus::ConflictDetected, "really changed: as before");
+        }
     }
 
     #[test]
@@ -410,6 +465,10 @@ mod tests {
     fn windows_version_and_gpu_gates() {
         let win10 = facts("Intel Core i7", 8, false, 19045, GpuVendor::Nvidia);
         assert_eq!(run("windowed_opt", Some(&win10), Status::NotApplied, false).status, RecStatus::Unsupported);
+        let win11_21h2 = facts("Intel Core i7", 8, false, 22000, GpuVendor::Nvidia);
+        assert_eq!(run("windowed_opt", Some(&win11_21h2), Status::NotApplied, false).status, RecStatus::Unsupported);
+        let usual = run("windowed_opt", Some(&win10), Status::Unsupported, false);
+        assert!(usual.reasons.iter().any(|r| r.contains("Windows 11 22H2")), "{:?}", usual.reasons);
         let old = facts("Intel Core i7", 8, false, 18363, GpuVendor::Nvidia);
         assert_eq!(run("hags", Some(&old), Status::NotApplied, false).status, RecStatus::Unsupported);
         let basic = facts("Intel Core i7", 8, false, 26100, GpuVendor::MicrosoftBasic);
@@ -431,6 +490,10 @@ mod tests {
         let lap = facts("AMD Ryzen 7 7840HS w/ Radeon 780M Graphics", 8, true, 26100, GpuVendor::Amd);
         assert!(run("power_plan", Some(&lap), Status::NotApplied, false).reasons[0].contains("battery"));
         assert!(run("nic_im_off", Some(&lap), Status::NotApplied, false).reasons[0].contains("Not advised"));
+        // Advised against, but still the user's choice: Previous can put it back.
+        let eee = run("nic_eee_off", Some(&lap), Status::NotApplied, false);
+        assert_eq!(eee.status, RecStatus::Situational);
+        assert!(eee.reasons[0].contains("keep it unless"));
     }
 
     #[test]
@@ -465,7 +528,11 @@ mod tests {
         if owned {
             o.insert("hags");
         }
-        recommend_with(&t, &RecInput { facts: Some(f), statuses: &s, warden_owned: &o }, caps)
+        recommend_with(
+            &t,
+            &RecInput { facts: Some(f), statuses: &s, warden_owned: &o, elsewhere: &HashMap::new() },
+            caps,
+        )
     }
 
     /// 0.8 (research C2): the driver-reported HAGS state decides, not a guess.
@@ -497,9 +564,15 @@ mod tests {
         assert!(r.reasons[0].contains("different states"), "{:?}", r.reasons);
         // No answer from the driver: as before.
         assert_eq!(run_hags(&amd, Status::WindowsDefault, false, None).status, RecStatus::Situational);
-        // NVIDIA: Frame Generation needs RTX 40 or newer.
-        let nv = facts("Intel Core i7", 8, false, 26100, GpuVendor::Nvidia);
-        assert!(run_hags(&nv, Status::WindowsDefault, false, None).reasons[0].contains("RTX 40"));
+        // A known benefit only for DLSS Frame Generation (RTX 40 or newer).
+        let mut nv = facts("Intel Core i7", 8, false, 26100, GpuVendor::Nvidia);
+        assert!(run_hags(&nv, Status::WindowsDefault, false, None).reasons[0].contains("profiles leave it"));
+        assert!(!hags_needed(Some(&nv)) && !hags_needed(Some(&amd)) && !hags_needed(None));
+        nv.gpus[0].name = "NVIDIA GeForce RTX 4070".into();
+        assert!(hags_needed(Some(&nv)));
+        let r = run_hags(&nv, Status::WindowsDefault, false, None);
+        assert_eq!(r.status, RecStatus::Situational);
+        assert!(r.reasons[0].contains("needs it for DLSS Frame Generation"), "{:?}", r.reasons);
     }
 
     /// 0.8: offered only when background recording is on.

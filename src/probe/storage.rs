@@ -36,7 +36,7 @@ pub fn volumes() -> Vec<Volume> {
             continue;
         }
         let letter = format!("{}:", (b'A' + i as u8) as char);
-        let root: Vec<u16> = format!("{letter}\\").encode_utf16().chain([0]).collect();
+        let root = crate::util::wide(&format!("{letter}\\"));
         // SAFETY: `root` is a NUL-terminated path.
         if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
             continue;
@@ -48,7 +48,7 @@ pub fn volumes() -> Vec<Volume> {
         }
         out.push(Volume {
             system: letter == system,
-            disk: volume_disk(&letter),
+            disk: disk_number(&format!(r"\\.\{}", letter.trim_end_matches('\\'))),
             letter,
             total_bytes: total,
             free_bytes: free,
@@ -88,14 +88,12 @@ pub struct WriteCache {
 /// (StorageDeviceWriteCacheProperty), on handles opened with no access rights,
 /// which this query allows without admin. Drives that don't answer are skipped.
 pub fn write_caches() -> Vec<WriteCache> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
-    };
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BusTypeMmc, BusTypeSd, BusTypeUsb};
     use windows_sys::Win32::System::Ioctl::{
         PropertyStandardQuery, StorageDeviceProperty, StorageDeviceWriteCacheProperty, WriteCacheChangeable,
-        WriteCacheEnabled, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY,
-        STORAGE_WRITE_CACHE_PROPERTY,
+        WriteCacheEnableUnknown, WriteCacheEnabled, WriteCacheTypeNone, IOCTL_STORAGE_QUERY_PROPERTY,
+        STORAGE_DEVICE_DESCRIPTOR, STORAGE_PROPERTY_QUERY, STORAGE_WRITE_CACHE_PROPERTY,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
 
@@ -119,22 +117,7 @@ pub fn write_caches() -> Vec<WriteCache> {
 
     let mut out = Vec::new();
     for n in 0..16u32 {
-        let path: Vec<u16> = format!(r"\\.\PhysicalDrive{n}").encode_utf16().chain([0]).collect();
-        // SAFETY: valid path; access 0 = query only.
-        let h = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null(),
-                OPEN_EXISTING,
-                0,
-                std::ptr::null_mut(),
-            )
-        };
-        if h == INVALID_HANDLE_VALUE {
-            continue;
-        }
+        let Some(h) = open_for_queries(&format!(r"\\.\PhysicalDrive{n}")) else { continue };
         let mut buf = vec![0u8; std::mem::size_of::<STORAGE_WRITE_CACHE_PROPERTY>()];
         let wc = query(h, StorageDeviceWriteCacheProperty, &mut buf).then(|| {
             // SAFETY: the buffer is exactly one STORAGE_WRITE_CACHE_PROPERTY; read unaligned.
@@ -157,7 +140,12 @@ pub fn write_caches() -> Vec<WriteCache> {
         });
         // SAFETY: the handle came from CreateFileW.
         unsafe { CloseHandle(h) };
-        if let Some(w) = wc.filter(|w| w.Version as usize >= std::mem::size_of::<STORAGE_WRITE_CACHE_PROPERTY>()) {
+        // A drive that doesn't say, or has no write cache, isn't judged.
+        if let Some(w) = wc.filter(|w| {
+            w.Version as usize >= std::mem::size_of::<STORAGE_WRITE_CACHE_PROPERTY>()
+                && w.WriteCacheEnabled != WriteCacheEnableUnknown
+                && w.WriteCacheType != WriteCacheTypeNone
+        }) {
             out.push(WriteCache {
                 drive: n,
                 model: model.flatten(),
@@ -170,29 +158,27 @@ pub fn write_caches() -> Vec<WriteCache> {
     out
 }
 
-/// Physical drive number behind a volume ("C:"), through
-/// IOCTL_STORAGE_GET_DEVICE_NUMBER on a no-access handle (no admin).
-pub fn volume_disk(letter: &str) -> Option<u32> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+/// A device handle with no access rights: enough for queries, needs no admin.
+/// The caller closes it.
+fn open_for_queries(device: &str) -> Option<windows_sys::Win32::Foundation::HANDLE> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    let path = crate::util::wide(device);
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    let null = std::ptr::null_mut();
+    // SAFETY: valid path; access 0 = query only.
+    let h = unsafe { CreateFileW(path.as_ptr(), 0, share, std::ptr::null(), OPEN_EXISTING, 0, null) };
+    (h != INVALID_HANDLE_VALUE).then_some(h)
+}
+
+/// Physical drive number behind a volume device (`\\.\C:` or
+/// `\\?\Volume{...}`), through IOCTL_STORAGE_GET_DEVICE_NUMBER on a no-access
+/// handle (no admin). None if it spans several drives or isn't a physical one.
+pub fn disk_number(device: &str) -> Option<u32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER};
     use windows_sys::Win32::System::IO::DeviceIoControl;
-    let path: Vec<u16> = format!(r"\\.\{}", letter.trim_end_matches('\\')).encode_utf16().chain([0]).collect();
-    // SAFETY: valid path; access 0 = query only.
-    let h = unsafe {
-        CreateFileW(
-            path.as_ptr(),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            0,
-            std::ptr::null_mut(),
-        )
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return None;
-    }
+    let h = open_for_queries(device)?;
     let mut n: STORAGE_DEVICE_NUMBER = unsafe { std::mem::zeroed() };
     let mut got = 0u32;
     // SAFETY: valid handle and output struct.
@@ -234,8 +220,8 @@ mod tests {
 
     #[test]
     fn volumes_map_to_drives() {
-        println!("C: -> {:?}", volume_disk("C:"));
-        assert!(volume_disk("C:").is_some());
+        println!("C: -> {:?}", disk_number(r"\\.\C:"));
+        assert!(disk_number(r"\\.\C:").is_some());
     }
 
     #[test]

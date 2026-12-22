@@ -24,7 +24,6 @@
 //! note instead.
 
 // UI wiring (save / history list / compare view) comes next.
-#![allow(dead_code)]
 
 use std::fs;
 use std::net::IpAddr;
@@ -34,7 +33,8 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::net_adapters::AdapterInfo;
-use crate::netreport::{ReportInput, Source};
+use crate::netreport::{is_wifi, ReportInput, Source};
+use crate::util::lower_first;
 
 pub const FORMAT_VERSION: u32 = 1;
 /// Above this many saved reports `list` notes it (nothing is deleted).
@@ -178,6 +178,38 @@ pub struct BloatMethod {
     /// Endpoint the test pinged (None unless Done).
     #[serde(default)]
     pub ping_target: Option<String>,
+    /// What the test was set to (0.9.1; None in older reports).
+    #[serde(default)]
+    pub settings: Option<BloatSettings>,
+}
+
+/// The bufferbloat test's settings: they change what it measures, so two
+/// reports are compared like for like only when they match.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BloatSettings {
+    #[serde(default)]
+    pub phase_secs: u32,
+    /// Speed limits in Mbps; None = no limit.
+    #[serde(default)]
+    pub down_limit_mbps: Option<u32>,
+    #[serde(default)]
+    pub up_limit_mbps: Option<u32>,
+    /// Also downloaded and uploaded at the same time.
+    #[serde(default)]
+    pub combined: bool,
+}
+
+impl BloatSettings {
+    fn text(&self) -> String {
+        let limit = |v: Option<u32>| v.map_or("no limit".to_string(), |m| format!("{m} Mbps"));
+        format!(
+            "{} s per phase, download {}, upload {}, both at once {}",
+            self.phase_secs,
+            limit(self.down_limit_mbps),
+            limit(self.up_limit_mbps),
+            if self.combined { "on" } else { "off" }
+        )
+    }
 }
 
 /// Measured conditions. Every figure is optional: None means not measured.
@@ -440,6 +472,12 @@ pub fn snapshot(input: &ReportInput, markdown: String, now: u64) -> SavedReport 
         method.bloat.finished = p.finished;
         method.bloat.cancelled = p.cancelled;
         method.bloat.ping_target = Some(b.ping_target.clone());
+        method.bloat.settings = b.settings.as_ref().map(|c| BloatSettings {
+            phase_secs: c.phase_secs,
+            down_limit_mbps: c.down_limit_mbps,
+            up_limit_mbps: c.up_limit_mbps,
+            combined: c.combined,
+        });
         let ph = |x: &Option<crate::net_bloat::PhaseResult>| {
             x.as_ref().map(|r| PhaseObs { median_ms: r.median_ms.and_then(fin), samples: r.samples as u64 })
         };
@@ -474,7 +512,7 @@ pub fn snapshot(input: &ReportInput, markdown: String, now: u64) -> SavedReport 
             observed.conn = Some(ConnObs {
                 router: p.router_stats().as_ref().map(obs),
                 public: obs(&p.public_stats()),
-                reading: p.reading().headline,
+                reading: mask_local_addresses(&p.reading().headline),
             });
         }
     }
@@ -567,12 +605,6 @@ fn config_of(list: &[AdapterInfo]) -> Config {
         has_ipv4: Some(up.iter().any(|a| parsed(a, false))),
         has_ipv6: Some(up.iter().any(|a| parsed(a, true))),
     }
-}
-
-/// Same rule as the report: Wi-Fi by media type, name or description.
-fn is_wifi(a: &AdapterInfo) -> bool {
-    let hay = format!("{} {} {}", a.media.as_deref().unwrap_or_default(), a.name, a.description).to_ascii_lowercase();
-    ["wi-fi", "wifi", "wireless", "802.11", "wlan"].iter().any(|k| hay.contains(k))
 }
 
 fn parse_ip(s: &str) -> Option<IpAddr> {
@@ -778,7 +810,8 @@ pub fn delete_all(dir: &Path) -> Result<usize, String> {
     if failed.is_empty() {
         Ok(n)
     } else {
-        Err(format!("Deleted {n} saved reports; could not delete {}.", failed.join(", ")))
+        let n = crate::util::count(n, "saved report", "saved reports");
+        Err(format!("Deleted {n}; could not delete {}.", failed.join(", ")))
     }
 }
 
@@ -818,6 +851,19 @@ pub struct Diff {
 /// Compare two saved reports (`older` first). Pure.
 pub fn compare(older: &SavedReport, newer: &SavedReport) -> Diff {
     let mut d = Diff { config_changes: config_changes(&older.config, &newer.config), ..Default::default() };
+    // The adapter details can be from another moment than the check: what the
+    // check itself ran over counts too.
+    let wifi = |r: &SavedReport| r.method.conn.as_ref().and_then(|c| c.wifi);
+    if let (Some(o), Some(n)) = (wifi(older), wifi(newer)) {
+        if o != n && !d.config_changes.iter().any(|c| c.starts_with(CONNECTION_TYPE_CHANGED)) {
+            let kind = |w: bool| if w { "Wi-Fi" } else { "a wired connection" };
+            d.config_changes.push(format!(
+                "The connection check used {} in the older report and {} in the newer one.",
+                kind(o),
+                kind(n)
+            ));
+        }
+    }
     latency_changes(older, newer, &mut d);
     conn_changes(older, newer, &mut d);
     dns_changes(older, newer, &mut d);
@@ -833,16 +879,33 @@ pub fn compare(older: &SavedReport, newer: &SavedReport) -> Diff {
     d
 }
 
+const CONNECTION_TYPE_CHANGED: &str = "Connection type changed";
+
+/// What to say when `compare` lists no configuration change.
+pub fn no_config_changes(older: &SavedReport, newer: &SavedReport) -> &'static str {
+    if older.config.read && newer.config.read {
+        "No configuration change was recorded between them."
+    } else {
+        "Configuration changes couldn't be checked."
+    }
+}
+
+/// A test that wasn't run again between two reports is in both. Its times are
+/// fractions of a millisecond, so two separate runs don't match exactly.
+fn not_same_run<T: PartialEq>(older: &T, newer: &T, time: Option<f64>) -> Result<(), String> {
+    if time.is_some() && older == newer {
+        Err("The same measurement is in both reports, so there is nothing to compare.".into())
+    } else {
+        Ok(())
+    }
+}
+
 fn fmt_ms(v: f64) -> String {
     if v.abs() < 10.0 {
         format!("{v:.1} ms")
     } else {
         format!("{v:.0} ms")
     }
-}
-
-fn opt_ms(v: Option<f64>) -> String {
-    v.map(fmt_ms).unwrap_or_else(|| "not measured".into())
 }
 
 fn only_in(older: bool) -> &'static str {
@@ -949,6 +1012,7 @@ fn latency_changes(older: &SavedReport, newer: &SavedReport, d: &mut Diff) {
     let counts = (ol.map(|l| l.count).unwrap_or(0), nl.map(|l| l.count).unwrap_or(0));
     let min_gate = |min: u64| -> Result<(), String> {
         method_gate.clone()?;
+        not_same_run(&ol, &nl, ol.and_then(|l| l.avg_ms))?;
         if ol.is_some() && nl.is_some() && (counts.0 < min || counts.1 < min) {
             return Err(format!(
                 "Too few samples to compare ({} and {}; at least {min} in each are needed).",
@@ -1013,17 +1077,18 @@ fn conn_changes(older: &SavedReport, newer: &SavedReport, d: &mut Diff) {
         }
         return;
     };
-    let mut gate: Result<(), String> = Ok(());
-    if !same_target(&om.public, &nm.public) {
+    let gate: Result<(), String> = if !same_target(&om.public, &nm.public) {
         d.method_differences.push(format!(
             "The connection check used {} in the older report and {} in the newer one, so its public figures are not \
              compared like for like.",
             om.public, nm.public
         ));
-        gate = Err("Different endpoints: not comparable like for like.".into());
+        Err("Different endpoints: not comparable like for like.".into())
     } else if om.interval_ms != nm.interval_ms {
-        gate = Err("Different sampling interval: not comparable like for like.".into());
-    }
+        Err("Different sampling interval: not comparable like for like.".into())
+    } else {
+        not_same_run(&(&oo.router, &oo.public), &(&no.router, &no.public), oo.public.median_ms)
+    };
     // "Your router" only when both checks confirmed it; a VPN's first hop is not the home network.
     let hop =
         if om.home_router == Some(true) && nm.home_router == Some(true) { "your router" } else { "the first hop" };
@@ -1135,13 +1200,15 @@ fn dns_changes(older: &SavedReport, newer: &SavedReport, d: &mut Diff) {
     }
     for a in &older.observed.dns {
         let Some(b) = newer.observed.dns.iter().find(|b| b.name == a.name) else { continue };
+        let times = |x: &DnsObs| (x.cached_ms, x.uncached_ms);
+        let gate = not_same_run(&times(a), &times(b), a.cached_ms.or(a.uncached_ms));
         d.observed_changes.push(judge(
             format!("DNS cached lookup, {}", a.name),
             a.cached_ms,
             b.cached_ms,
             5.0,
             0.20,
-            Ok(()),
+            gate.clone(),
             fmt_ms,
         ));
         d.observed_changes.push(judge(
@@ -1150,7 +1217,7 @@ fn dns_changes(older: &SavedReport, newer: &SavedReport, d: &mut Diff) {
             b.uncached_ms,
             5.0,
             0.20,
-            Ok(()),
+            gate,
             fmt_ms,
         ));
     }
@@ -1183,6 +1250,20 @@ fn bloat_changes(older: &SavedReport, newer: &SavedReport, d: &mut Diff) {
         ));
         gate = Err("Different endpoints: not comparable like for like.".into());
     }
+    if let (Some(a), Some(b)) = (&om.settings, &nm.settings) {
+        if a != b {
+            d.method_differences.push(format!(
+                "The bufferbloat test used different settings, so its results are not compared like for like. Older: \
+                 {}. Newer: {}.",
+                a.text(),
+                b.text()
+            ));
+            if gate.is_ok() {
+                gate = Err("Different test settings: not comparable like for like.".into());
+            }
+        }
+    }
+    gate = gate.and_then(|()| not_same_run(ob, nb, ob.idle.as_ref().and_then(|p| p.median_ms)));
     if om.cancelled || nm.cancelled {
         d.method_differences.push(format!(
             "The bufferbloat test was cancelled in the {} report; only phases that finished in both are compared, \
@@ -1255,7 +1336,10 @@ fn trace_changes(older: &SavedReport, newer: &SavedReport, d: &mut Diff) {
              your router) is still compared; the route length is not."
         ));
     }
-    let g = if ot.first_hop_replies < MIN_FIRST_HOP_REPLIES || nt.first_hop_replies < MIN_FIRST_HOP_REPLIES {
+    let rerun = not_same_run(ot, nt, ot.first_hop_avg_ms);
+    let g = if rerun.is_err() {
+        rerun.clone()
+    } else if ot.first_hop_replies < MIN_FIRST_HOP_REPLIES || nt.first_hop_replies < MIN_FIRST_HOP_REPLIES {
         Err(format!(
             "Too few first-hop replies to compare ({} and {}; at least {MIN_FIRST_HOP_REPLIES} in each are needed).",
             ot.first_hop_replies, nt.first_hop_replies
@@ -1277,14 +1361,18 @@ fn trace_changes(older: &SavedReport, newer: &SavedReport, d: &mut Diff) {
     }
     d.observed_changes.push(c);
     if same && (ot.reached_in.is_some() || nt.reached_in.is_some()) {
-        let show = |v: Option<u32>| v.map(|h| format!("{h} hops")).unwrap_or_else(|| "not reached".into());
+        let show = |v: Option<u32>| {
+            v.map(|h| crate::util::count(h as usize, "hop", "hops")).unwrap_or_else(|| "not reached".into())
+        };
         let equal = ot.reached_in == nt.reached_in;
         d.observed_changes.push(Change {
             metric: format!("Route length to {ntg}"),
             older: show(ot.reached_in),
             newer: show(nt.reached_in),
-            direction: if equal { Direction::Similar } else { Direction::NotComparable },
-            note: if equal {
+            direction: if equal && rerun.is_ok() { Direction::Similar } else { Direction::NotComparable },
+            note: if let Err(why) = rerun {
+                why
+            } else if equal {
                 "Same number of hops.".into()
             } else {
                 "The route differs; a different route length is not better or worse by itself.".into()
@@ -1314,7 +1402,7 @@ fn config_changes(o: &Config, n: &Config) -> Vec<String> {
             }
             if a.wifi != b.wifi {
                 let kind = |w: bool| if w { "Wi-Fi" } else { "wired (or other non-Wi-Fi)" };
-                out.push(format!("Connection type changed from {} to {}.", kind(a.wifi), kind(b.wifi)));
+                out.push(format!("{CONNECTION_TYPE_CHANGED} from {} to {}.", kind(a.wifi), kind(b.wifi)));
             }
             if same_adapter {
                 if a.link_speed != b.link_speed {
@@ -1354,14 +1442,6 @@ fn config_changes(o: &Config, n: &Config) -> Vec<String> {
     out
 }
 
-fn lower_first(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_lowercase().chain(c).collect(),
-        None => String::new(),
-    }
-}
-
 fn summary(older: &SavedReport, newer: &SavedReport, d: &Diff) -> String {
     let pick = |dir: Direction| -> Vec<String> {
         d.observed_changes.iter().filter(|c| c.direction == dir).map(|c| lower_first(&c.metric)).collect()
@@ -1385,11 +1465,7 @@ fn summary(older: &SavedReport, newer: &SavedReport, d: &Diff) -> String {
     }
     let differs = !better.is_empty() || !worse.is_empty();
     match d.config_changes.len() {
-        0 if older.config.read && newer.config.read => {}
-        0 => s.push(
-            "Adapter information is missing from at least one report, so configuration changes can't be checked."
-                .into(),
-        ),
+        0 => {}
         n => {
             let first = d.config_changes[0].trim_end_matches('.');
             let more = if n > 1 { format!(", and {} more", n - 1) } else { String::new() };
@@ -1402,6 +1478,12 @@ fn summary(older: &SavedReport, newer: &SavedReport, d: &Diff) -> String {
                 s.push(format!("The configuration changed between them ({}{more}).", lower_first(first)));
             }
         }
+    }
+    if !(older.config.read && newer.config.read) {
+        s.push(
+            "Adapter information is missing from at least one report, so configuration changes can't be checked."
+                .into(),
+        );
     }
     if !d.method_differences.is_empty() {
         s.push(
@@ -1422,31 +1504,12 @@ fn summary(older: &SavedReport, newer: &SavedReport, d: &Diff) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bench::store::tests::TempDir;
     use crate::net_bloat::{BloatProgress, PhaseResult};
     use crate::net_dns::DnsResult;
     use crate::net_ping::PingStats;
     use crate::net_trace::{Hop, TraceProgress};
     use crate::netreport::{BloatInput, PingInput};
-
-    /// A fresh folder under the system temp dir (never the real data dir).
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> TempDir {
-            let nanos =
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let p = std::env::temp_dir().join(format!("warden-test-nethist-{tag}-{}-{nanos}", std::process::id()));
-            fs::create_dir_all(&p).unwrap();
-            TempDir(p)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            // Only this test's own uniquely named temporary folder.
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     const MAC: &str = "AA-BB-CC-DD-EE-FF";
     const MY_V4: &str = "192.168.1.23";
@@ -1545,6 +1608,7 @@ mod tests {
                     ..Default::default()
                 },
                 ping_target: "1.1.1.1".into(),
+                settings: Some(Default::default()),
             }),
             adapters: Source::Done(vec![adapter()]),
             conn: Source::NotRun,
@@ -1876,6 +1940,71 @@ mod tests {
         }
     }
 
+    /// The same tests run again: every figure a little different.
+    fn again(mut i: ReportInput) -> ReportInput {
+        const D: f64 = 0.1;
+        if let Some(p) = &mut i.ping {
+            p.stats.avg += D;
+        }
+        if let Source::Done(v) = &mut i.dns {
+            v.iter_mut().for_each(|r| r.cached_ms = r.cached_ms.map(|x| x + D));
+        }
+        if let Source::Done(t) = &mut i.trace {
+            t.hops.iter_mut().flat_map(|h| h.rtts.iter_mut()).for_each(|x| *x = x.map(|x| x + D));
+        }
+        if let Source::Done(b) = &mut i.bloat {
+            let idle = b.progress.idle.as_mut().unwrap();
+            idle.median_ms = idle.median_ms.map(|x| x + D);
+        }
+        i
+    }
+
+    /// Generating a second report without running a test again compares
+    /// nothing: "similar" would say it was measured twice.
+    #[test]
+    fn a_test_that_wasnt_run_again_isnt_compared_with_itself() {
+        let conn = |ms: f64| Source::Done(crate::net_check::fixture(120, Some(1.0), ms, 0));
+        let first = ReportInput { conn: conn(14.0), ..full(14.0, 120) };
+        let d = compare(&snap(&first, 100), &snap(&first, 200));
+        assert!(d.observed_changes.len() > 10, "{d:#?}");
+        for c in &d.observed_changes {
+            assert_eq!(c.direction, Direction::NotComparable, "{c:?}");
+            assert!(c.note.starts_with("The same measurement is in both reports"), "{c:?}");
+        }
+        assert!(d.summary.contains("No measurement could be compared"), "{}", d.summary);
+        // Only the connection check was run again.
+        let d = compare(&snap(&first, 100), &snap(&ReportInput { conn: conn(14.2), ..first.clone() }, 200));
+        assert_eq!(change(&d, "Connection check: typical latency to 1.1.1.1").direction, Direction::Similar);
+        assert_eq!(change(&d, "Bufferbloat").direction, Direction::NotComparable);
+    }
+
+    /// Wi-Fi before, a cable after, with adapter details read only once.
+    #[test]
+    fn a_switch_from_wifi_to_cable_is_a_configuration_change() {
+        let conn = |wifi: bool, ms: f64| {
+            let mut p = crate::net_check::fixture(120, Some(1.0), ms, 0);
+            p.wifi = Some(wifi);
+            Source::Done(p)
+        };
+        let a = snap(&ReportInput { conn: conn(true, 30.0), ..full(14.0, 120) }, 100);
+        let b = snap(&ReportInput { conn: conn(false, 14.0), ..full(14.0, 120) }, 200);
+        let d = compare(&a, &b);
+        let want = "The connection check used Wi-Fi in the older report and a wired connection in the newer one.";
+        assert_eq!(d.config_changes, [want]);
+        assert!(d.summary.contains("The configuration also changed between them"), "{}", d.summary);
+        // Said once when the adapter details show it too.
+        let mut c = a.clone();
+        c.config.primary.as_mut().unwrap().wifi = true;
+        let d = compare(&c, &b);
+        assert_eq!(d.config_changes.len(), 1, "{:?}", d.config_changes);
+        // Without adapter details nothing is claimed about other changes.
+        assert_eq!(no_config_changes(&a, &b), "No configuration change was recorded between them.");
+        let mut unread = b.clone();
+        unread.config = Config::default();
+        assert_eq!(no_config_changes(&a, &unread), "Configuration changes couldn't be checked.");
+        assert!(compare(&a, &unread).summary.contains("configuration changes can't be checked"));
+    }
+
     #[test]
     fn compare_cases() {
         type Check = fn(&Diff);
@@ -1889,7 +2018,7 @@ mod tests {
             i
         };
         let cases: Vec<(&str, ReportInput, ReportInput, Check)> = vec![
-            ("identical", full(14.0, 120), full(14.0, 120), |d| {
+            ("run again", full(14.0, 120), again(full(14.0, 120)), |d| {
                 assert!(d.config_changes.is_empty() && d.method_differences.is_empty(), "{d:#?}");
                 assert!(d.observed_changes.iter().all(|c| c.direction == Direction::Similar), "{d:#?}");
                 assert!(d.summary.contains("similar in both reports"));
@@ -1916,7 +2045,7 @@ mod tests {
                     d.summary.contains("No measurement could be compared") || !d.summary.contains("latency to 1.1.1.1")
                 );
             }),
-            ("loss needs 100 samples", full(14.0, 60), full(14.0, 60), |d| {
+            ("loss needs 100 samples", full(14.0, 60), again(full(14.0, 60)), |d| {
                 assert_eq!(change(d, "ICMP echoes").direction, Direction::NotComparable);
                 assert_eq!(change(d, "Average latency").direction, Direction::Similar);
             }),
@@ -1936,7 +2065,7 @@ mod tests {
                     if let Source::Done(b) = &mut i.bloat {
                         b.ping_target = "8.8.8.8".into();
                     }
-                    i
+                    again(i)
                 },
                 |d| {
                     assert!(d
@@ -1952,6 +2081,43 @@ mod tests {
                     assert_eq!(change(d, "First hop").direction, Direction::Similar);
                     assert!(d.summary.contains("not compared like for like"));
                 },
+            ),
+            (
+                "bufferbloat settings changed",
+                full(14.0, 120),
+                {
+                    let mut i = full(14.0, 120);
+                    if let Source::Done(b) = &mut i.bloat {
+                        b.settings.as_mut().unwrap().down_limit_mbps = Some(50);
+                    }
+                    again(i)
+                },
+                |d| {
+                    assert!(d
+                        .method_differences
+                        .iter()
+                        .any(|m| m.contains("download no limit") && m.contains("download 50 Mbps")));
+                    let c = change(d, "Bufferbloat");
+                    assert_eq!(c.direction, Direction::NotComparable);
+                    assert!(c.note.contains("Different test settings"));
+                    assert_eq!(
+                        change(d, "Average latency").direction,
+                        Direction::Similar,
+                        "only this test is affected"
+                    );
+                },
+            ),
+            (
+                "older report without the settings",
+                {
+                    let mut i = full(14.0, 120);
+                    if let Source::Done(b) = &mut i.bloat {
+                        b.settings = None;
+                    }
+                    i
+                },
+                again(full(14.0, 120)),
+                |d| assert_eq!(change(d, "Bufferbloat").direction, Direction::Similar),
             ),
             ("sample counts very different", full(14.0, 40), full(30.0, 600), |d| {
                 assert!(d.method_differences.iter().any(|m| m.contains("40 latency samples")));

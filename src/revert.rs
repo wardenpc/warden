@@ -2,6 +2,7 @@
 //! Overview button and the uninstaller (`warden.exe --revert-all`).
 
 use crate::backup::Backup;
+use crate::history::Undo;
 use crate::{history, net_dns, priority, startup, tweaks};
 
 /// Hidden command-line options used by the installer.
@@ -32,6 +33,14 @@ pub const EXIT_APP_OPEN: i32 = 3;
 pub const EXIT_KEPT: i32 = 11;
 /// `--delete-data` left something (listed in the summary file).
 pub const EXIT_DATA_KEPT: i32 = 12;
+/// `--uninstall-check` runs as another administrator than the account that is
+/// signed in, and that account has changes only it can undo (or its records
+/// can't be checked).
+pub const EXIT_OTHER_ACCOUNT: i32 = 13;
+/// `--uninstall-check` found nothing in this account, but couldn't tell who
+/// is signed in. The uninstaller treats any answer it doesn't know as "the
+/// check failed", and so this one.
+pub const EXIT_UNSURE: i32 = 14;
 
 /// True if Warden holds a backup of anything still changed, or any game
 /// priority record at all (non-Managed ones must still be listed to the user
@@ -47,6 +56,22 @@ pub fn has_active_changes() -> bool {
         || tweaks::has_backup("power_plan")
         || !startup::backed_up_ids(&b).is_empty()
         || net_dns::has_dns_backup()
+}
+
+/// What `--uninstall-check` answers. `signed_in`: when it runs as another
+/// administrator than the signed-in account, that account's Warden folder
+/// (None: it couldn't be told which that is).
+fn check_code(signed_in: Option<Option<&std::path::Path>>) -> i32 {
+    // Changes only the signed-in account can undo.
+    if signed_in.flatten().is_some_and(crate::legacy::folder_has_records) {
+        EXIT_OTHER_ACCOUNT
+    } else if has_active_changes() {
+        EXIT_HAS_CHANGES
+    } else if signed_in == Some(None) {
+        EXIT_UNSURE
+    } else {
+        EXIT_NOTHING
+    }
 }
 
 /// Undo everything. Returns (no errors, human-readable summary).
@@ -72,7 +97,7 @@ fn push_err(errors: &mut Vec<String>, e: String) {
 /// changed, for "Revert everything": counts in `parts`, failures in
 /// `errors`. Returns whether some were left as they are or still wait.
 fn older_summary(n: &crate::legacy::Notice, parts: &mut Vec<String>, errors: &mut Vec<String>) -> bool {
-    let count = |v: &Vec<String>| (v.len(), plural(v.len()));
+    let count = |v: &Vec<String>| (v.len(), if v.len() == 1 { "" } else { "s" });
     let (undone, s) = count(&n.undone);
     if undone > 0 {
         parts.push(format!("undid {undone} setting{s} an older version of Warden changed"));
@@ -105,6 +130,29 @@ fn older_summary(n: &crate::legacy::Notice, parts: &mut Vec<String>, errors: &mu
 /// Warden changed (the Overview button; `--revert-all` does that first
 /// itself, for this account only).
 fn revert_with(older: bool) -> (bool, bool, String) {
+    let ((ok, kept, text), restart) =
+        crate::restart_pending::collect(|| crate::elevated::batch(|| revert_all_steps(older)));
+    (ok, kept, crate::restart_pending::with_note(text, &restart))
+}
+
+/// "2 settings weren't fully put back: A (why); B (why)" for settings an undo
+/// left alone (None when there are none). `left`: name and reason; the
+/// registry paths a reason lists are left out here (History has them).
+pub fn left_text(left: &[(String, String)]) -> Option<String> {
+    let short = |why: &str| {
+        let parts = why.trim_end_matches('.').split(". ");
+        parts.map(|s| s.split(": ").next().unwrap_or(s)).collect::<Vec<_>>().join(". ")
+    };
+    (!left.is_empty()).then(|| {
+        format!(
+            "{} fully put back: {}",
+            if left.len() == 1 { "1 setting wasn't".into() } else { format!("{} settings weren't", left.len()) },
+            left.iter().map(|(name, why)| format!("{name} ({})", short(why))).collect::<Vec<_>>().join("; ")
+        )
+    })
+}
+
+fn revert_all_steps(older: bool) -> (bool, bool, String) {
     // A backup that can't be read whole would look empty or partial: stop
     // before anything is restored, and say why (never "Nothing to revert").
     if let Some(reason) = crate::backup::restores_blocked() {
@@ -123,54 +171,70 @@ fn revert_with(older: bool) -> (bool, bool, String) {
     if older {
         if let Some(n) = crate::legacy::restore_all() {
             kept |= older_summary(&n, &mut parts, &mut errors);
+            if !n.undone.is_empty() {
+                parts.push("some of the older settings may need a restart".into());
+            }
         }
     }
 
     // 1) Everything recorded in history: tweaks, DNS, game priorities, startup entries.
     let mut restored = 0;
+    let mut left: Vec<(String, String)> = Vec::new();
     for (name, r) in history::revert_all() {
         match r {
-            Ok(()) => restored += 1,
-            Err(e) => push_err(&mut errors, format!("{name}: {e}")),
+            Undo::Restored => restored += 1,
+            Undo::Left(why) => left.push((name, why)),
+            Undo::Failed(e) => push_err(&mut errors, format!("{name}: {e}")),
         }
     }
     if restored > 0 {
-        parts.push(format!("restored {restored} recorded change{}", plural(restored)));
+        parts.push(format!("restored {}", crate::util::count(restored, "recorded change", "recorded changes")));
     }
 
     // 2) Tweak backups not covered by history.
     let mut ok = 0;
     for (id, r) in tweaks::revert_all_via(crate::elevated::revert_tweak) {
+        let r = Undo::from_result(r, || crate::backup::restores_blocked().is_some() || tweaks::has_backup(&id));
+        let name = tweaks::display_name(&id).map(str::to_string).unwrap_or(id);
         match r {
-            Ok(()) => ok += 1,
-            Err(e) => {
-                let name = tweaks::display_name(&id).map(str::to_string);
-                push_err(&mut errors, format!("{}: {e}", name.unwrap_or(id)));
-            }
+            Undo::Restored => ok += 1,
+            Undo::Left(why) => left.push((name, why)),
+            Undo::Failed(e) => push_err(&mut errors, format!("{name}: {e}")),
         }
     }
     if ok > 0 {
-        parts.push(format!("reverted {ok} more tweak{}", plural(ok)));
+        parts.push(format!("reverted {}", crate::util::count(ok, "more tweak", "more tweaks")));
     }
 
     // 2b) Startup entries still backed up (e.g. history file lost or cleared).
     let mut startup_ok = 0;
     for id in startup::backed_up_ids(&Backup::load()) {
-        match crate::elevated::restore_startup(&id) {
-            Ok(()) => startup_ok += 1,
-            Err(e) => push_err(&mut errors, format!("Startup entry: {e}")),
+        let r = Undo::from_result(crate::elevated::restore_startup(&id), || {
+            let b = Backup::load();
+            b.restore_blocker().is_some() || startup::backed_up_ids(&b).contains(&id)
+        });
+        match r {
+            Undo::Restored => startup_ok += 1,
+            Undo::Left(why) => left.push(("a startup app switch".into(), why)),
+            Undo::Failed(e) => push_err(&mut errors, format!("Startup entry: {e}")),
         }
     }
     if startup_ok > 0 {
-        parts.push(format!("re-enabled {startup_ok} more startup app{}", plural(startup_ok)));
+        let es = if startup_ok == 1 { "" } else { "es" };
+        parts.push(format!("put back {startup_ok} more startup app switch{es}"));
     }
 
     // 3) DNS, if a backup is still present.
     if net_dns::has_dns_backup() {
-        match crate::elevated::restore_dns() {
-            Ok(()) => parts.push("restored DNS".into()),
-            Err(e) => push_err(&mut errors, format!("DNS: {e}")),
+        match Undo::from_result(crate::elevated::restore_dns(), net_dns::has_dns_backup) {
+            Undo::Restored => parts.push("restored DNS".into()),
+            Undo::Left(why) => left.push(("DNS servers".into(), why)),
+            Undo::Failed(e) => push_err(&mut errors, format!("DNS: {e}")),
         }
+    }
+    if let Some(l) = left_text(&left) {
+        kept = true;
+        parts.push(l);
     }
 
     // 4) Remaining Warden game priorities: only entries whose value is still
@@ -214,7 +278,7 @@ fn revert_with(older: bool) -> (bool, bool, String) {
         }
     };
     if !errors.is_empty() {
-        text.push_str(&format!(". {} error(s): {}", errors.len(), errors[0]));
+        text.push_str(&format!(". {}: {}", crate::util::count(errors.len(), "error", "errors"), errors[0]));
     }
     (errors.is_empty(), kept, text)
 }
@@ -234,14 +298,6 @@ fn skip_reason(s: &priority::State) -> &'static str {
         priority::State::ChangedOutside { .. } => "changed outside Warden",
         priority::State::RemovedOutside => "removed outside Warden",
         priority::State::Unclear { .. } => "ownership unclear",
-    }
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
     }
 }
 
@@ -350,7 +406,7 @@ fn write_kept_notice() -> i32 {
     let dir = if crate::util::runs_as_other_account() {
         match crate::util::desktop_user_data_dir() {
             Some(d) if d.is_dir() => d,
-            _ => return EXIT_NOTHING,
+            _ => return EXIT_REVERT_ERRORS,
         }
     } else {
         crate::util::data_dir()
@@ -378,7 +434,8 @@ pub fn run_cli(args: &[String]) -> Option<i32> {
         priority::prepare();
     }
     if args.iter().any(|a| a == FLAG_CHECK) {
-        return Some(if has_active_changes() { EXIT_HAS_CHANGES } else { EXIT_NOTHING });
+        let folder = crate::util::runs_as_other_account().then(crate::util::desktop_user_data_dir);
+        return Some(check_code(folder.as_ref().map(|f| f.as_deref())));
     }
     if args.iter().any(|a| a == FLAG_REVERT) {
         let (mut ok, mut kept, mut text) = revert_with(false);
@@ -386,6 +443,10 @@ pub fn run_cli(args: &[String]) -> Option<i32> {
             ok &= !n.retry;
             kept |= !n.left.is_empty() || !n.waiting.is_empty();
             text = format!("{} {text}", n.uninstall_text().replace("\r\n", " "));
+        }
+        // A network link that came back slower: Warden won't be there to say so.
+        for w in crate::link_speed::take_warnings() {
+            text = format!("{text} {w}");
         }
         let _ = write_fresh(&result_path(), text.as_bytes());
         return Some(revert_exit_code(ok, kept));
@@ -465,15 +526,86 @@ mod tests {
             "uninstaller deletes data via {FLAG_DELETE_DATA}"
         );
         assert!(iss.contains(&format!("'{FLAG_INIT_STORE}'")), "installer runs {FLAG_INIT_STORE}");
-        assert!(iss.contains(&format!("Exec(Exe, '{FLAG_KEPT_NOTICE}'")), "silent uninstall runs {FLAG_KEPT_NOTICE}");
+        assert!(
+            iss.contains(&format!("Exec(TrustedExe, '{FLAG_KEPT_NOTICE}'")),
+            "silent uninstall runs {FLAG_KEPT_NOTICE}"
+        );
         assert!(iss.contains(&format!("EXIT_DATA_KEPT = {EXIT_DATA_KEPT};")));
+        assert!(iss.contains(&format!("EXIT_OTHER_ACCOUNT = {EXIT_OTHER_ACCOUNT};")));
         // The elevated uninstaller never deletes files itself (no link checks in Pascal).
         for unsafe_call in ["DelTree(", "DeleteFile(ProtectedDir", "RemoveDir("] {
             assert!(!iss.contains(unsafe_call), "{unsafe_call} in warden.iss");
         }
         let file = result_path().file_name().unwrap().to_string_lossy().into_owned();
         assert!(iss.contains(&format!("'{file}'")), "uninstaller reads the summary from {file}");
-        assert!(iss.contains("Code = EXIT_HAS_CHANGES") || iss.contains("Code <> EXIT_HAS_CHANGES"));
+        // Only "nothing" goes on without a word; an answer it doesn't know is
+        // never read as nothing.
+        assert!(iss.contains("if Checked and (Code = 0) then"));
+        assert!(iss.contains("Checked := Checked and ((Code = EXIT_HAS_CHANGES) or (Code = EXIT_OTHER_ACCOUNT));"));
+        // A silent uninstall shows nothing at all: every box in the uninstall
+        // part comes after its silent case.
+        let uninstall = &iss[iss.find("function InitializeUninstall").unwrap()..];
+        for (i, _) in uninstall.match_indices("MsgBox(") {
+            assert!(uninstall[..i].contains("UninstallSilent()"));
+        }
+        assert!(!uninstall.contains("SuppressibleMsgBox("), "/SILENT alone would show it");
+        // Inno's preprocessor reads a line starting with '#' as a directive.
+        let code = &iss[iss.find("[Code]").unwrap()..];
+        assert!(!code.lines().any(|l| l.trim_start().starts_with('#')));
+    }
+
+    #[test]
+    fn settings_left_alone_are_named_with_the_reason() {
+        let left =
+            |v: &[(&str, &str)]| left_text(&v.iter().map(|(n, w)| (n.to_string(), w.to_string())).collect::<Vec<_>>());
+        assert_eq!(left(&[]), None);
+        let one = ("Game Mode", r"A setting was changed after Warden's change, so Warden left it as it is: HKCU\X\Y");
+        assert_eq!(
+            left(&[one]).unwrap(),
+            "1 setting wasn't fully put back: Game Mode (A setting was changed after Warden's change, so Warden \
+             left it as it is)"
+        );
+        let two = left(&[one, ("DNS servers", "Wi-Fi is no longer on this PC, so there was nothing to put back.")]);
+        let two = two.unwrap();
+        assert!(
+            two.starts_with("2 settings weren't fully put back: Game Mode (") && two.ends_with("put back)"),
+            "{two}"
+        );
+        // An older record that couldn't be checked needs the user's attention.
+        let aside = Err(format!("x ({}, so the setting stays as it is now)", crate::legacy::SET_ASIDE));
+        assert!(matches!(Undo::from_result(aside, || false), Undo::Failed(_)));
+        assert!(matches!(Undo::from_result(Err("changed".into()), || false), Undo::Left(_)));
+    }
+
+    /// An uninstaller running as another administrator must notice the
+    /// signed-in account's own changes, and only read that account's folder.
+    #[test]
+    fn the_signed_in_accounts_changes_are_noticed() {
+        let _d = crate::util::scratch_data_dir("other-account-check");
+        let dir = crate::util::data_dir().join("other user");
+        assert_eq!(check_code(None), EXIT_NOTHING, "the signed-in account itself");
+        assert_eq!(check_code(Some(Some(&dir))), EXIT_NOTHING, "it has no Warden folder");
+        assert_eq!(check_code(Some(None)), EXIT_UNSURE, "nothing found, but not everything could be checked");
+        std::fs::create_dir(&dir).unwrap();
+        let has = |text: &[u8]| {
+            std::fs::write(dir.join("backup.json"), text).unwrap();
+            let code = check_code(Some(Some(&dir)));
+            assert_eq!(std::fs::read(dir.join("backup.json")).unwrap(), text, "only read");
+            assert!([EXIT_NOTHING, EXIT_OTHER_ACCOUNT].contains(&code), "{code}");
+            code == EXIT_OTHER_ACCOUNT
+        };
+        assert_eq!(check_code(Some(Some(&dir))), EXIT_NOTHING, "Warden never changed anything there");
+        assert!(!has(b"{\"version\":2}"));
+        assert!(has(b"{\"version\":2,\"extras\":{\"gpu_pref:c:\\\\g.exe\":\"none\"}}"));
+        assert!(has(b"{\"version\":2,\"tweaks\":{\"game_mode\":[]}}"));
+        assert!(has(b"{ cut off"), "a damaged record may hold changes");
+        assert!(has(&[0xFF, 0xFE, 0x00]));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no copies are made in it");
+        // Who is signed in can't be told, but this account has changes: the
+        // ordinary question, with its offer to undo them.
+        let own = b"{\"version\":2,\"extras\":{\"gpu_pref:c:\\\\g.exe\":\"none\"}}";
+        std::fs::write(crate::backup::backup_path(), own).unwrap();
+        assert_eq!(check_code(Some(None)), EXIT_HAS_CHANGES);
     }
 
     /// Silent uninstall with changes in effect: the notice is a new file that

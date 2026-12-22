@@ -47,7 +47,7 @@ fn payload_text(p: &(dyn std::any::Any + Send)) -> String {
 /// The note's text (pure). No personal data: version, time, thread, message
 /// and the source line in Warden's own code.
 pub(crate) fn note(thread: &str, message: &str, location: Option<&str>) -> String {
-    let st = local_time();
+    let st = crate::civil::local_now();
     format!(
         "Warden {} stopped with an internal error.\r\n\
          Time: {:04}-{:02}-{:02} {:02}:{:02}:{:02} (local)\r\n\
@@ -67,16 +67,6 @@ pub(crate) fn note(thread: &str, message: &str, location: Option<&str>) -> Strin
     )
 }
 
-fn local_time() -> windows_sys::Win32::Foundation::SYSTEMTIME {
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: plain out-struct.
-    unsafe {
-        let mut st = std::mem::zeroed();
-        GetLocalTime(&mut st);
-        st
-    }
-}
-
 /// A message box shown from its own thread: the window's thread is unwinding
 /// and must not run its message loop again (re-entering the window code while
 /// panicking could abort). The window stays frozen until the box is closed.
@@ -88,22 +78,7 @@ fn tell_user(path: &std::path::Path) {
     );
     let _ = std::thread::Builder::new()
         .name("crash-notice".into())
-        .spawn(move || {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
-            };
-            let text = crate::util::wide(&text);
-            let title = crate::util::wide("Warden");
-            // SAFETY: NUL-terminated strings that outlive the call; no owner.
-            unsafe {
-                MessageBoxW(
-                    std::ptr::null_mut(),
-                    text.as_ptr(),
-                    title.as_ptr(),
-                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
-                )
-            };
-        })
+        .spawn(move || crate::util::message_box(&text, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR))
         .map(|h| h.join());
 }
 

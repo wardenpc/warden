@@ -24,14 +24,40 @@ fn reference_pc(c: &CpuFacts) -> Input<'_> {
         bios_version: Some("1.R0"),
         bios_date: Some("2026-04-22"),
         memory: Some((6000, Some(6000))),
+        four_ddr5: false,
         gpu: Some(("AMD Radeon RX 9070 XT", crate::knowledge::gpu::lookup(0x1002, 0x7550))),
         firmware: Some(FirmwareType::Uefi),
         secure_boot: Some(true),
         laptop: Some(false),
+        vmin_outdated: None,
         system_maker: Some("Micro-Star International Co., Ltd."),
         system_model: Some("MS-7D77"),
         changes: None,
     }
+}
+
+#[test]
+fn a_processor_without_intels_fix_is_told_to_update_the_bios() {
+    let c = cpu(CpuVendor::Intel, "Intel(R) Core(TM) i7-14700K", false, None);
+    let old = crate::findings::hardware::vmin_outdated(Some(&c), &Ok(0x11D));
+    assert_eq!(old, Some(0x11D));
+    let i = Input { board_model: Some("PRO Z790-P WIFI (MS-7E06)"), vmin_outdated: old, ..reference_pc(&c) };
+    let g = build(&i);
+    let a = get(&g, "bios_update");
+    assert_eq!(a.class, Class::Recommended);
+    assert!(matches!(&a.status, Status::Suggested(t) if t.contains("0x11d") && t.contains("BitLocker")));
+    // Fixed, unread or another processor: the usual "check the maker's page".
+    assert_eq!(crate::findings::hardware::vmin_outdated(Some(&c), &Ok(0x12F)), None);
+    assert_eq!(crate::findings::hardware::vmin_outdated(Some(&c), &Err("x".into())), None);
+    let amd = cpu(CpuVendor::Amd, "AMD Ryzen 7 9800X3D 8-Core Processor", true, Some(1));
+    assert_eq!(crate::findings::hardware::vmin_outdated(Some(&amd), &Ok(1)), None);
+}
+
+#[test]
+fn a_laptop_isnt_told_to_turn_on_a_memory_profile() {
+    let c = cpu(CpuVendor::Intel, "13th Gen Intel(R) Core(TM) i5-13420H", false, None);
+    let g = build(&Input { laptop: Some(true), memory: Some((5200, Some(5600))), ..reference_pc(&c) });
+    assert!(matches!(get(&g, "memory_profile").status, Status::Keep(_)));
 }
 
 #[test]
@@ -64,6 +90,10 @@ fn memory_below_its_rating_is_suggested_and_unknown_rating_is_not_judged() {
     assert!(matches!(get(&build(&i), "memory_profile").status, Status::Suggested(_)));
     i.memory = Some((4800, None));
     assert!(matches!(get(&build(&i), "memory_profile").status, Status::Unknown(_)));
+    // Overclocked past the rating: not called its rated speed.
+    i.memory = Some((6400, Some(6000)));
+    let Status::AlreadySet(s) = get(&build(&i), "memory_profile").status.clone() else { panic!("already set") };
+    assert_eq!(s, "Your memory runs at 6400 MT/s, faster than its rated 6000 MT/s.");
     i.memory = None;
     assert!(!ids(&build(&i)).contains(&"memory_profile"));
 }
@@ -327,4 +357,110 @@ fn board_change_note_names_prebuilts_naturally() {
     assert_eq!(plain_maker("Dell Inc."), "Dell");
     assert_eq!(plain_maker("NZXT, Inc."), "NZXT");
     assert_eq!(plain_maker("Inc."), "Inc");
+}
+
+/// The status shown for setting `id` on this processor and board.
+fn shown(model: &str, maker: &str, board: &str, id: &str) -> Status {
+    let vendor = if model.contains("Intel") { CpuVendor::Intel } else { CpuVendor::Amd };
+    let c = cpu(vendor, model, model.contains("X3D"), None);
+    let i = Input { board_maker: Some(maker), board_model: Some(board), ..reference_pc(&c) };
+    get(&build(&i), id).status.clone()
+}
+
+const MSI: &str = "Micro-Star International Co., Ltd.";
+
+#[test]
+fn chipsets_without_overclocking_keep_pbo_and_curve_optimizer_as_they_are() {
+    use crate::knowledge::chipset::{Support, CHIPSETS};
+    let amd = CHIPSETS.iter().filter(|c| c.socket.starts_with("AM"));
+    for c in amd {
+        let model = if c.socket == "AM5" { "AMD Ryzen 7 9800X3D" } else { "AMD Ryzen 7 5700X" };
+        for id in ["pbo", "curve_optimizer"] {
+            let keep = matches!(shown(model, MSI, &format!("PRO {}M-A", c.name), id), Status::Keep(_));
+            assert_eq!(keep, c.cpu_oc == Support::No, "{} {id}", c.name);
+        }
+    }
+}
+
+#[test]
+fn asrock_am5_with_ryzen_9000_updates_the_bios_before_any_pbo() {
+    for id in ["pbo", "curve_optimizer", "perf_preset"] {
+        for model in ["AMD Ryzen 7 9800X3D", "AMD Ryzen 7 9700X"] {
+            let s = shown(model, "ASRock", "X870 Steel Legend WiFi", id);
+            assert!(matches!(&s, Status::Keep(t) if t.contains("Install the newest BIOS")), "{model} {id}: {s:?}");
+        }
+        let s = shown("AMD Ryzen 7 7800X3D", "ASRock", "X870 Steel Legend WiFi", id);
+        assert!(matches!(s, Status::Unknown(_)), "Ryzen 7000 {id}: {s:?}");
+    }
+    assert!(matches!(shown("AMD Ryzen 7 9800X3D", MSI, "PRO B650M-A", "pbo"), Status::Suggested(_)));
+}
+
+#[test]
+fn every_ryzen_5000_x3d_keeps_pbo_and_curve_optimizer_as_they_are() {
+    for model in ["5800X3D", "5700X3D", "5600X3D", "5500X3D"] {
+        for id in ["pbo", "curve_optimizer"] {
+            let s = shown(&format!("AMD Ryzen 7 {model} 8-Core Processor"), MSI, "MAG B550 TOMAHAWK", id);
+            assert!(matches!(&s, Status::Keep(t) if t.contains("may not offer it")), "{model} {id}: {s:?}");
+        }
+    }
+}
+
+#[test]
+fn curve_optimizer_is_not_suggested_before_ryzen_5000() {
+    for model in ["AMD Ryzen 7 1700X", "AMD Ryzen 7 2700X", "AMD Ryzen 5 3600", "AMD Ryzen 5 4500"] {
+        let s = shown(model, MSI, "MAG B550 TOMAHAWK", "curve_optimizer");
+        assert!(matches!(&s, Status::Keep(t) if t.contains("may not offer it")), "{model}: {s:?}");
+    }
+    assert!(matches!(shown("AMD Ryzen 5 5600X", MSI, "MAG B550 TOMAHAWK", "curve_optimizer"), Status::Unknown(_)));
+}
+
+#[test]
+fn rebar_is_suggested_only_with_a_processor_known_to_support_it() {
+    let rebar = |model: &str, board: &str, gpu: (u16, u16)| {
+        let c = cpu(CpuVendor::Amd, model, false, None);
+        let chip = crate::knowledge::gpu::lookup(gpu.0, gpu.1);
+        assert!(chip.is_some());
+        let i = Input { board_model: Some(board), gpu: Some(("card", chip)), ..reference_pc(&c) };
+        get(&build(&i), "rebar").status.clone()
+    };
+    let (radeon, geforce, arc) = ((0x1002, 0x7550), (0x10DE, 0x2786), (0x8086, 0xE20B));
+    for gpu in [radeon, geforce, arc] {
+        for (model, board) in [
+            ("AMD Ryzen 7 2700X", "B450 TOMAHAWK MAX"),
+            ("AMD Ryzen 5 3400G with Radeon Vega Graphics", "B450 TOMAHAWK MAX"),
+            ("AMD Ryzen 7 9700X", "Some Board"),
+        ] {
+            let s = rebar(model, board, gpu);
+            assert!(matches!(&s, Status::Unknown(t) if t.contains("processor and BIOS")), "{model}: {s:?}");
+        }
+        assert!(matches!(rebar("AMD Ryzen 5 5600X", "MAG B550 TOMAHAWK", gpu), Status::Suggested(_)));
+    }
+    // AMD and Intel list Ryzen 3000; NVIDIA lists Ryzen 5000 only.
+    assert!(matches!(rebar("AMD Ryzen 5 3600", "MAG B550 TOMAHAWK", radeon), Status::Suggested(_)));
+    assert!(matches!(rebar("AMD Ryzen 5 3600", "MAG B550 TOMAHAWK", geforce), Status::Unknown(_)));
+}
+
+#[test]
+fn intel_microcode_advice_is_for_the_affected_processors_only() {
+    for (maker, board) in [("ASUSTeK COMPUTER INC.", "PRIME B760M-A"), (MSI, "PRO B760M-A")] {
+        for model in [
+            "i3-13100F",
+            "i5-13400F",
+            "i5-13500",
+            "i5-13600",
+            "i5-14400",
+            "i5-14600T",
+            "i5-13600K",
+            "i5-14600KF",
+            "i7-13700",
+            "i7-14700KF",
+            "i9-13900K",
+            "i9-14900",
+        ] {
+            let name = format!("Intel(R) Core(TM) {model}");
+            let Status::Suggested(s) = shown(&name, maker, board, "intel_default") else { panic!("{model}") };
+            assert!(s.contains("Intel Default Settings"), "{model}: {s}");
+            assert_eq!(s.contains("0x12F"), crate::findings::hardware::vmin_affected(&name), "{model}: {s}");
+        }
+    }
 }

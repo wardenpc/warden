@@ -11,8 +11,8 @@
 use super::{Area, Confidence, Finding, Fix, Origin, Severity};
 use crate::probe::events::DAYS;
 use crate::probe::winhealth::{
-    BootOptions, CoreService, RestoreEvent, RestoreEventKind, ServiceFailure, SystemProtection, Uac, UpdateHold,
-    UpdateResult, WinHealth, CORE_SERVICES, RESTORE_DAYS,
+    CoreService, RestoreEvent, RestoreEventKind, ServiceFailure, SystemProtection, Uac, UpdateHold, UpdateResult,
+    WinHealth, CORE_SERVICES, RESTORE_DAYS,
 };
 use crate::repair::{FilesResult, Saved, StoreHealth};
 
@@ -46,10 +46,6 @@ fn unreadable(key: &str, title: &str, what: &str, err: &str) -> Finding {
     f.evidence = vec![err.to_string()];
     f.why = "A reading that fails is shown as unknown rather than healthy.".into();
     f
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 fn dates<'a>(times: impl Iterator<Item = String> + 'a) -> String {
@@ -126,18 +122,22 @@ fn service_failures(r: &Result<Vec<ServiceFailure>, String>) -> Vec<Finding> {
             f.confidence = Some((Confidence::Confirmed, LOGGED));
             let mut what = Vec::new();
             if starts > 0 {
-                what.push(format!("failed to start {}", plural(starts, "time", "times")));
+                what.push(format!("failed to start {}", crate::util::count(starts, "time", "times")));
             }
             if stops > 0 {
-                what.push(format!("stopped unexpectedly {}", plural(stops, "time", "times")));
+                what.push(format!("stopped unexpectedly {}", crate::util::count(stops, "time", "times")));
             }
             f.found = format!("The service \"{name}\" {} in the last {DAYS} days.", what.join(" and "));
             f.evidence = vec![format!("Dates: {}.", dates(v.iter().map(|s| s.date())))];
             if sev == Severity::Informational {
                 f.evidence.push(
-                    "It started normally each time; programs that update themselves often stop their own service, \
-                     so this can be harmless."
-                        .into(),
+                    if starts == 0 {
+                        "It started normally each time; programs that update themselves often stop their own \
+                         service, so this can be harmless."
+                    } else {
+                        "Programs that update themselves often stop their own service, so this can be harmless."
+                    }
+                    .into(),
                 );
             }
             f.why = "A service that keeps failing means the program or driver it belongs to isn't working as \
@@ -162,14 +162,14 @@ fn service_failures(r: &Result<Vec<ServiceFailure>, String>) -> Vec<Finding> {
 /// Windows retries it later, so it isn't a sign of a Windows Update problem.
 const APP_IN_USE: &str = "0x80073d02";
 
-/// Failures not followed by a successful install of the same update, leaving
-/// out "app in use" failures. Newest first.
+/// Failures not followed by a successful install of the same update or one
+/// that includes it, leaving out "app in use" failures. Newest first.
 fn unresolved_failures(results: &[UpdateResult]) -> Vec<&UpdateResult> {
     results
         .iter()
         .filter(|u| !u.installed)
         .filter(|u| !u.error.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(APP_IN_USE)))
-        .filter(|u| !results.iter().any(|ok| ok.installed && ok.title == u.title && ok.time > u.time))
+        .filter(|u| !results.iter().any(|ok| ok.installed && ok.covers(u) && ok.time > u.time))
         .collect()
 }
 
@@ -189,7 +189,7 @@ fn update_failures(r: &Result<Vec<UpdateResult>, String>) -> Option<Finding> {
     titles.dedup();
     f.found = format!(
         "Windows Update failed to install {}{} in the last {DAYS} days, and {} not installed since.",
-        plural(titles.len(), "update", "updates"),
+        crate::util::count(titles.len(), "update", "updates"),
         if failed.len() == titles.len() { String::new() } else { format!(" ({} attempts)", failed.len()) },
         if titles.len() == 1 { "it was" } else { "they were" }
     );
@@ -383,14 +383,14 @@ fn network_throttling(r: &crate::probe::winhealth::RegDword, by_warden: bool) ->
     if v == NETWORK_THROTTLING_DEFAULT || by_warden {
         return None;
     }
-    let mut f = base("network_throttling", "Network throttling changed by another tool", Severity::Informational);
+    let mut f = base("network_throttling", "Network throttling isn't at Windows' default", Severity::Informational);
     f.confidence = Some((Confidence::Confirmed, REGISTRY));
     f.found = if v == 0xFFFF_FFFF {
-        "NetworkThrottlingIndex is 0xFFFFFFFF (the limit is off). Windows' default is 10, and Warden didn't change \
-         it."
-        .into()
+        "NetworkThrottlingIndex is 0xFFFFFFFF (the limit is off). Windows' default is 10, and Warden has \
+         no record of changing it."
+            .into()
     } else {
-        format!("NetworkThrottlingIndex is {v}. Windows' default is 10, and Warden didn't change it.")
+        format!("NetworkThrottlingIndex is {v}. Windows' default is 10, and Warden has no record of changing it.")
     };
     f.why = "This limit only applies while audio or video plays through Windows' multimedia scheduler, and only \
              above about 10,000 incoming packets a second, far more than a game sends or receives. So it doesn't \
@@ -478,8 +478,8 @@ fn hosts_blocks(r: &Result<crate::probe::winhealth::HostsBlocks, String>) -> Opt
     f.confidence = Some((Confidence::Confirmed, "Read directly from the hosts file."));
     f.found = format!(
         "The hosts file sends {} away. In total it blocks {}.",
-        plural(h.microsoft.len(), "Microsoft service address", "Microsoft service addresses"),
-        plural(h.total, "address", "addresses")
+        crate::util::count(h.microsoft.len(), "Microsoft service address", "Microsoft service addresses"),
+        crate::util::count(h.total, "address", "addresses")
     );
     const SHOWN: usize = 6;
     f.evidence = h.microsoft.iter().take(SHOWN).cloned().collect();
@@ -653,34 +653,34 @@ fn global_timer_resolution(r: &crate::probe::winhealth::RegDword) -> Option<Find
     Some(f)
 }
 
-fn boot_options(r: &Result<BootOptions, String>) -> Vec<Finding> {
-    // Without admin the boot options aren't read; that's expected and not reported.
-    let Ok(b) = r.as_ref() else { return Vec::new() };
-    let mut out = Vec::new();
-    if b.use_platform_clock == Some(true) {
-        let mut f = base("platform_clock", "Platform clock forced", Severity::NeedsAttention);
-        f.confidence = Some((Confidence::Confirmed, "Read from the boot configuration."));
-        f.found = "The boot option useplatformclock is on, forcing Windows to use the platform timer (HPET).".into();
-        f.why = "Forcing the platform timer makes reading the time much slower (Microsoft: about 0.8-1.0 \
-                 microseconds per read against about 30 nanoseconds for the processor's own timer), which is \
-                 measured to lower frame rates. Microsoft documents it for debugging only; Windows' default is to \
-                 leave it off."
-            .into();
-        f.todo = Some(REPORT_ONLY.into());
-        out.push(f);
-    }
-    if b.use_platform_tick == Some(true) {
-        let mut f = base("platform_tick", "Platform tick forced", Severity::PotentialImprovement);
-        f.confidence = Some((Confidence::Confirmed, "Read from the boot configuration."));
-        f.found = "The boot option useplatformtick is on, forcing Windows' clock tick onto the platform timer.".into();
-        f.why = "Microsoft documents useplatformtick for debugging only. No test has shown it helping games; one \
-                 controlled test measured about 5% lower frame rates with it on (one PC, repeated on two boots). \
-                 Windows' default is to leave it off."
-            .into();
-        f.todo = Some(REPORT_ONLY.into());
-        out.push(f);
-    }
-    out
+/// Slowest clock read (nanoseconds) that can still be the processor's own timer.
+const FAST_CLOCK_NS: u32 = 400;
+
+/// Windows runs on the slow platform timer: guides and tools force it with the
+/// boot option useplatformclock.
+fn slow_clock(ns: Option<u32>) -> Option<Finding> {
+    let ns = ns.filter(|ns| *ns > FAST_CLOCK_NS)?;
+    let mut f = base("platform_clock", "Windows uses a slow clock", Severity::NeedsAttention);
+    f.confidence = Some((Confidence::Likely, "Measured just now, several times."));
+    f.found = format!(
+        "Reading the time takes about {ns} nanoseconds on this PC. With the processor's own timer it takes about 30."
+    );
+    f.why = "Games read the time constantly, so this can lower frame rates. The usual cause is the boot option \
+             useplatformclock, which some tweak guides turn on; Microsoft documents it for debugging only. On a few \
+             PCs Windows picks the slow timer itself, because the processor's isn't reliable there."
+        .into();
+    f.todo = Some(
+        "If a guide or tool changed this, open Terminal as administrator, run bcdedit /deletevalue useplatformclock \
+         and restart. That is Windows' default. If it says the element wasn't found, the option isn't set: leave it \
+         as it is."
+            .into(),
+    );
+    f.tradeoffs = Some(
+        "If your drive is encrypted, have your BitLocker recovery key ready: Windows can ask for it after a boot \
+         option changes."
+            .into(),
+    );
+    Some(f)
 }
 
 // ---------------------------------------------------------------------------
@@ -805,15 +805,22 @@ fn uac(r: &Result<Uac, String>) -> Option<Finding> {
 
 /// Windows 11 24H2, 25H2 and 26H2 (26100, 26200, 26300) share one servicing branch: the October
 /// 2026 update (KB5127648) is build x.9711 on each.
-const MOUSE_STUTTER_BUILDS: [u32; 3] = [26100, 26200, 26300];
-const MOUSE_STUTTER_UBR: u32 = 9711;
+/// 26H1 (28000) has its own (KB5127646).
+fn mouse_stutter_update(build: u32) -> Option<(u32, &'static str, &'static str)> {
+    match build {
+        26100 | 26200 | 26300 => Some((9711, "KB5127648", "https://support.microsoft.com/help/5127648")),
+        28000 => Some((3231, "KB5127646", "https://support.microsoft.com/help/5127646")),
+        _ => None,
+    }
+}
 
 /// The October 2026 cumulative update fixed "mouse input to stutter in some
 /// games" (Microsoft's words; no game or cause named). Quiet on other
 /// Windows versions, when the build is unread, and once it's installed.
 fn mouse_stutter_fix(build: Option<(u32, u32)>) -> Option<Finding> {
     let (b, ubr) = build?;
-    if !MOUSE_STUTTER_BUILDS.contains(&b) || ubr >= MOUSE_STUTTER_UBR {
+    let (fixed, kb, url) = mouse_stutter_update(b)?;
+    if ubr >= fixed {
         return None;
     }
     let mut f = base(
@@ -823,11 +830,11 @@ fn mouse_stutter_fix(build: Option<(u32, u32)>) -> Option<Finding> {
     );
     f.confidence = Some((Confidence::Confirmed, REGISTRY));
     f.found = format!(
-        "This PC runs Windows build {b}.{ubr}. Microsoft's October 2026 update (KB5127648, build {b}.{MOUSE_STUTTER_UBR}) \
+        "This PC runs Windows build {b}.{ubr}. Microsoft's October 2026 update ({kb}, build {b}.{fixed}) \
          fixes an issue that could cause mouse input to stutter in some games."
     );
     f.evidence = vec![
-        format!("CurrentBuild {b}, UBR {ubr}; the fix is in {b}.{MOUSE_STUTTER_UBR} and later."),
+        format!("CurrentBuild {b}, UBR {ubr}; the fix is in {b}.{fixed} and later."),
         "Microsoft names no specific games or cause, so this may not affect yours.".into(),
     ];
     f.why = "If you've noticed the mouse hitching in a game, this known Windows issue is worth ruling out first. \
@@ -835,8 +842,136 @@ fn mouse_stutter_fix(build: Option<(u32, u32)>) -> Option<Finding> {
         .into();
     f.todo = Some("Open Settings > Windows Update and install the available updates, then restart.".into());
     f.fix = Some(Fix::Settings("ms-settings:windowsupdate"));
-    f.link = Some("https://support.microsoft.com/help/5127648");
+    f.link = Some(url);
     f.validation = Some("After updating and restarting, press Refresh. The finding should go away.".into());
+    Some(f)
+}
+
+/// Windows 11 versions whose Home and Pro editions no longer get updates, with
+/// the last day (Microsoft's lifecycle page). Enterprise and Education run
+/// longer.
+const OUT_OF_UPDATES: [(u32, &str, &str); 4] = [
+    (22000, "21H2", "October 10, 2023"),
+    (22621, "22H2", "October 8, 2024"),
+    (22631, "23H2", "November 11, 2025"),
+    (26100, "24H2", "October 13, 2026"),
+];
+
+/// The version name and last update day when this build and edition
+/// (`EditionID`) no longer get updates.
+pub(crate) fn updates_ended(build: u32, edition: &str) -> Option<(&'static str, &'static str)> {
+    if !(edition.starts_with("Core") || edition.starts_with("Professional")) {
+        return None;
+    }
+    OUT_OF_UPDATES.iter().find(|(n, ..)| *n == build).map(|(_, version, last)| (*version, *last))
+}
+
+/// The last Windows 10 build, version 22H2.
+const LAST_WINDOWS_10: u32 = 19045;
+
+/// Windows 10 Home and Pro: updates need Microsoft's extended programme since
+/// October 2025, and whether the PC is in it isn't something Warden reads, so
+/// this only informs.
+fn windows_10_updates(build: Option<(u32, u32)>, edition: Option<&str>) -> Option<Finding> {
+    let ((b, ubr), edition) = (build?, edition?);
+    if !(10240..=LAST_WINDOWS_10).contains(&b) || !(edition.starts_with("Core") || edition.starts_with("Professional"))
+    {
+        return None;
+    }
+    let mut f = base("windows_10_updates", "Windows 10 updates", Severity::Informational);
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = "This PC runs Windows 10. Microsoft's regular updates for its Home and Pro editions ended on October \
+               14, 2025."
+        .into();
+    f.evidence = vec![format!("CurrentBuild {b}, UBR {ubr}, edition {edition}.")];
+    f.why = format!(
+        "Since then, security updates only arrive on PCs enrolled in Microsoft's Extended Security Updates{}. Warden \
+         can't tell whether this PC is. Settings > Windows Update shows it, and whether the PC can move to Windows 11.",
+        if b < LAST_WINDOWS_10 { ", which need version 22H2 first (this PC runs an older one)" } else { "" }
+    );
+    f.fix = Some(Fix::Settings("ms-settings:windowsupdate"));
+    f.link = Some("https://learn.microsoft.com/lifecycle/products/windows-10-home-and-pro");
+    Some(f)
+}
+
+/// Quiet when the build or edition is unread, and on every other edition.
+fn out_of_updates(build: Option<(u32, u32)>, edition: Option<&str>) -> Option<Finding> {
+    let ((b, ubr), edition) = (build?, edition?);
+    let (version, last) = updates_ended(b, edition)?;
+    let mut f = base("out_of_updates", "This Windows version no longer gets updates", Severity::NeedsAttention);
+    f.confidence = Some((Confidence::Confirmed, REGISTRY));
+    f.found = format!(
+        "This PC runs Windows 11 version {version}. Microsoft stopped updating its Home and Pro editions on {last}."
+    );
+    f.evidence = vec![format!("CurrentBuild {b}, UBR {ubr}, edition {edition}.")];
+    f.why = "Security holes found since then stay open on this PC, and fixes for problems in games no longer reach \
+             it either."
+        .into();
+    f.todo = Some(
+        "Open Settings > Windows Update and install the newer version of Windows 11 it offers. It's free and keeps \
+         your apps and files; a backup first is still a good idea."
+            .into(),
+    );
+    f.fix = Some(Fix::Settings("ms-settings:windowsupdate"));
+    f.link = Some("https://learn.microsoft.com/lifecycle/products/windows-11-home-and-pro");
+    f.validation = Some("After updating and restarting, press Refresh. The finding should go away.".into());
+    Some(f)
+}
+
+/// First version of PxHlpa64.sys Microsoft says isn't affected.
+const PXHLPA_SAFE: [u16; 4] = [3, 1, 17, 0];
+
+/// Microsoft's December 2026 updates stop new PCs from hitting the start
+/// failure: KB5135566 (24H2, 25H2, 26H2) and KB5135564 (26H1).
+fn start_failure_fixed(build: Option<(u32, u32)>) -> bool {
+    match build {
+        Some((26100 | 26200 | 26300, ubr)) => ubr >= 10248,
+        Some((28000, ubr)) => ubr >= 3779,
+        _ => false,
+    }
+}
+
+/// Windows 11 24H2 and later with an old PxHlpa64.sys may not start when
+/// virtualization-based security is on (Microsoft's release health page,
+/// 2026-12-08). Quiet on older Windows versions and with a newer driver.
+fn old_disc_driver(version: Option<[u16; 4]>, build: Option<(u32, u32)>) -> Option<Finding> {
+    let v = version.filter(|v| *v < PXHLPA_SAFE)?;
+    if !build.is_some_and(|(b, _)| b >= 26100) {
+        return None;
+    }
+    let fixed = start_failure_fixed(build);
+    let shown = format!("{}.{}.{}", v[0], v[1], v[2]);
+    let mut f = base(
+        "old_disc_driver",
+        "Old disc-burning driver that can stop Windows from starting",
+        if fixed { Severity::Informational } else { Severity::NeedsAttention },
+    );
+    f.confidence = Some((Confidence::Confirmed, "The driver file's own version, compared with Microsoft's notice."));
+    f.found = if fixed {
+        format!(
+            "PxHlpa64.sys {shown} is installed. Versions before 3.1.17 could stop Windows from starting; the Windows \
+             update that prevents this is installed on this PC."
+        )
+    } else {
+        format!(
+            "PxHlpa64.sys {shown} is installed. Microsoft says versions before 3.1.17 can stop Windows from starting \
+             after an update, when virtualization-based security (which Memory Integrity uses) is on."
+        )
+    };
+    f.evidence = vec![
+        format!(r"Windows\System32\drivers\PxHlpa64.sys, version {shown}."),
+        "It comes with older disc-burning programs from Roxio, Corel or Sonic, and with Photoshop Elements 9 and older."
+            .into(),
+    ];
+    f.why = "Nothing needs this driver except the old program that installed it.".into();
+    f.todo = Some(
+        "Open Settings > Windows Update and install everything offered. Then update the disc-burning program, or \
+         uninstall it if you no longer use it, and restart. Leave Memory Integrity as it is."
+            .into(),
+    );
+    f.fix = Some(Fix::Settings("ms-settings:windowsupdate"));
+    f.link = Some("https://learn.microsoft.com/windows/release-health/status-windows-11-25h2");
+    f.validation = Some("After updating or uninstalling it and restarting, press Refresh.".into());
     Some(f)
 }
 
@@ -881,7 +1016,7 @@ fn disabled_services(r: &Result<Vec<&'static str>, String>) -> Vec<Finding> {
              usual setting, then restart. {}. Warden doesn't change services itself.",
             usual.join("; ")
         ));
-        f.validation = Some(RECHECK.into());
+        f.validation = Some("After the change and a restart, press Refresh. The finding should go away.".into());
         out.push(f);
     }
     out
@@ -892,7 +1027,11 @@ fn disabled_services(r: &Result<Vec<&'static str>, String>) -> Vec<Finding> {
 // ---------------------------------------------------------------------------
 
 fn checked_on(at: u64) -> String {
-    format!("Checked {}.", crate::history::format_local_unix(at))
+    format!("Checked {}.", crate::civil::local_stamp(at))
+}
+
+fn repair_failed(error: &Option<String>) -> Option<String> {
+    error.as_ref().map(|e| format!("The repair didn't finish: {e}"))
 }
 
 fn system_files(s: &Saved) -> Vec<Finding> {
@@ -916,6 +1055,7 @@ fn system_files(s: &Saved) -> Vec<Finding> {
             f.confidence = Some((Confidence::Confirmed, "Reported by Windows (Repair-WindowsImage)."));
             f.found = found.into();
             f.evidence = vec![checked_on(r.at)];
+            f.evidence.extend(repair_failed(&r.error));
             f.why = why.into();
             f.todo = Some(match crate::repair::advice(s) {
                 Some(a) => a.to_string(),
@@ -961,6 +1101,7 @@ fn system_files(s: &Saved) -> Vec<Finding> {
         if !r.message.trim().is_empty() {
             f.evidence.push(format!("Windows: {}", r.message.lines().last().unwrap_or("").trim()));
         }
+        f.evidence.extend(repair_failed(&r.error));
         f.why = "Damaged system files can cause crashes, failed updates and features that don't work.".into();
         f.todo = Some(match crate::repair::advice(s) {
             Some(a) => a.to_string(),
@@ -1030,7 +1171,7 @@ fn restore_points(h: &WinHealth) -> Option<Finding> {
             }
             f.title = "Restore point is old".into();
             f.found = format!("The latest restore point is {days} days old.");
-            f.evidence.push(format!("Created {}.", crate::history::format_local_unix(t)));
+            f.evidence.push(format!("Created {}.", crate::civil::local_stamp(t)));
         }
     }
     if !confirmed {
@@ -1064,10 +1205,13 @@ pub(crate) fn evaluate(h: &WinHealth) -> Vec<Finding> {
     out.extend(disabled_services(&h.disabled_services));
     out.extend(system_files(&h.checks));
     out.extend(restore_points(h));
-    out.extend(boot_options(&h.boot_options));
+    out.extend(slow_clock(h.clock_read_ns));
     out.extend(update_hold(&h.update_hold, h.read_at));
     out.extend(uac(&h.uac));
+    out.extend(out_of_updates(h.os_build, h.os_edition.as_deref()));
+    out.extend(windows_10_updates(h.os_build, h.os_edition.as_deref()));
     out.extend(mouse_stutter_fix(h.os_build));
+    out.extend(old_disc_driver(h.pxhlpa, h.os_build));
     out.extend(ipv6_disabled(&h.ipv6_disabled));
     out.extend(system_path(&h.system_path, &std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())));
     out.extend(hosts_blocks(&h.hosts));
@@ -1087,7 +1231,7 @@ pub(crate) fn evaluate(h: &WinHealth) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::probe::winhealth::{PendingRestart, BOOT_OPTIONS_NEED_ADMIN, RESTORE_POINTS_NEED_ADMIN};
+    use crate::probe::winhealth::{PendingRestart, RESTORE_POINTS_NEED_ADMIN};
     use crate::repair::{FilesRecord, StoreRecord};
 
     /// 2027-01-15 08:00 UTC.
@@ -1136,6 +1280,19 @@ mod tests {
         assert_eq!(f.fix, Some(Fix::Open("windows")));
         assert!(f.evidence.iter().any(|e| e.contains("integrity violations")));
         assert!(find(&out, "win:ok").is_none());
+        // A repair that failed since: still listed, with why.
+        h.checks.files.as_mut().unwrap().error = Some("access denied".into());
+        h.checks.store = Some(StoreRecord {
+            at: NOW,
+            state: Some(StoreHealth::Repairable),
+            error: Some("Error: 0x800f0906".into()),
+            ..Default::default()
+        });
+        let out = evaluate(&h);
+        for (key, why) in [("win:component_store", "0x800f0906"), ("win:system_files", "access denied")] {
+            let f = find(&out, key).unwrap();
+            assert!(f.evidence.iter().any(|e| e.contains("didn't finish") && e.contains(why)), "{:?}", f.evidence);
+        }
         h.checks.store = Some(StoreRecord { at: NOW, state: Some(StoreHealth::NonRepairable), ..Default::default() });
         let f = find(&evaluate(&h), "win:component_store").unwrap().clone();
         assert!(f.todo.unwrap().contains("in-place"));
@@ -1165,13 +1322,15 @@ mod tests {
             restore_points: Err(RESTORE_POINTS_NEED_ADMIN.into()),
             checks: Saved::default(),
             read_at: NOW,
-            boot_options: Err(BOOT_OPTIONS_NEED_ADMIN.into()),
+            clock_read_ns: Some(30),
             update_hold: Ok(Default::default()),
             uac: Ok(Default::default()),
             os_build: None,
+            os_edition: None,
             ipv6_disabled: Ok(None),
             system_path: Ok(Some(crate::probe::winhealth::DEFAULT_SYSTEM_PATH.into())),
             hosts: Ok(Default::default()),
+            pxhlpa: None,
         }
     }
 
@@ -1229,13 +1388,15 @@ mod tests {
             restore_points: Err(e.clone()),
             checks: Saved::default(),
             read_at: NOW,
-            boot_options: Err(BOOT_OPTIONS_NEED_ADMIN.into()),
+            clock_read_ns: Some(30),
             update_hold: Ok(Default::default()),
             uac: Ok(Default::default()),
             os_build: None,
+            os_edition: None,
             ipv6_disabled: Ok(None),
             system_path: Ok(Some(crate::probe::winhealth::DEFAULT_SYSTEM_PATH.into())),
             hosts: Ok(Default::default()),
+            pxhlpa: None,
         };
         let out = evaluate(&h);
         assert_eq!(out.len(), 8, "boot options without admin aren't reported");
@@ -1316,6 +1477,50 @@ mod tests {
         assert_eq!(f.link, Some(UPDATE_TROUBLESHOOTER));
         assert!(f.found.contains("1 update (2 attempts)"), "{}", f.found);
         assert!(f.evidence[0].contains("error 0x80070643"));
+    }
+
+    #[test]
+    fn a_later_update_that_includes_a_failed_one_clears_it() {
+        let failing = |updates: Vec<UpdateResult>| {
+            let mut h = healthy();
+            h.updates = Ok(updates);
+            find(&evaluate(&h), "win:updates").is_some()
+        };
+        let defs = |v: &str, ok, date| {
+            let t = format!("Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version {v})");
+            upd(&t, ok, date)
+        };
+        let failed = [defs("1.465.70.0", false, "2026-12-01"), defs("1.465.81.0", false, "2026-12-02")];
+        assert!(failing(failed.to_vec()), "nothing newer installed");
+        assert!(!failing([&failed[..], &[defs("1.465.99.0", true, "2026-12-03")]].concat()));
+        assert!(failing([&failed[..], &[defs("1.465.60.0", true, "2026-11-30")]].concat()), "older definitions");
+
+        // Titles as Windows writes them now, and as it did before.
+        for (first, second, later, dotnet) in [
+            (
+                "2026-10 Security Update (KB5127648) (26200.9711)",
+                "2026-11 Security Update (KB5132061) (26200.9974)",
+                "2026-12 Security Update (KB5143579) (26200.10251)",
+                "2026-12 .NET Framework Security Update (KB5137282)",
+            ),
+            (
+                "2026-07 Cumulative Update for Windows 11 Version 25H2 for x64-based Systems (KB5000001)",
+                "2026-08 Cumulative Update for Windows 11 Version 25H2 for x64-based Systems (KB5000002)",
+                "2026-09 Cumulative Update for Windows 11 Version 25H2 for x64-based Systems (KB5000003)",
+                "2026-09 Cumulative Update for .NET Framework 3.5 and 4.8.1 for Windows 11 (KB5000004)",
+            ),
+        ] {
+            let failed = [upd(first, false, "2026-12-01"), upd(second, false, "2026-12-02")];
+            assert!(!failing([&failed[..], &[upd(later, true, "2026-12-03")]].concat()), "{later}");
+            assert!(failing([&failed[..], &[upd(dotnet, true, "2026-12-03")]].concat()), "{dotnet}");
+        }
+        // A standalone security update isn't part of a later monthly one.
+        let alone = "2026-01 Security Update for Windows 10 Version 22H2 for x64-based Systems (KB5034441)";
+        assert!(failing(vec![
+            upd(alone, false, "2026-12-01"),
+            upd(alone, false, "2026-12-02"),
+            upd("2026-12 Security Update (KB5143579) (26200.10251)", true, "2026-12-03"),
+        ]));
     }
 
     #[test]
@@ -1431,6 +1636,10 @@ mod tests {
         assert!(core.todo.as_ref().unwrap().contains("Windows Update: Manual"));
         assert!(core.fix.is_none(), "guided only");
         let xbox = find(&out, "win:xbox_services_disabled").unwrap();
+        // A setting read now, not a count of the last 30 days.
+        for f in [core, xbox] {
+            assert!(!f.validation.as_ref().unwrap().contains("30 days"), "{:?}", f.validation);
+        }
         assert_eq!(xbox.severity, Severity::Informational);
         assert!(find(&out, "win:ok").is_none());
         h.disabled_services = Ok(vec!["XboxGipSvc"]);
@@ -1454,17 +1663,17 @@ mod tests {
     }
 
     #[test]
-    fn platform_clock_when_readable() {
+    fn a_slow_clock_is_found_by_measuring_it() {
         let mut h = healthy();
-        h.boot_options = Ok(BootOptions { use_platform_clock: Some(true), ..Default::default() });
-        assert_eq!(find(&evaluate(&h), "win:platform_clock").unwrap().severity, Severity::NeedsAttention);
-        assert!(find(&evaluate(&h), "win:platform_tick").is_none());
-        h.boot_options = Ok(BootOptions { use_platform_tick: Some(true), ..Default::default() });
-        assert_eq!(find(&evaluate(&h), "win:platform_tick").unwrap().severity, Severity::PotentialImprovement);
-        h.boot_options = Ok(BootOptions { use_platform_tick: Some(false), ..Default::default() });
-        assert!(find(&evaluate(&h), "win:platform_tick").is_none());
-        h.boot_options = Ok(BootOptions::default());
-        assert!(problems(evaluate(&h)).is_empty());
+        for fast in [None, Some(12), Some(30), Some(120), Some(FAST_CLOCK_NS)] {
+            h.clock_read_ns = fast;
+            assert!(find(&evaluate(&h), "win:platform_clock").is_none(), "{fast:?}");
+        }
+        h.clock_read_ns = Some(900);
+        let f = find(&evaluate(&h), "win:platform_clock").unwrap().clone();
+        assert_eq!(f.severity, Severity::NeedsAttention);
+        assert!(f.found.contains("900 nanoseconds"));
+        assert!(f.tradeoffs.unwrap().contains("recovery key"));
     }
 
     #[test]
@@ -1599,6 +1808,30 @@ mod tests {
     }
 
     #[test]
+    fn old_disc_driver_is_named_only_when_microsoft_says_it_is_affected() {
+        let old = Some([3, 1, 16, 9]);
+        assert!(old_disc_driver(None, Some((26200, 9000))).is_none(), "not installed");
+        assert!(old_disc_driver(Some([3, 1, 17, 0]), Some((26200, 9000))).is_none(), "safe version");
+        assert!(old_disc_driver(Some([4, 0, 0, 0]), Some((26200, 9000))).is_none());
+        assert!(old_disc_driver(old, Some((22631, 9000))).is_none(), "Windows 11 23H2 isn't affected");
+        assert!(old_disc_driver(old, Some((19045, 9000))).is_none(), "Windows 10 isn't affected");
+        assert!(old_disc_driver(old, None).is_none(), "unknown Windows version: nothing claimed");
+        for (build, sev) in [
+            ((26200, 10247), Severity::NeedsAttention),
+            ((26100, 10248), Severity::Informational),
+            ((26300, 11000), Severity::Informational),
+            ((28000, 3778), Severity::NeedsAttention),
+            ((28000, 3779), Severity::Informational),
+        ] {
+            let f = old_disc_driver(old, Some(build)).unwrap();
+            assert_eq!((f.key.as_str(), f.severity), ("win:old_disc_driver", sev), "{build:?}");
+            assert!(f.found.contains("3.1.16"));
+            // Warden never suggests turning a security feature off.
+            assert!(!f.todo.unwrap().to_lowercase().contains("turn off"));
+        }
+    }
+
+    #[test]
     fn mouse_stutter_fix_only_before_the_october_update() {
         for quiet in [
             None,
@@ -1615,9 +1848,56 @@ mod tests {
             assert_eq!((f.key.as_str(), f.severity), ("win:mouse_stutter_fix", Severity::Informational));
             assert!(f.found.contains(&format!("{b}.{u}")) && f.found.contains(&format!("{b}.9711")), "{}", f.found);
         }
+        assert!(mouse_stutter_fix(Some((28000, 3231))).is_none());
+        let f = mouse_stutter_fix(Some((28000, 3230))).unwrap();
+        assert!(
+            f.found.contains("KB5127646") && f.found.contains("28000.3231") && f.link.unwrap().ends_with("5127646")
+        );
         let mut h = healthy();
         h.os_build = Some((26200, 9000));
         assert!(find(&evaluate(&h), "win:mouse_stutter_fix").is_some());
+    }
+
+    #[test]
+    fn a_windows_version_without_updates_is_named_for_home_and_pro_only() {
+        for (build, edition) in [
+            (Some((26100, 9711)), Some("Enterprise")),
+            (Some((26100, 9711)), Some("EnterpriseS")),
+            (Some((26100, 9711)), Some("Education")),
+            (Some((26100, 9711)), None),
+            (None, Some("Core")),
+            (Some((26200, 1)), Some("Core")),
+            (Some((26300, 1)), Some("Professional")),
+            (Some((28000, 1)), Some("Core")),
+            (Some((19045, 1)), Some("Core")),
+        ] {
+            assert!(out_of_updates(build, edition).is_none(), "{build:?} {edition:?}");
+        }
+        for edition in ["Core", "CoreSingleLanguage", "Professional", "ProfessionalWorkstation", "ProfessionalN"] {
+            let f = out_of_updates(Some((26100, 9711)), Some(edition)).unwrap();
+            assert_eq!((f.key.as_str(), f.severity), ("win:out_of_updates", Severity::NeedsAttention));
+            assert!(f.found.contains("24H2") && f.found.contains("October 13, 2026"), "{}", f.found);
+        }
+        let mut h = healthy();
+        (h.os_build, h.os_edition) = (Some((22631, 1)), Some("Core".into()));
+        assert!(find(&evaluate(&h), "win:out_of_updates").is_some());
+    }
+
+    #[test]
+    fn windows_10_home_and_pro_get_a_note_about_updates() {
+        let f = windows_10_updates(Some((19045, 1)), Some("Core")).unwrap();
+        assert_eq!((f.key.as_str(), f.severity), ("win:windows_10_updates", Severity::Informational));
+        assert!(!f.why.contains("22H2"));
+        assert!(windows_10_updates(Some((19044, 1)), Some("Professional")).unwrap().why.contains("22H2 first"));
+        for (build, edition) in [
+            (Some((22000, 1)), Some("Core")),
+            (Some((26200, 1)), Some("Core")),
+            (Some((19044, 1)), Some("EnterpriseS")),
+            (Some((19045, 1)), None),
+            (None, Some("Core")),
+        ] {
+            assert!(windows_10_updates(build, edition).is_none(), "{build:?} {edition:?}");
+        }
     }
 
     #[test]

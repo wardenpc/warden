@@ -33,8 +33,8 @@ use windows::Win32::System::Variant::{
     VT_UI4, VT_UI8, VT_UNKNOWN,
 };
 use windows::Win32::System::Wmi::{
-    IEnumWbemClassObject, IWbemCallResult, IWbemClassObject, IWbemLocator, WbemLocator, CIM_CHAR16, CIM_FLAG_ARRAY,
-    CIM_SINT64, CIM_UINT16, CIM_UINT32, CIM_UINT64, WBEM_E_ACCESS_DENIED, WBEM_E_TIMED_OUT,
+    IEnumWbemClassObject, IWbemCallResult, IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator, CIM_CHAR16,
+    CIM_FLAG_ARRAY, CIM_SINT64, CIM_UINT16, CIM_UINT32, CIM_UINT64, WBEM_E_ACCESS_DENIED, WBEM_E_TIMED_OUT,
     WBEM_FLAG_CONNECT_USE_MAX_WAIT, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_NONSYSTEM_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY,
     WBEM_S_TIMEDOUT,
 };
@@ -184,9 +184,10 @@ fn set_blanket<P: Param<IUnknown>>(proxy: P) -> windows::core::Result<()> {
     }
 }
 
-fn run_query(namespace: &str, wql: &str, deadline: Instant, timeout: Duration) -> Result<Vec<Row>, String> {
+/// Connect to a namespace. COM must be initialised on this thread (ComGuard).
+fn connect(namespace: &str) -> Result<IWbemServices, String> {
     let namespace = namespace.replace('/', "\\");
-    // SAFETY: COM is initialised on this thread (ComGuard). WbemLocator is
+    // SAFETY: COM is initialised (the caller's part). WbemLocator is
     // the in-process wbemprox class; the returned interface is owned.
     let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
         .map_err(|e| format!("WMI is not available ({})", hr_text(e.code().0)))?;
@@ -208,7 +209,11 @@ fn run_query(namespace: &str, wql: &str, deadline: Instant, timeout: Duration) -
     .map_err(|e| format!("could not open WMI namespace {namespace} ({})", hr_text(e.code().0)))?;
 
     set_blanket(&services).map_err(|e| format!("could not set WMI security ({})", hr_text(e.code().0)))?;
+    Ok(services)
+}
 
+fn run_query(namespace: &str, wql: &str, deadline: Instant, timeout: Duration) -> Result<Vec<Row>, String> {
+    let services = connect(namespace)?;
     if remaining_ms(deadline).is_none() {
         return Err(timed_out(timeout));
     }
@@ -439,7 +444,6 @@ fn to_json(raw: Raw, cim_type: i32) -> Value {
 ///
 /// Returns None for intervals (`...:000`), wildcards (`*`), all-zero or
 /// impossible dates, and anything that is not a CIM DATETIME.
-#[allow(dead_code)] // used by the startup migrations
 pub fn cim_date(s: &str) -> Option<String> {
     let s = s.trim();
     let b = s.as_bytes();
@@ -456,7 +460,7 @@ pub fn cim_date(s: &str) -> Option<String> {
     let year: u32 = s[0..4].parse().ok()?;
     let month: u32 = s[4..6].parse().ok()?;
     let day: u32 = s[6..8].parse().ok()?;
-    if year == 0 || !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+    if year == 0 || !(1..=12).contains(&month) || day == 0 || day > crate::civil::days_in_month(year.into(), month) {
         return None;
     }
     Some(format!("{year:04}-{month:02}-{day:02}"))
@@ -485,24 +489,7 @@ fn call_static_method_here(namespace: &str, class: &str, method: &str, timeout: 
     }
     // Declared first so it is dropped last (see `query`).
     let _com = ComGuard::init()?;
-    let namespace = namespace.replace('/', "\\");
-    // SAFETY: as in run_query: COM is initialised on this thread.
-    let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
-        .map_err(|e| format!("WMI is not available ({})", hr_text(e.code().0)))?;
-    // SAFETY: as in run_query: owned BSTR arguments, current user.
-    let services = unsafe {
-        locator.ConnectServer(
-            &BSTR::from(namespace.as_str()),
-            &BSTR::new(),
-            &BSTR::new(),
-            &BSTR::new(),
-            WBEM_FLAG_CONNECT_USE_MAX_WAIT.0,
-            &BSTR::new(),
-            None,
-        )
-    }
-    .map_err(|e| format!("could not open WMI namespace {namespace} ({})", hr_text(e.code().0)))?;
-    set_blanket(&services).map_err(|e| format!("could not set WMI security ({})", hr_text(e.code().0)))?;
+    let services = connect(namespace)?;
 
     let mut call: Option<IWbemCallResult> = None;
     // SAFETY: owned BSTR arguments; no context and no input object.
@@ -550,7 +537,7 @@ fn call_static_method_here(namespace: &str, class: &str, method: &str, timeout: 
     let mut row = read_object(&out)?;
     let embedded: Vec<String> = row.iter().filter(|(_, v)| v.is_null()).map(|(k, _)| k.clone()).collect();
     for name in embedded {
-        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide = crate::util::wide(&name);
         let mut value = VARIANT::new();
         // SAFETY: `wide` is a NUL-terminated name alive for the call; the
         // VARIANT is a live local that frees what Get writes into it.
@@ -567,15 +554,6 @@ fn call_static_method_here(namespace: &str, class: &str, method: &str, timeout: 
         row.insert(name, Value::Object(read_object(&inner)?));
     }
     Ok(row)
-}
-
-fn days_in_month(year: u32, month: u32) -> u32 {
-    match month {
-        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
 }
 
 #[cfg(test)]

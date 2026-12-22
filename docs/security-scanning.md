@@ -114,26 +114,26 @@ its SHA-256 in the run summary (`SHA-256: ...`) and keeps it with its
 the plain Inno installer `Warden-Setup-<version>-plain.exe` (its own artifact
 and summary line). The `attest` job then makes a build provenance attestation
 for both installers, and `draft-release` creates the draft with the same four
-files. To check the fallback, give `verify-release.ps1` its file with
-`-Path` and its `.sha256` with `-Sha256File`.
+files. `verify-release.ps1` checks both installers when both are there.
 
 Before clicking Publish, and again after, check the release files:
 
 ```powershell
-# Draft: download Warden-Setup-<version>.exe and .exe.sha256 from the draft
-# into one folder first (drafts can't be downloaded without signing in).
-.\tools\verify-release.ps1 -Version 0.8.5 -Path .\Warden-Setup-0.8.5.exe -CiSha256 <SHA-256 from the tag run's summary>
+# Draft: download both installers and their .sha256 files from the draft into
+# one folder first (drafts can't be downloaded without signing in).
+.\tools\verify-release.ps1 -Version 0.8.5 -Path .\Warden-Setup-0.8.5.exe -CiSha256 <SHA-256 from the tag run's summary> -PlainCiSha256 <the plain installer's, same place>
 
-# Published: the script downloads both files to a new temporary folder.
-.\tools\verify-release.ps1 -Version 0.8.5 -CiSha256 <SHA-256 from the tag run's summary> -Attestation
+# Published: the script downloads the files to a new temporary folder.
+.\tools\verify-release.ps1 -Version 0.8.5 -CiSha256 <SHA-256 from the tag run's summary> -PlainCiSha256 <the plain installer's> -Attestation
 ```
 
-The script never runs the installer. It checks that the installer matches the
+The script never runs an installer. It checks that each installer matches its
 release `.sha256`, matches the hash CI printed (the independent check:
-`-CiSha256`, or `-CiSha256File` with the `.sha256` from the run's artifact),
+`-CiSha256`, or `-CiSha256File` with the `.sha256` from the run's artifact, and
+`-PlainCiSha256` or `-PlainCiSha256File` for the plain installer),
 and has Warden version info for that version. It also shows the signature
 status (NotSigned is expected while releases are unsigned). Any failure:
-don't publish or share that installer.
+don't publish or share the installers.
 
 ### Checking the build provenance attestation
 

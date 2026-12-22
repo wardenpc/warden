@@ -5,7 +5,7 @@
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, ComboBox, Frame, Key, Margin, RichText, Stroke, Ui};
+use eframe::egui::{self, ComboBox, Key, Margin, RichText, Ui};
 
 use super::super::theme::{self, Theme};
 use super::super::widgets::{
@@ -13,17 +13,21 @@ use super::super::widgets::{
 };
 use super::super::WardenApp;
 use super::display::{kv_sheet, Kv};
-use crate::display::{self, FeatureState};
+use crate::display::{self, FeatureState, Monitor};
 use crate::display_modes::{
     self as dm, Current, Decision, DisplayIo, Mode, Pending, Profile, Scaling, Status, Target, WinDisplay,
 };
 
-/// One active display, as read for this page.
+/// One active display, as read for this page. Duplicated monitors share one
+/// picture and one mode, so they are one entry.
 #[derive(Clone)]
 struct Screen {
     device: String,
     path: Option<String>,
+    /// "AW2524HF", or "AW2524HF + LG TV" when duplicated.
     name: String,
+    /// The monitors that show it (one, unless duplicated).
+    monitors: Vec<dm::Connected>,
     primary: bool,
     connection: Option<String>,
     native: Option<(u32, u32)>,
@@ -38,6 +42,9 @@ impl Screen {
     fn label(&self, all: &[Screen]) -> String {
         let mut s =
             format!("{} · {}", self.name, self.device.trim_start_matches(r"\\.\").replace("DISPLAY", "Display "));
+        if self.duplicated() {
+            s.push_str(" · duplicated");
+        }
         if self.primary {
             s.push_str(" · primary");
         }
@@ -60,29 +67,56 @@ impl Screen {
         s
     }
 
+    fn duplicated(&self) -> bool {
+        self.monitors.len() > 1
+    }
+
     fn rotated(&self) -> bool {
         self.current.as_ref().is_ok_and(|c| c.orientation != 0)
     }
 }
 
 fn read_screens() -> Vec<Screen> {
-    let io = WinDisplay;
-    display::collect()
-        .monitors
-        .into_iter()
-        .filter(|m| !m.device_name.is_empty())
-        .map(|m| Screen {
+    screens_from(display::collect().monitors, &WinDisplay)
+}
+
+fn screens_from(monitors: Vec<Monitor>, io: &dyn DisplayIo) -> Vec<Screen> {
+    let mut out: Vec<Screen> = Vec::new();
+    for m in monitors.into_iter().filter(|m| !m.device_name.is_empty()) {
+        let name = display::monitor_label(&m);
+        let monitor = (m.device_path.clone(), name.clone());
+        if let Some(s) = out.iter_mut().find(|s| s.device.eq_ignore_ascii_case(&m.device_name)) {
+            // Duplicated: only what is true for every monitor is kept.
+            s.name = format!("{} + {name}", s.name);
+            s.monitors.push(monitor);
+            s.primary |= m.primary;
+            s.connection = s.connection.take().filter(|c| Some(c) == m.connection.as_ref());
+            s.native = s.native.filter(|n| Some(*n) == m.native_resolution);
+            if s.hdr != m.hdr {
+                s.hdr = FeatureState::Unknown;
+            }
+            continue;
+        }
+        out.push(Screen {
             current: io.current(&m.device_name),
             modes: io.modes(&m.device_name).unwrap_or_default(),
-            name: display::monitor_label(&m),
+            name,
+            monitors: vec![monitor],
             device: m.device_name,
             path: m.device_path,
             primary: m.primary,
             connection: m.connection,
             native: m.native_resolution,
             hdr: m.hdr,
-        })
-        .collect()
+        });
+    }
+    out
+}
+
+/// The display an unconfirmed change was made on. By monitor: its device name
+/// may be another one by now.
+fn screen_of<'a>(screens: &'a [Screen], p: &Pending) -> Option<&'a Screen> {
+    screens.iter().find(|s| if p.monitor_path.is_some() { s.path == p.monitor_path } else { s.device == p.device })
 }
 
 /// A change in progress on its own thread.
@@ -97,7 +131,9 @@ struct Change {
 #[derive(Default)]
 pub(in crate::ui) struct ResolutionState {
     screens: Option<Vec<Screen>>,
-    loading: Option<Receiver<Vec<Screen>>>,
+    loading: Option<Receiver<Result<Vec<Screen>, String>>>,
+    /// Why the displays couldn't be read.
+    load_error: Option<String>,
     device: Option<String>,
     res: Option<(u32, u32)>,
     hz: Option<u32>,
@@ -122,7 +158,7 @@ impl WardenApp {
         let (tx, rx) = channel();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(read_screens());
+            let _ = tx.send(crate::crash::guarded(|| Ok(read_screens())));
             ctx.request_repaint();
         });
         self.reso.loading = Some(rx);
@@ -134,14 +170,86 @@ impl WardenApp {
         }
     }
 
+    /// Start-up: a change that was never confirmed is shown on Overview. The
+    /// displays are read only then, to offer the old mode.
+    pub(in crate::ui) fn resolution_start(&mut self) {
+        self.reso.leftover = Some(dm::leftover());
+        if matches!(self.reso.leftover, Some(Some(_))) {
+            self.resolution_enter();
+        }
+    }
+
+    /// Warden is closing: a mode nobody confirmed goes back first. Waits for
+    /// the thread that does it, at most `longest`.
+    pub(in crate::ui) fn resolution_shutdown(&mut self, longest: Duration) {
+        self.decide(Decision::Revert);
+        let Some(c) = self.reso.change.take() else { return };
+        let end = Instant::now() + longest;
+        while let Ok(Status::Waiting(_)) = c.rx.recv_timeout(end.saturating_duration_since(Instant::now())) {}
+    }
+
+    /// A finished read of these monitors, and an unconfirmed change from before.
+    #[cfg(test)]
+    pub(in crate::ui) fn reso_test_read(
+        &mut self,
+        monitors: Vec<Monitor>,
+        io: &dyn DisplayIo,
+        leftover: Option<Pending>,
+        profiles: Vec<Profile>,
+    ) {
+        let (tx, rx) = channel();
+        let _ = tx.send(Ok(screens_from(monitors, io)));
+        self.reso.loading = Some(rx);
+        self.reso.leftover = Some(leftover);
+        self.reso.profiles = Some(Ok(profiles));
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn reso_test_error(&mut self, e: &str) {
+        self.reso.load_error = Some(e.into());
+    }
+
+    /// A change during its countdown, with the test in place of its thread.
+    #[cfg(test)]
+    pub(in crate::ui) fn reso_test_change(&mut self) -> (Sender<Status>, Receiver<Decision>, Pending) {
+        let mode = |hz| Target { mode: Mode { width: 1920, height: 1080, hz, bpp: 32 }, scaling: Scaling::Keep };
+        let p = Pending {
+            device: r"\\.\DISPLAY1".into(),
+            monitor_path: Some("A".into()),
+            monitor: "Test monitor".into(),
+            previous: mode(60),
+            new: mode(144),
+            applied_at: 1,
+        };
+        let (status, rx) = channel();
+        let (decide, decision) = channel();
+        let _ = status.send(Status::Waiting(p.clone()));
+        self.reso.change = Some(Change { rx, decide: Some(decide), waiting: None });
+        (status, decision, p)
+    }
+
     fn reso_poll(&mut self) {
         if let Some(rx) = &self.reso.loading {
-            if let Ok(s) = rx.try_recv() {
+            let got = rx.try_recv();
+            if got.is_ok() {
                 self.reso.loading = None;
+            }
+            if let Ok(Err(e)) = got {
+                self.reso.load_error = Some(e);
+            } else if let Ok(Ok(s)) = got {
+                self.reso.load_error = None;
                 let keep = self.reso.device.as_ref().is_some_and(|d| s.iter().any(|x| &x.device == d));
                 if !keep {
                     self.reso.device = s.iter().find(|x| x.primary).or(s.first()).map(|x| x.device.clone());
                     self.reso.res = None;
+                }
+                // After a restart the old mode is back by itself.
+                if let (Some(Some(p)), None) = (&self.reso.leftover, &self.reso.change) {
+                    let now = screen_of(&s, p).and_then(|x| x.current.as_ref().ok());
+                    if now.is_some_and(|c| dm::already_back(p, c)) {
+                        dm::forget_leftover();
+                        self.reso.leftover = Some(None);
+                    }
                 }
                 self.reso.screens = Some(s);
             }
@@ -160,7 +268,11 @@ impl WardenApp {
         if let Some(st) = finished {
             self.reso.change = None;
             match st {
-                Status::Failed(e) => self.toast(false, e),
+                Status::Failed(e) => {
+                    // Going back can have failed too: look for the marker again.
+                    self.reso.leftover = None;
+                    self.toast(false, e);
+                }
                 Status::Kept(p, saved, note) => {
                     let how = if saved { "saved" } else { "until restart" };
                     self.toast(true, format!("{}: kept {} ({how}).", p.monitor, p.new.describe()));
@@ -173,17 +285,24 @@ impl WardenApp {
                         let why = if d == Decision::TimedOut { "No answer in time: " } else { "" };
                         self.toast(true, format!("{why}{} is back to {}.", p.monitor, p.previous.describe()));
                     }
-                    Err(e) => self.toast(
-                        false,
-                        format!(
-                            "Putting {} back failed: {e}. Restarting Windows also returns it to its saved mode.",
-                            p.monitor
-                        ),
-                    ),
+                    Err(e) => {
+                        self.toast(
+                            false,
+                            format!(
+                                "Putting {} back failed: {e}. Restarting Windows also returns it to its saved mode.",
+                                p.monitor
+                            ),
+                        );
+                        self.reso.leftover = Some(Some(p));
+                    }
                 },
                 Status::Waiting(_) => {}
             }
             self.resolution_enter();
+            // Overview and Display judge the refresh rate from their own read,
+            // Diagnostics and Hardware from the hardware read.
+            self.display_enter();
+            self.changed_something();
         }
     }
 
@@ -207,7 +326,7 @@ impl WardenApp {
                 path.as_deref(),
                 &name,
                 target,
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                crate::util::now(),
                 || decision_rx.recv_timeout(Duration::from_secs(dm::CONFIRM_SECS)).unwrap_or(Decision::TimedOut),
                 |st| {
                     let _ = status_tx.send(st);
@@ -233,7 +352,11 @@ impl WardenApp {
         self.leftover_card(ui, &t);
 
         let Some(screens) = self.reso.screens.clone() else {
-            card(ui, &t, |ui| widgets::loading_line(ui, &t, "Reading display modes…"));
+            let error = self.reso.load_error.as_ref().filter(|_| self.reso.loading.is_none());
+            card(ui, &t, |ui| match error {
+                Some(e) => widgets::error_line(ui, &t, e, "Press Refresh above to try again."),
+                None => widgets::loading_line(ui, &t, "Reading display modes…"),
+            });
             return;
         };
         if screens.is_empty() {
@@ -266,7 +389,15 @@ impl WardenApp {
                         }
                     });
             });
-            widgets::note(ui, &t, "Changes apply to this display only. Others are never touched.");
+            widgets::note(
+                ui,
+                &t,
+                if selected.is_some_and(Screen::duplicated) {
+                    "These displays are duplicated: they show the same picture, so a change applies to all of them."
+                } else {
+                    "Changes the mode of this display only. Windows may move the others to line up with its new size."
+                },
+            );
         });
 
         let Some(s) = screens.iter().find(|s| Some(&s.device) == self.reso.device.as_ref()).cloned() else {
@@ -485,7 +616,10 @@ impl WardenApp {
         // Saving needs the list as it is on disk; without it a save would
         // replace modes Warden never saw.
         let loaded = matches!(self.reso.profiles, Some(Ok(_)));
-        let mine = dm::profiles_for(&all, s.path.as_deref(), &s.name);
+        let connected: Vec<dm::Connected> =
+            self.reso.screens.iter().flatten().flat_map(|s| s.monitors.iter().cloned()).collect();
+        let monitor = &s.monitors[0];
+        let mine = dm::profiles_for(&all, monitor, &connected);
         let mut go = None;
         let mut remove = None;
         card(ui, t, |ui| {
@@ -501,16 +635,16 @@ impl WardenApp {
             }
             for p in &mine {
                 let listed = dm::find(&s.modes, p.target.mode.res(), p.target.mode.hz).is_some();
-                widgets::header_row(
+                widgets::list_row(
                     ui,
                     |ui| {
-                        ui.label(RichText::new(&p.name).color(t.text));
+                        widgets::user_name(ui, RichText::new(&p.name).color(t.text), 0.6);
                         widgets::note(ui, t, p.target.describe());
                     },
                     |ui| {
                         let key = ("resolution", &p.monitor_path, &p.name);
                         if widgets::delete_with_confirm(ui, t, key, "Delete", "Yes, delete", None) {
-                            remove = Some(p.name.clone());
+                            remove = Some((*p).clone());
                         }
                         let b = ui
                             .add_enabled(!busy && listed, small_button(t, "Apply", t.accent))
@@ -525,6 +659,7 @@ impl WardenApp {
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.reso.profile_name)
+                        .char_limit(80)
                         .hint_text("Name, e.g. CS2 stretched")
                         .desired_width(220.0)
                         .margin(Margin::symmetric(8, 6)),
@@ -548,14 +683,13 @@ impl WardenApp {
                     .clicked()
                 {
                     if let Some(m) = mode {
-                        let mut list = all.clone();
-                        list.retain(|p| !(p.name == name && p.monitor_path == s.path));
-                        list.push(Profile {
+                        let new = Profile {
                             name,
                             monitor_path: s.path.clone(),
-                            monitor: s.name.clone(),
+                            monitor: monitor.1.clone(),
                             target: Target { mode: m, scaling: self.reso.scaling },
-                        });
+                        };
+                        let list = dm::with_profile(all.clone(), new);
                         match dm::save_profiles(&list) {
                             Ok(()) => {
                                 self.reso.profiles = Some(Ok(list));
@@ -567,9 +701,9 @@ impl WardenApp {
                 }
             });
         });
-        if let Some(name) = remove {
-            let mut list = all;
-            list.retain(|p| !(p.name == name && (p.monitor_path == s.path || p.monitor_path.is_none())));
+        if let Some(gone) = remove {
+            let mut list = all.clone();
+            list.retain(|p| *p != gone);
             match dm::save_profiles(&list) {
                 Ok(()) => self.reso.profiles = Some(Ok(list)),
                 Err(e) => self.toast(false, format!("Couldn't delete the mode: {e}")),
@@ -606,19 +740,14 @@ impl WardenApp {
         });
     }
 
-    fn leftover_card(&mut self, ui: &mut Ui, t: &Theme) {
+    /// A change that was never confirmed (this page and Overview).
+    pub(in crate::ui) fn leftover_card(&mut self, ui: &mut Ui, t: &Theme) {
         let Some(Some(p)) = self.reso.leftover.clone() else { return };
-        if self.reso.change.is_some() {
+        // Not before the first read says whether the old mode is back already.
+        if self.reso.change.is_some() || (self.reso.screens.is_none() && self.reso.loading.is_some()) {
             return;
         }
-        let screen = self
-            .reso
-            .screens
-            .as_ref()
-            .and_then(|v| {
-                v.iter().find(|s| s.device == p.device && (p.monitor_path.is_none() || s.path == p.monitor_path))
-            })
-            .cloned();
+        let screen = self.reso.screens.as_ref().and_then(|v| screen_of(v, &p)).cloned();
         let mut put_back = false;
         let mut dismiss = false;
         card(ui, t, |ui| {
@@ -627,9 +756,9 @@ impl WardenApp {
                 ui,
                 t,
                 format!(
-                    "Warden closed while a display change was waiting: {} was changed from {} to {}. If it still \
-                     shows the new mode, you can put the old one back (with the usual countdown). A restart also \
-                     brings back the saved mode.",
+                    "{} was changed from {} to {}, and the change was never confirmed. If it still shows the new \
+                     mode, you can put the old one back (with the usual countdown). A restart also brings back the \
+                     saved mode.",
                     p.monitor,
                     p.previous.describe(),
                     p.new.describe()
@@ -649,14 +778,18 @@ impl WardenApp {
                 }
             });
         });
+        // Putting back writes its own marker over this one, and clears it when
+        // done. If it can't even start, this one stays and is offered again.
+        if dismiss {
+            dm::forget_leftover();
+        }
+        if put_back || dismiss {
+            self.reso.leftover = Some(None);
+        }
         if put_back {
             if let Some(s) = screen {
                 self.start_change(&s, p.previous);
             }
-        }
-        if put_back || dismiss {
-            dm::forget_leftover();
-            self.reso.leftover = Some(None);
         }
     }
 
@@ -668,17 +801,9 @@ impl WardenApp {
         let t = self.theme;
         let left = deadline.saturating_duration_since(Instant::now()).as_secs();
         let mut choice = None;
-        egui::Modal::new(egui::Id::new("reso_modal"))
-            .backdrop_color(t.backdrop())
-            .frame(
-                Frame::new()
-                    .fill(t.floating_glass())
-                    .stroke(Stroke::new(1.0_f32, t.border))
-                    .corner_radius(10)
-                    .inner_margin(20)
-                    .shadow(t.shadow(8, 28)),
-            )
-            .show(ctx, |ui| {
+        egui::Modal::new(egui::Id::new("reso_modal")).backdrop_color(t.backdrop()).frame(t.dialog_frame(20)).show(
+            ctx,
+            |ui| {
                 ui.set_width(420.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.label(RichText::new("Keep this display mode?").font(theme::semibold(17.0)).color(t.text));
@@ -708,10 +833,18 @@ impl WardenApp {
                     }
                 });
                 widgets::note(ui, &t, "Enter keeps, Esc goes back.");
-            });
-        if !decided {
+            },
+        );
+        // Enter also presses a focused button: that choice wins.
+        if !decided && choice.is_none() {
             ctx.input(|i| {
-                if i.key_pressed(Key::Enter) {
+                // A key still held from pressing Apply doesn't count: keeping
+                // saves the mode, and it may not be visible yet.
+                let enter = i
+                    .events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, repeat: false, .. }));
+                if enter {
                     choice = Some(Decision::Keep);
                 } else if i.key_pressed(Key::Escape) {
                     choice = Some(Decision::Revert);

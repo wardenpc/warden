@@ -6,7 +6,8 @@ undo, and what to do if Warden itself won't start.
 
 ## Undo one change
 
-- **Optimize > Tweaks**: press **Revert** on the setting.
+- **Optimize > Tweaks**: switch the setting back. The power plan, corrections
+  and retired settings have a **Revert** button instead.
 - **Optimize > Debloat**: press **Restore** on a service or policy.
 - **History**: every change is listed with its original and new value. Press
   **Restore** on the entry.
@@ -17,17 +18,25 @@ first, one at a time, and check after each.
 ## Undo everything
 
 **Overview > Revert everything** undoes every change Warden has in effect:
-tweaks and corrections, DNS, startup apps, per-game CPU priorities, and the
-Debloat services and policies. It needs administrator permission for
-machine-wide changes; Windows asks once.
+tweaks and corrections, DNS, startup apps, per-game CPU priorities, graphics
+preferences, and the Debloat services and policies. It needs administrator
+permission for machine-wide changes; Windows asks once.
 
 When it finishes it tells you what was undone and anything it left. Some
-settings (Debloat services and policies, for example) take effect again only
-after a restart or signing out.
+settings (network adapter settings, Debloat services and policies, for
+example) take effect again only after a restart; Warden names the ones that
+are waiting. Use **Restart**, not Shut down: with Fast Startup, shutting down
+doesn't fully restart Windows.
 
 If Windows or a driver update changed one of Warden's settings since you
-applied it, Diagnostics lists it (0.9.0 and later), and Revert still puts
-back the value you had before Warden.
+applied it, Diagnostics lists it (0.9.0 and later). Two ways to go on:
+
+- **Keep the newer value:** press **Restore** on the change in History.
+  Warden leaves the newer value alone, tells you so, and drops the original it
+  had saved. **Forget** in Diagnostics only stops the reminder and keeps the
+  saved original.
+- **Get back the value from before Warden:** don't press Restore yet. Press
+  **Re-apply** in Diagnostics first, then **Restore** in History.
 
 ## What undo does not cover
 
@@ -39,7 +48,8 @@ back the value you had before Warden.
 - **Resolution and refresh rate changes.** These aren't part of Revert
   everything. Change them back on Gaming & Display > Resolution and refresh
   rate, or in Windows' display settings. Each new mode is kept only if you
-  confirm it within 15 seconds.
+  confirm it within 15 seconds; closing Warden before that also puts the old
+  mode back. If the old mode couldn't be put back, Overview offers it.
 - **Windows repairs** (**Repair system files** and **Repair the component
   store** on System > Windows health). Windows replaces its own damaged
   files; that can't be undone.
@@ -89,9 +99,22 @@ changes are still in effect when you uninstall, the uninstaller asks:
   them back in Windows yourself.
 - **Cancel**: don't uninstall.
 
+From 0.9.1 it also stops to warn you in four cases. Choose
+**No** there if you want to undo changes in Warden first:
+
+- `warden.exe` is missing, for example because an antivirus removed it
+  (install Warden again to undo changes);
+- `warden.exe` changed since it was installed (the same applies);
+- it couldn't check whether changes are still in effect;
+- it runs as another administrator than the account that is signed in
+  (someone typed a different account's password). It can't undo that
+  account's changes then.
+
 It then asks whether to delete Warden's saved data (settings, History and
 backups). If you kept any changes, keep the data: the backups are what let a
-reinstalled Warden undo them.
+reinstalled Warden undo them. While Warden is making a change in another
+account on the PC, the backups in `%ProgramData%\Warden` stay either way, and
+the uninstaller says so.
 
 A silent uninstall (`/SILENT` or `/VERYSILENT`) asks nothing and undoes
 nothing. Changes stay in effect and Warden's data is kept, with a note

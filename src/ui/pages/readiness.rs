@@ -7,7 +7,7 @@
 //! frame and is fed to the pure `readiness::evaluate`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, RichText, Sense, Stroke, Ui};
@@ -15,6 +15,7 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Layout, RichText, S
 use super::super::theme::{semibold, tokens, Theme};
 use super::super::widgets::{self, card, card_title, header_row, secondary_button, small_button, status_badge, Tone};
 use super::super::{After, GenericConfirm, WardenApp};
+use super::diagnostics::ago;
 use super::Page;
 use crate::display::DisplayReport;
 use crate::monitor::ResourceMonitor;
@@ -25,6 +26,7 @@ use crate::readiness::{
     SessionFacts, Verdict,
 };
 use crate::tweaks::{self, Status};
+use crate::util::{count, lock};
 
 /// Results of the blocking reads (each `None` when that read failed).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +55,9 @@ pub(in crate::ui) struct ReadinessState {
     facts: Option<SessionFacts>,
     facts_at: Option<Instant>,
     facts_loading: bool,
+    /// Asked for while a read was running: that one may predate a change, so
+    /// it is dropped and the facts are read once more.
+    facts_again: bool,
     /// "Run checklist" was pressed at least once (results are shown).
     checklist_run: bool,
     /// A display re-read is pending: (address of the report shown before it, started).
@@ -80,10 +85,6 @@ enum UiAct {
     ToggleOptimized,
     RunChecklist,
     ToggleEditor,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl WardenApp {
@@ -120,11 +121,22 @@ impl WardenApp {
         input.display = display;
         // Ping runs only while Overview / DNS and latency is visible: stale samples are ignored.
         input.ping_running = self.ping.running();
+        input.dns_replaced = crate::net_dns::replaced_note(&self.dns_adapters);
+        input.ping_off = self.ping.user_stopped();
         input.dns_progress = view.running.then_some((view.done, view.total));
         input.expectations = self.settings.expectations.clone();
         input.facts = self.ready.facts.clone();
         input.cpu = self.intel.facts().and_then(|f| f.cpu.clone());
-        input.vcache_driver = self.intel.facts().and_then(|f| f.vcache_driver);
+        input.vcache_driver = self
+            .intel
+            .data
+            .as_deref()
+            .and_then(|d| d.platform.gaming.as_ref())
+            .and_then(|g| g.ps.vcache_service.clone().ok());
+        let gaming = self.intel.data.as_deref().and_then(|d| d.platform.gaming.as_ref());
+        input.game_bar_missing = gaming.is_some_and(|g| matches!(g.ps.game_bar, Ok(None)));
+        input.on_battery =
+            self.intel.facts().is_some_and(|f| f.is_laptop() == Some(true)) && crate::hw::on_ac_now() == Some(false);
         // Wait for the hardware read only while it is running and nothing was read yet.
         input.cpu_loading = self.intel.loading && self.intel.facts().is_none();
         let report = readiness::evaluate(&input);
@@ -192,10 +204,9 @@ impl WardenApp {
             if !optimized.is_empty() {
                 widgets::divider(ui, &t);
                 let label = format!(
-                    "{} {} check{} optimised",
+                    "{} {} optimised",
                     if show_optimized { "Hide" } else { "Show" },
-                    optimized.len(),
-                    s(optimized.len())
+                    count(optimized.len(), "check", "checks")
                 );
                 if ui.add(small_button(&t, &label, t.success)).clicked() {
                     act = Some(UiAct::ToggleOptimized);
@@ -231,11 +242,8 @@ impl WardenApp {
             Some(UiAct::Recheck) => {
                 self.refresh_tweaks();
                 self.readiness_enter();
-                // Re-check re-reads the display state (and the checklist, once it was run).
+                // Re-check re-reads the display state too.
                 self.readiness_reread_display();
-                if self.ready.checklist_run {
-                    self.readiness_request_facts();
-                }
             }
             Some(UiAct::RunChecklist) => self.run_checklist(),
             Some(UiAct::ToggleEditor) => self.ready.show_editor = !self.ready.show_editor,
@@ -267,17 +275,26 @@ impl WardenApp {
         }
     }
 
+    /// A setting was applied or reverted: what the checklist read is old.
+    pub(in crate::ui) fn readiness_tweaks_changed(&mut self) {
+        if self.ready.checklist_run || self.ready.facts.is_some() {
+            self.readiness_request_facts();
+        }
+    }
+
     /// Navigated to Overview (refresh the inputs that need I/O).
     pub(in crate::ui) fn readiness_enter(&mut self) {
         self.ready.requested = true;
+        // The refresh-rate check judges the displays as they are now: a monitor
+        // may have been changed or unplugged since the last read.
+        self.display_enter();
+        self.readiness_tweaks_changed();
         if crate::ui::READS_OFF {
             return;
         }
         // Entering the page or Re-check may re-sort the rows; until then a
         // finished check stays where it was.
         self.ready.held.clear();
-        // Display Diagnostics feeds the refresh-rate check (no-op once loaded).
-        self.display_ensure_loaded();
         if self.ready.loading {
             return;
         }
@@ -322,12 +339,17 @@ impl WardenApp {
     }
 
     /// Read Game Mode, background recording and power plans in the background (read-only:
-    /// the same reads as the configuration audit). No-op while one is running.
+    /// the same reads as the configuration audit). Asked for while one is running:
+    /// one more follows it.
     pub(super) fn readiness_request_facts(&mut self) {
         if self.ready.facts_loading {
+            self.ready.facts_again = true;
             return;
         }
         self.ready.facts_loading = true;
+        if crate::ui::READS_OFF {
+            return;
+        }
         let slot = self.ready.facts_slot.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
@@ -346,10 +368,15 @@ impl WardenApp {
 
     /// Pick up finished checklist reads.
     fn readiness_poll_checklist(&mut self) {
-        if let Some(f) = lock(&self.ready.facts_slot).take() {
-            self.ready.facts = Some(f);
-            self.ready.facts_at = Some(Instant::now());
+        let read = lock(&self.ready.facts_slot).take();
+        if let Some(f) = read {
             self.ready.facts_loading = false;
+            if std::mem::take(&mut self.ready.facts_again) {
+                self.readiness_request_facts();
+            } else {
+                self.ready.facts = Some(f);
+                self.ready.facts_at = Some(Instant::now());
+            }
         }
         if let Some((before, since)) = self.ready.display_wait {
             let now = self.display_report().map(report_addr).unwrap_or(0);
@@ -365,7 +392,7 @@ impl WardenApp {
     }
 
     /// Facts from the last checklist read (power plans for the editor).
-    pub(super) fn readiness_facts(&self) -> Option<&SessionFacts> {
+    pub(in crate::ui) fn readiness_facts(&self) -> Option<&SessionFacts> {
         self.ready.facts.as_ref()
     }
 
@@ -451,14 +478,6 @@ struct RowCtx<'a> {
     acknowledged: &'a HashSet<String>,
 }
 
-fn s(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
-}
-
 fn score_color(t: &Theme, score: u8) -> Color32 {
     if score >= 80 {
         t.success
@@ -495,23 +514,19 @@ fn score_block(ui: &mut Ui, t: &Theme, report: &Report) {
                 }
                 if score.is_some() && report.provisional {
                     // Deliberately an outline, so it never reads as a "Needs attention" verdict.
-                    widgets::outline_badge(ui, "Provisional", t.warning).on_hover_text(
+                    widgets::outline_badge(ui, "Not final yet", t.warning).on_hover_text(
                         "A required check is still running, not checked yet or could not be verified. \
                              It earns no points until it finishes and passes, so the score can't be 100 yet.",
                     );
                 }
             });
             if attention > 0 {
-                let text = format!(
-                    "{attention} check{} need{} attention",
-                    s(attention),
-                    if attention == 1 { "s" } else { "" }
-                );
+                let text = format!("{} attention", count(attention, "check needs", "checks need"));
                 ui.label(RichText::new(text).color(t.warning));
             }
             let mut note = report.coverage_text();
             if report.provisional {
-                note.push_str(&format!(" ({}, no points until verified)", report.unverified_text()));
+                note.push_str(&format!(" ({}, they count once checked)", report.unverified_text()));
             }
             note.push_str(". This scores configuration, not expected FPS.");
             widgets::note(ui, t, note);
@@ -536,15 +551,22 @@ fn score_ring(ui: &mut Ui, t: &Theme, score: Option<u8>, color: Color32) {
     p.circle_stroke(c, r, Stroke::new(WIDTH, t.border));
     if let Some(v) = score {
         let frac = v.min(100) as f32 / 100.0;
-        if frac > 0.0 {
-            let steps = ((frac * 72.0).ceil() as usize).max(2);
+        if frac >= 1.0 {
+            p.circle_stroke(c, r, Stroke::new(WIDTH, color));
+        } else if frac > 0.0 {
+            // Fine steps for a smooth curve, and round ends (a dot at each end)
+            // instead of the square cut a stroked path leaves.
+            let steps = ((frac * 180.0).ceil() as usize).max(2);
             let points: Vec<_> = (0..=steps)
                 .map(|i| {
                     let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * i as f32 / steps as f32;
                     pos2(c.x + r * a.cos(), c.y + r * a.sin())
                 })
                 .collect();
+            let (first, last) = (points[0], points[points.len() - 1]);
             p.add(egui::Shape::line(points, Stroke::new(WIDTH, color)));
+            p.circle_filled(first, WIDTH / 2.0, color);
+            p.circle_filled(last, WIDTH / 2.0, color);
         }
     }
     let text = score.map_or_else(|| "n/a".to_owned(), |v| v.to_string());
@@ -685,18 +707,6 @@ fn outcome_label(o: Outcome) -> (&'static str, Tone) {
     }
 }
 
-/// Pure: "just now", "2 min ago", "1 h ago".
-fn ago(d: Duration) -> String {
-    let s = d.as_secs();
-    if s < 60 {
-        "just now".into()
-    } else if s < 3600 {
-        format!("{} min ago", s / 60)
-    } else {
-        format!("{} h ago", s / 3600)
-    }
-}
-
 fn checklist_block(ui: &mut Ui, t: &Theme, v: &ChecklistView<'_>) -> Option<UiAct> {
     let mut act = None;
     // A sub-section of readiness: a little more air than between check rows.
@@ -727,8 +737,8 @@ fn checklist_block(ui: &mut Ui, t: &Theme, v: &ChecklistView<'_>) -> Option<UiAc
         widgets::note(
             ui,
             t,
-            "No expectations set. Tell Warden what you expect (per-monitor resolution and refresh rate, power plan, \
-             Game Mode, background recording) and it compares them before you play. Anything you leave unset is never counted.",
+            "Optional. Say how your PC should be set before you play (resolution and refresh rate per monitor, power \
+             plan, Game Mode, background recording) and Warden checks it for you. Anything you leave unset is never counted.",
         );
         return act;
     }
@@ -737,9 +747,8 @@ fn checklist_block(ui: &mut Ui, t: &Theme, v: &ChecklistView<'_>) -> Option<UiAc
             ui,
             t,
             format!(
-                "{} expectation{} set. Press Run checklist before a session to compare them with your current setup.",
-                v.results.len(),
-                s(v.results.len())
+                "{} set. Press Run checklist before a session to compare them with your current setup.",
+                count(v.results.len(), "expectation", "expectations")
             ),
         );
         return act;
@@ -838,18 +847,15 @@ fn hold_running(held: &mut HashSet<&'static str>, checks: &[Check]) {
 /// From finished benchmark results: (best name, best score, current score).
 /// `None` when nothing was reachable.
 fn dns_bench_summary(results: &[DnsResult], current_dns: &[String]) -> Option<(String, f64, Option<f64>)> {
+    let current_lc: Vec<String> = current_dns.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let in_use = |r: &DnsResult| crate::net_dns::in_use(r, &current_lc);
+    // A server that was in use when the test ran, but isn't now, isn't one
+    // Warden can switch to.
     let best = results
         .iter()
-        .filter(|r| r.score.is_finite())
+        .filter(|r| r.score.is_finite() && (crate::net_dns::is_preset(&r.name) || in_use(r)))
         .min_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal))?;
-    let current_lc: Vec<String> = current_dns.iter().map(|s| s.to_ascii_lowercase()).collect();
-    let current = results
-        .iter()
-        .find(|r| r.is_current)
-        .or_else(|| {
-            results.iter().find(|r| !r.primary.is_empty() && current_lc.contains(&r.primary.to_ascii_lowercase()))
-        })
-        .map(|r| r.score);
+    let current = results.iter().find(|r| in_use(r)).map(|r| r.score);
     Some((best.name.clone(), best.score, current))
 }
 
@@ -871,6 +877,7 @@ fn build_input(
         ping_target: ping_target.to_string(),
         current_dns: current_dns.to_vec(),
         dns_bench: bench_results.and_then(|r| dns_bench_summary(r, current_dns)),
+        dns_replaced: None,
         dns_progress: None,
         system_loaded: io.is_some(),
         enabled_startup_count: io.and_then(|i| i.startup_enabled),
@@ -880,10 +887,13 @@ fn build_input(
         display: None,
         // Callers set these from live state (ping lifecycle, saved expectations, last checklist).
         ping_running: false,
+        ping_off: false,
         expectations: Default::default(),
         facts: None,
         cpu: None,
         vcache_driver: None,
+        game_bar_missing: false,
+        on_battery: false,
         cpu_loading: false,
         plan: io.and_then(|i| i.plan.clone()),
     }
@@ -893,6 +903,18 @@ fn build_input(
 impl ReadinessState {
     pub(super) fn reading(&self) -> bool {
         self.loading
+    }
+
+    /// UI tests: a finished checklist read, and whether one is wanted now.
+    #[cfg(test)]
+    pub(in crate::ui) fn finish_facts(&mut self, f: SessionFacts) {
+        assert!(self.facts_loading, "no read was asked for");
+        *lock(&self.facts_slot) = Some(f);
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn wants_facts(&self) -> bool {
+        self.facts_loading
     }
 }
 
@@ -927,6 +949,11 @@ mod tests {
         let r2 = vec![res("Cloudflare", "1.1.1.1", 20.0, false), res("Google", "8.8.8.8", 30.0, false)];
         assert_eq!(dns_bench_summary(&r2, &["8.8.8.8".into()]), Some(("Cloudflare".into(), 20.0, Some(30.0))));
         assert_eq!(dns_bench_summary(&r2, &["10.0.0.1".into()]).unwrap().2, None);
+        // Switched after the benchmark: the server in use now counts, not the one in use then.
+        assert_eq!(dns_bench_summary(&r, &["1.1.1.1".into()]), Some(("Cloudflare".into(), 20.0, Some(20.0))));
+        // The router was fastest, but Cloudflare is in use now: Warden can't switch to a router.
+        let r3 = vec![res("Current: 192.168.1.1", "192.168.1.1", 5.0, true), res("Google", "8.8.8.8", 20.0, false)];
+        assert_eq!(dns_bench_summary(&r3, &["1.1.1.1".into()]), Some(("Google".into(), 20.0, None)));
         assert_eq!(dns_bench_summary(&[res("Dead", "x", f64::INFINITY, true)], &[]), None);
         assert_eq!(dns_bench_summary(&[], &[]), None);
     }

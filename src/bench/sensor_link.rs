@@ -9,9 +9,11 @@
 //! Lining up (pure, [`window`]):
 //! - The run's window is its capture start plus its length. Without a capture
 //!   time there's nothing to line up with.
-//! - HWiNFO writes local clock time; it's converted with the current UTC
-//!   offset (a daylight-saving change between the run and now shifts it by
-//!   an hour, which the overlap check then usually catches).
+//! - HWiNFO writes local clock time; it's converted with the UTC offset of the
+//!   run's own date ([`run_offset`]), so a daylight-saving change since then
+//!   doesn't matter.
+//! - A log whose dates fit both day/month and month/day is read the way that
+//!   covers the run.
 //! - Logs timed from their own start (CapFrameX) can't be placed in time.
 //! - Then the log has to cover most of the run; a log that misses the run is
 //!   refused, never summarised as if it belonged to it.
@@ -59,13 +61,20 @@ pub struct RunWindow {
     pub len_s: f64,
 }
 
+/// The local UTC offset when the run was captured (now's without a capture time).
+pub fn run_offset(run: Option<RunWindow>) -> i64 {
+    run.map_or_else(crate::civil::local_offset, |r| crate::civil::local_offset_at(r.start as i64))
+}
+
 /// Pure: the log's time span that covers the run, in the log's own time scale.
 /// `offset_s` is the local UTC offset (local = UTC + offset).
 pub fn window(log: &SensorLog, run: Option<RunWindow>, offset_s: i64) -> Result<(f64, f64), String> {
     let Some(run) = run else {
         return Err("This run has no capture time, so the log can't be lined up with it.".into());
     };
-    if log.time_base != TimeBase::LocalClock {
+    // Clock times the log's own zero can stand for.
+    let zeros: &[f64] = if log.time_base == TimeBase::LocalClock { &[0.0] } else { &log.starts };
+    if zeros.is_empty() {
         return Err(
             "This log is timed from its own start, not by the clock, so it can't be lined up with the run.".into()
         );
@@ -74,9 +83,12 @@ pub fn window(log: &SensorLog, run: Option<RunWindow>, offset_s: i64) -> Result<
         return Err("The log has no samples.".into());
     };
     // Local clock stored as if UTC: run start in the same scale.
-    let from = run.start + offset_s as f64;
-    let to = from + run.len_s;
-    let covered = (last.min(to) - first.max(from)).max(0.0);
+    let placed = zeros.iter().map(|zero| {
+        let from = run.start + offset_s as f64 - zero;
+        let to = from + run.len_s;
+        (from, to, (last.min(to) - first.max(from)).max(0.0))
+    });
+    let (from, to, covered) = placed.max_by(|a, b| a.2.total_cmp(&b.2)).unwrap_or_default();
     if run.len_s <= 0.0 || covered / run.len_s < MIN_RUN_COVERAGE {
         return Err(format!(
             "The log doesn't cover this run: it covers {:.0}% of it. Pick the log recorded while this run was \
@@ -191,6 +203,33 @@ mod tests {
         let a = attach_from(&l, "log.csv", Some(run), 3600, false, 1).unwrap();
         assert_eq!(a.scope, Scope::Run);
         assert!(a.summary.samples >= 119 && a.summary.samples <= 121, "{}", a.summary.samples);
+    }
+
+    /// Summer and winter runs both line up, whatever today's offset is.
+    #[test]
+    fn the_offset_is_the_run_dates_own() {
+        for month in [1, 7] {
+            let clock =
+                crate::bench::capture_time::LocalStamp { year: 2026, month, day: 13, hour: 20, minute: 2, second: 0 };
+            let start = crate::bench::capture_time::local_to_utc(clock).unwrap() as f64;
+            let run = RunWindow { start, len_s: 120.0 };
+            let l = log(&format!("13.{month}.2026 20:00"), 600);
+            let (from, _) = window(&l, Some(run), run_offset(Some(run))).unwrap();
+            assert_eq!(from - l.span().unwrap().0, 120.0, "month {month}");
+        }
+    }
+
+    /// 12/05/2026 is 5 December or 12 May: the run says which.
+    #[test]
+    fn an_ambiguous_date_is_read_the_way_that_covers_the_run() {
+        let l = log("12/05/2026 20:00", 600);
+        assert_eq!(l.time_base, TimeBase::SinceStart);
+        for (m, d) in [(12, 5), (5, 12)] {
+            let start = (crate::civil::to_days(2026, m, d) * 86_400 + 20 * 3600 + 120) as f64;
+            assert_eq!(window(&l, Some(RunWindow { start, len_s: 120.0 }), 0), Ok((120.0, 240.0)), "{m}/{d}");
+        }
+        let other = RunWindow { start: local(20, 2), len_s: 120.0 };
+        assert!(window(&l, Some(other), 0).unwrap_err().contains("doesn't cover"));
     }
 
     #[test]

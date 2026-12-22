@@ -19,7 +19,7 @@
 
 // Integrated into the findings separately; until then only the tests use it.
 
-use super::events::{parse, Event, DAYS};
+use super::events::{self, Event, DAYS};
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 use winreg::RegKey;
 
@@ -132,10 +132,6 @@ pub struct Uac {
 /// Most events kept per query.
 pub const EVENT_CAP: usize = 500;
 
-/// Why the boot options aren't read.
-pub const BOOT_OPTIONS_NEED_ADMIN: &str =
-    "Boot options can only be read with bcdedit as administrator, which Warden doesn't run for this check.";
-
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct PendingRestart {
     /// Component Based Servicing (Windows components, cumulative updates).
@@ -191,6 +187,32 @@ impl UpdateResult {
     pub fn date(&self) -> String {
         local_date(&self.time)
     }
+
+    /// Defender's definitions: several a day, each with its version in the title.
+    pub fn defender_definitions(&self) -> bool {
+        self.title.contains("KB2267602") || self.title.contains("Security Intelligence Update")
+    }
+
+    /// A monthly update for Windows itself, which contains every earlier one:
+    /// "2026-09 Cumulative Update for Windows 11 …" or, in current titles,
+    /// "2026-12 Security Update (KB5143579) (26200.10251)". A title without the
+    /// Windows build can be a standalone update, so it isn't one of these.
+    fn windows_cumulative(&self) -> bool {
+        let t = self.title.to_lowercase();
+        let build = t.trim_end().strip_suffix(')').and_then(|s| s.rsplit_once(" (")).is_some_and(|(_, b)| {
+            b.split_once('.').is_some_and(|(major, minor)| {
+                major.len() == 5 && [major, minor].iter().all(|p| p.parse::<u32>().is_ok())
+            })
+        });
+        !t.contains(".net") && (t.contains("cumulative update for windows") || (t.contains(" update (kb") && build))
+    }
+
+    /// Installing `self` also brings what `earlier` would have.
+    pub fn covers(&self, earlier: &UpdateResult) -> bool {
+        self.title == earlier.title
+            || (self.defender_definitions() && earlier.defender_definitions())
+            || (self.windows_cumulative() && earlier.windows_cumulative())
+    }
 }
 
 /// System Protection (System Restore) registry values. None = value absent.
@@ -219,14 +241,32 @@ impl SystemProtection {
     }
 }
 
-/// Boot configuration values (bcdedit). Never read without admin.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct BootOptions {
-    pub use_platform_clock: Option<bool>,
-    /// `useplatformtick`: Microsoft documents it for debugging only; Alchemy
-    /// measured -5.33% FPS on two boots (one PC, 2026).
-    pub use_platform_tick: Option<bool>,
-    pub disable_dynamic_tick: Option<bool>,
+/// How long Windows takes to read its clock, in nanoseconds (the fastest of a
+/// few rounds, so other work on the PC doesn't count). About 30 with the
+/// processor's own timer and 800 or more with the platform timer (HPET), which
+/// `bcdedit /set useplatformclock` forces. The boot option itself can only be
+/// read as administrator; its effect can be measured by anyone.
+fn read_clock_cost() -> Option<u32> {
+    use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    const READS: i64 = 2_000;
+    let mut freq = 0i64;
+    // SAFETY: each call fills the i64 it is given.
+    if unsafe { QueryPerformanceFrequency(&mut freq) } == 0 || freq <= 0 {
+        return None;
+    }
+    let round = || {
+        let (mut first, mut last) = (0i64, 0i64);
+        // SAFETY: as above.
+        unsafe {
+            QueryPerformanceCounter(&mut first);
+            for _ in 0..READS {
+                QueryPerformanceCounter(&mut last);
+            }
+        }
+        (last - first).max(0) as f64 * 1e9 / freq as f64 / READS as f64
+    };
+    let best = (0..5).map(|_| round()).fold(f64::INFINITY, f64::min);
+    Some(best.round() as u32)
 }
 
 /// A DWORD that may be absent (Ok(None) = Windows' default applies).
@@ -260,8 +300,8 @@ pub struct WinHealth {
     pub checks: crate::repair::Saved,
     /// Unix seconds when these readings were taken.
     pub read_at: u64,
-    /// Always Err(BOOT_OPTIONS_NEED_ADMIN) from `read`.
-    pub boot_options: Result<BootOptions, String>,
+    /// Nanoseconds per clock read, see [`read_clock_cost`].
+    pub clock_read_ns: Option<u32>,
     /// Windows Update paused or turned off (0.9.0).
     pub update_hold: Result<UpdateHold, String>,
     /// User Account Control settings (0.9.0).
@@ -269,12 +309,17 @@ pub struct WinHealth {
     /// Windows build and update revision (`CurrentBuild`, `UBR`), for
     /// fixes Microsoft ships in a known cumulative update. None if unread.
     pub os_build: Option<(u32, u32)>,
+    /// `EditionID`: Core (Home), Professional, Enterprise... None if unread.
+    pub os_edition: Option<String>,
     /// IPv6 `DisabledComponents` (0.9.0): absent or 0 is Windows' default.
     pub ipv6_disabled: RegDword,
     /// The system PATH as stored (unexpanded; None if the value is missing).
     pub system_path: Result<Option<String>, String>,
     /// Blocking entries in the hosts file (0.9.0).
     pub hosts: Result<HostsBlocks, String>,
+    /// File version of the disc-burning driver PxHlpa64.sys (0.9.1). None if
+    /// it isn't installed or couldn't be read.
+    pub pxhlpa: Option<[u16; 4]>,
 }
 
 impl WinHealth {
@@ -297,19 +342,38 @@ impl WinHealth {
                 .map(|v| v.iter().filter_map(restore_event).collect()),
             restore_points: read_restore_points(),
             checks: crate::repair::Saved::load(),
-            read_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-            boot_options: Err(BOOT_OPTIONS_NEED_ADMIN.into()),
+            read_at: crate::util::now(),
+            clock_read_ns: read_clock_cost(),
             update_hold: read_update_hold(),
             uac: read_uac(),
             os_build: read_os_build(),
+            os_edition: crate::debloat::probe::read_edition(),
             ipv6_disabled: read_dword(TCPIP6_PARAMETERS, "DisabledComponents"),
             system_path: read_system_path(),
             hosts: read_hosts(),
+            pxhlpa: read_pxhlpa(),
         }
     }
+}
+
+/// The disc-burning driver's version, read from the file itself. It is about
+/// 50 KB; anything over 4 MB isn't that driver.
+fn read_pxhlpa() -> Option<[u16; 4]> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let path = std::path::Path::new(&root).join(r"System32\drivers\PxHlpa64.sys");
+    let size = std::fs::symlink_metadata(&path).ok().filter(|m| m.is_file())?.len();
+    (size <= 4 * 1024 * 1024).then(|| std::fs::read(&path).ok()).flatten().and_then(|b| file_version(&b))
+}
+
+/// The file version in a program file's version resource (VS_FIXEDFILEINFO:
+/// signature 0xFEEF04BD, structure version 1.0, then the file version).
+/// Found by its signature, so nothing is loaded and no version API is needed.
+pub(crate) fn file_version(bytes: &[u8]) -> Option<[u16; 4]> {
+    const HEAD: [u8; 8] = [0xBD, 0x04, 0xEF, 0xFE, 0x00, 0x00, 0x01, 0x00];
+    let at = bytes.windows(HEAD.len()).position(|w| w == HEAD)? + HEAD.len();
+    let word = |i: usize| Some(u16::from_le_bytes([*bytes.get(at + i)?, *bytes.get(at + i + 1)?]));
+    // Two DWORDs, each with its high word last in memory.
+    Some([word(2)?, word(0)?, word(6)?, word(4)?])
 }
 
 fn string_in(key: &RegKey, path: &str, name: &str) -> Result<Option<String>, String> {
@@ -375,7 +439,7 @@ pub(crate) fn is_iso_date(s: &str) -> bool {
 
 fn local_date(time: &str) -> String {
     match crate::history::unix_from_iso_utc(time) {
-        Some(u) => crate::history::format_local_unix(u),
+        Some(u) => crate::civil::local_stamp(u),
         None => time.get(..10).unwrap_or(time).to_string(),
     }
 }
@@ -443,62 +507,10 @@ pub fn update_result(e: &Event) -> Option<UpdateResult> {
     Some(UpdateResult { title: title.to_string(), installed, error: error.map(str::to_string), time: e.time.clone() })
 }
 
-/// Run an XPath query on the System log. Newest first, at most EVENT_CAP.
-fn read_events(channel_name: &str, query: &str) -> Result<Vec<Event>, String> {
-    use windows_sys::Win32::System::EventLog::{
-        EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml,
-        EVT_HANDLE,
-    };
-    let channel: Vec<u16> = channel_name.encode_utf16().chain([0]).collect();
-    let q: Vec<u16> = query.encode_utf16().chain([0]).collect();
-    // SAFETY: valid NUL-terminated strings; session 0 = local.
-    let h = unsafe { EvtQuery(0, channel.as_ptr(), q.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
-    if h == 0 {
-        return Err(format!("Couldn't query the {channel_name} event log ({})", std::io::Error::last_os_error()));
-    }
-    let mut out = Vec::new();
-    let mut buf: Vec<u16> = vec![0; 16 * 1024];
-    let render = |ev: EVT_HANDLE, buf: &mut Vec<u16>, used: &mut u32| {
-        let mut count = 0u32;
-        // SAFETY: buffer of buf.len() u16s; size passed in bytes.
-        let r = unsafe {
-            EvtRender(0, ev, EvtRenderEventXml, (buf.len() * 2) as u32, buf.as_mut_ptr() as *mut _, used, &mut count)
-        };
-        r != 0
-    };
-    'outer: loop {
-        let mut events: [EVT_HANDLE; 32] = [0; 32];
-        let mut got = 0u32;
-        // SAFETY: valid query handle and array of 32 handles.
-        if unsafe { EvtNext(h, 32, events.as_mut_ptr(), 2000, 0, &mut got) } == 0 {
-            break;
-        }
-        for (i, &ev) in events[..got as usize].iter().enumerate() {
-            let mut used = 0u32;
-            let mut ok = render(ev, &mut buf, &mut used);
-            if !ok && (used as usize) / 2 > buf.len() && used < 4 * 1024 * 1024 {
-                buf.resize(used as usize / 2 + 1, 0);
-                ok = render(ev, &mut buf, &mut used);
-            }
-            if ok {
-                let n = (used as usize / 2).min(buf.len());
-                let xml = String::from_utf16_lossy(&buf[..n]);
-                out.extend(parse(xml.trim_end_matches('\0')));
-            }
-            // SAFETY: handle from EvtNext.
-            unsafe { EvtClose(ev) };
-            if out.len() >= EVENT_CAP {
-                for &rest in &events[i + 1..got as usize] {
-                    // SAFETY: remaining handles from EvtNext, not yet closed.
-                    unsafe { EvtClose(rest) };
-                }
-                break 'outer;
-            }
-        }
-    }
-    // SAFETY: handle from EvtQuery.
-    unsafe { EvtClose(h) };
-    Ok(out)
+/// Run an XPath query on an event log. Newest first, at most EVENT_CAP.
+fn read_events(channel: &str, query: &str) -> Result<Vec<Event>, String> {
+    let h = events::open(channel, query).map_err(|e| format!("Couldn't query the {channel} event log ({e})"))?;
+    events::read_all(h, channel, EVENT_CAP)
 }
 
 // ---------------------------------------------------------------------------
@@ -584,14 +596,11 @@ pub fn restore_event(e: &Event) -> Option<RestoreEvent> {
 }
 
 /// A restore point that still exists (WMI `SystemRestore`, admin only).
-#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RestorePoint {
-    #[serde(rename = "Seq")]
     pub sequence: u32,
-    #[serde(rename = "Description", default)]
     pub description: String,
     /// UTC, ISO 8601.
-    #[serde(rename = "Created", default)]
     pub created: String,
 }
 
@@ -607,25 +616,18 @@ const RESTORE_POINTS_WQL: &str = "SELECT SequenceNumber,Description,CreationTime
 
 /// Existing restore points, oldest first. Needs administrator rights (the
 /// SystemRestore class refuses others); Warden never calls it otherwise.
+/// 30 s deadline.
 pub fn read_restore_points() -> Result<Vec<RestorePoint>, String> {
     if !crate::util::is_admin() {
         return Err(RESTORE_POINTS_NEED_ADMIN.into());
     }
-    query_restore_points()
-}
-
-/// The WMI read itself, without the admin check (30 s deadline).
-fn query_restore_points() -> Result<Vec<RestorePoint>, String> {
     let rows = crate::wmi::query(r"root\default", RESTORE_POINTS_WQL, std::time::Duration::from_secs(30))
         .map_err(|e| format!("Windows didn't list the restore points ({e})."))?;
     restore_points_from_rows(&rows)
 }
 
-/// Pure: WMI `SystemRestore` rows as restore points, oldest first. The rows
-/// are turned into the JSON shape the PowerShell read used to produce
-/// (`Seq`, `Description`, `Created` as UTC ISO 8601), so `RestorePoint`
-/// parses them as before. A creation time that can't be read fails the whole
-/// list, as the PowerShell read did.
+/// Pure: WMI `SystemRestore` rows as restore points, oldest first. A number
+/// or creation time that can't be read fails the whole list.
 pub fn restore_points_from_rows(rows: &[crate::wmi::Row]) -> Result<Vec<RestorePoint>, String> {
     let mut points = rows
         .iter()
@@ -633,13 +635,10 @@ pub fn restore_points_from_rows(rows: &[crate::wmi::Row]) -> Result<Vec<RestoreP
             let raw = r.get("CreationTime").and_then(|v| v.as_str()).unwrap_or("");
             let created = cim_datetime_utc(raw)
                 .ok_or_else(|| format!("Unexpected restore point list: unreadable creation time \"{raw}\""))?;
-            let description = r.get("Description").and_then(|v| v.as_str()).unwrap_or("");
-            let shaped = serde_json::json!({
-                "Seq": r.get("SequenceNumber").cloned().unwrap_or(serde_json::Value::Null),
-                "Description": description,
-                "Created": created,
-            });
-            serde_json::from_value::<RestorePoint>(shaped).map_err(|e| format!("Unexpected restore point list: {e}"))
+            let number = r.get("SequenceNumber").cloned().unwrap_or(serde_json::Value::Null);
+            let sequence = serde_json::from_value(number).map_err(|e| format!("Unexpected restore point list: {e}"))?;
+            let description = r.get("Description").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            Ok(RestorePoint { sequence, description, created })
         })
         .collect::<Result<Vec<_>, String>>()?;
     points.sort_by_key(|p| p.sequence);
@@ -663,34 +662,16 @@ pub fn cim_datetime_utc(s: &str) -> Option<String> {
     let (hour, minute, second) = (digits(8, 10)?, digits(10, 12)?, digits(12, 14)?);
     let micros = digits(15, 21)?;
     let offset = digits(22, 25)? * if b[21] == b'-' { -1 } else { 1 };
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    let mdays = match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    if year == 0 || !(1..=12).contains(&month) || day == 0 || day > mdays || hour > 23 || minute > 59 || second > 60 {
+    if year == 0 || !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
-    // Days since 1970-01-01 (Howard Hinnant's days_from_civil).
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    if day == 0 || day > crate::civil::days_in_month(year, month as u32).into() {
+        return None;
+    }
+    let days = crate::civil::to_days(year, month as u32, day as u32);
     let unix = days * 86_400 + hour * 3600 + minute * 60 + second - offset * 60;
-    // Back to a civil date (civil_from_days).
-    let (days, secs) = (unix.div_euclid(86_400), unix.rem_euclid(86_400));
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (y, m, d) = crate::civil::from_days(unix.div_euclid(86_400));
+    let secs = unix.rem_euclid(86_400);
     Some(format!(
         "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:07}Z",
         secs / 3600,
@@ -899,22 +880,39 @@ fn read_system_protection() -> Result<SystemProtection, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe::events::parse;
 
     const RP_8194: &str = "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='System Restore'/><EventID Qualifiers='0'>8194</EventID><TimeCreated SystemTime='2026-12-13T02:47:40.3277663Z'/><Channel>Application</Channel></System><EventData><Data>C:\\WINDOWS\\TiWorker.exe -Embedding</Data><Data>Windows Modules Installer</Data><Binary>00</Binary></EventData></Event>";
 
     #[test]
+    fn a_program_files_version_is_read_from_its_bytes() {
+        // VS_FIXEDFILEINFO as stored: signature, structure version, 3.1.16.9.
+        let mut b = vec![0u8; 100];
+        b.extend([0xBD, 0x04, 0xEF, 0xFE, 0x00, 0x00, 0x01, 0x00]);
+        b.extend([1, 0, 3, 0, 9, 0, 16, 0]);
+        assert_eq!(file_version(&b), Some([3, 1, 16, 9]));
+        assert_eq!(file_version(&b[..b.len() - 1]), None, "cut short");
+        assert_eq!(file_version(b"not a program"), None);
+        assert_eq!(file_version(&[]), None);
+        // A real driver on this PC, the same way.
+        let root = std::env::var("SystemRoot").unwrap();
+        let null = std::fs::read(std::path::Path::new(&root).join(r"System32\drivers\null.sys")).unwrap();
+        assert_eq!(file_version(&null).unwrap()[..2], [10, 0]);
+    }
+
+    #[test]
     fn restore_events_and_points_parse() {
-        let e = crate::probe::events::parse(RP_8194).unwrap();
+        let e = parse(RP_8194).unwrap();
         let r = restore_event(&e).unwrap();
         assert_eq!(r.kind, RestoreEventKind::Created);
         assert_eq!(r.description, "Windows Modules Installer");
         assert!(!r.by_warden());
         assert!(r.unix().is_some());
         let skip = RP_8194.replace(">8194<", ">8216<").replace("Windows Modules Installer", "Warden: Competitive");
-        let r = restore_event(&crate::probe::events::parse(&skip).unwrap()).unwrap();
+        let r = restore_event(&parse(&skip).unwrap()).unwrap();
         assert_eq!(r.kind, RestoreEventKind::Skipped);
         assert!(r.by_warden());
-        assert!(restore_event(&crate::probe::events::parse(&RP_8194.replace(">8194<", ">8193<")).unwrap()).is_none());
+        assert!(restore_event(&parse(&RP_8194.replace(">8194<", ">8193<")).unwrap()).is_none());
         assert!(restore_query().contains("8216"));
         let ev = vec![
             RestoreEvent {
@@ -980,50 +978,6 @@ mod tests {
             "20260230000000.000000+000",
         ] {
             assert_eq!(c(bad), None, "{bad}");
-        }
-    }
-
-    /// Parity with the old PowerShell read (Get-ComputerRestorePoint), kept
-    /// here only for this comparison. Read-only. Run it as administrator to
-    /// compare real lists; unelevated both sides must fail (access denied).
-    /// `cargo test restore_points_parity -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn restore_points_parity() {
-        const OLD_SCRIPT: &str = "$ErrorActionPreference='Stop'; @(Get-ComputerRestorePoint | ForEach-Object { \
-                  [pscustomobject]@{ Seq = [uint32]$_.SequenceNumber; Description = [string]$_.Description; \
-                  Created = $_.ConvertToDateTime($_.CreationTime).ToUniversalTime().ToString('o') } }) | \
-                  ConvertTo-Json -Compress";
-        fn parse_old(json: &str) -> Result<Vec<RestorePoint>, String> {
-            let t = json.trim();
-            if t.is_empty() {
-                return Ok(Vec::new());
-            }
-            if t.starts_with('[') {
-                serde_json::from_str(t).map_err(|e| format!("Unexpected restore point list: {e}"))
-            } else {
-                serde_json::from_str::<RestorePoint>(t)
-                    .map(|p| vec![p])
-                    .map_err(|e| format!("Unexpected restore point list: {e}"))
-            }
-        }
-        let old = crate::util::powershell_timeout(OLD_SCRIPT, std::time::Duration::from_secs(30))
-            .and_then(|out| parse_old(&out));
-        let new = query_restore_points();
-        println!("admin: {}", crate::util::is_admin());
-        println!("old (PowerShell): {old:?}");
-        println!("new (WMI):        {new:?}");
-        match (&old, &new) {
-            // The old list came back in WMI's order; the new one is sorted
-            // by sequence number (oldest first, as documented).
-            (Ok(o), Ok(n)) => {
-                let mut o = o.clone();
-                o.sort_by_key(|p| p.sequence);
-                assert_eq!(&o, n);
-            }
-            // Error texts differ (PowerShell's vs WMI's); both must fail.
-            (Err(_), Err(_)) => {}
-            _ => panic!("one side failed and the other didn't"),
         }
     }
 
@@ -1134,6 +1088,7 @@ mod tests {
         println!("Win32PrioritySeparation: {:?}", h.priority_separation);
         println!("SystemResponsiveness: {:?}", h.system_responsiveness);
         println!("GlobalTimerResolutionRequests: {:?}", h.global_timer_resolution);
-        println!("boot options: {:?}", h.boot_options);
+        println!("clock read: {:?} ns", h.clock_read_ns);
+        assert!(h.clock_read_ns.is_some_and(|ns| (1..100_000).contains(&ns)));
     }
 }

@@ -25,6 +25,12 @@ use super::model::{
 };
 use crate::ident::{self, Sha256};
 
+/// Frame types counted by name for one application, and the bytes kept of a
+/// name (real files have a handful of short ones); the rest count as other.
+const MAX_FRAME_TYPES: usize = 16;
+const MAX_TYPE_BYTES: usize = 64;
+const OTHER_TYPES: &str = "(other)";
+
 /// Largest read between two cancel checks.
 pub const READ_CHUNK: usize = 64 * 1024;
 
@@ -563,25 +569,29 @@ pub enum Cell {
     TooLarge,
 }
 
-/// Classify one cell. With `decimal_comma` (semicolon-delimited files), a
-/// value like `16,67` with no `.` is read as 16.67.
+/// A number as written. With `decimal_comma` (semicolon- or tab-delimited
+/// files), a value like `16,67` with no `.` is read as 16.67.
+fn parse_number(text: &str, decimal_comma: bool) -> Option<f64> {
+    if decimal_comma && text.contains(',') && !text.contains('.') {
+        text.replacen(',', ".", 1).parse().ok()
+    } else {
+        text.parse().ok()
+    }
+}
+
+/// Classify one cell (see [`parse_number`] for `decimal_comma`).
 pub fn parse_cell(raw: &[u8], decimal_comma: bool) -> Cell {
     let s = raw.trim_ascii();
     if s.is_empty() || s.eq_ignore_ascii_case(b"NA") || s.eq_ignore_ascii_case(b"N/A") {
         return Cell::Unavailable;
     }
     let Ok(text) = std::str::from_utf8(s) else { return Cell::NonNumeric };
-    let parsed = if decimal_comma && text.contains(',') && !text.contains('.') {
-        text.replacen(',', ".", 1).parse::<f64>()
-    } else {
-        text.parse::<f64>()
-    };
-    match parsed {
-        Err(_) => Cell::NonNumeric,
-        Ok(v) if !v.is_finite() => Cell::NonFinite,
-        Ok(v) if v <= 0.0 => Cell::NonPositive,
-        Ok(v) if v > MAX_FRAME_MS => Cell::TooLarge,
-        Ok(v) => Cell::Value(v),
+    match parse_number(text, decimal_comma) {
+        None => Cell::NonNumeric,
+        Some(v) if !v.is_finite() => Cell::NonFinite,
+        Some(v) if v <= 0.0 => Cell::NonPositive,
+        Some(v) if v > MAX_FRAME_MS => Cell::TooLarge,
+        Some(v) => Cell::Value(v),
     }
 }
 
@@ -692,7 +702,7 @@ fn parse_stream<R: Read>(src: R, keep_exact: bool) -> Result<ParsedFile, ParseEr
     // (column, factor to seconds)
     let col_time =
         idx.get(&Role::TimeSeconds).map(|i| (*i, 1.0)).or_else(|| idx.get(&Role::TimeMs).map(|i| (*i, 0.001)));
-    let decimal_comma = delimiter == b';';
+    let decimal_comma = delimiter != b',';
     let ncols = columns.len();
 
     let mut rdr = csv::ReaderBuilder::new()
@@ -786,11 +796,13 @@ fn parse_stream<R: Read>(src: R, keep_exact: bool) -> Result<ParsedFile, ParseEr
             if v.eq_ignore_ascii_case(b"Application") {
                 g.app_frames += 1;
             } else {
-                *g.other_types.entry(String::from_utf8_lossy(v).into_owned()).or_default() += 1;
+                let name = String::from_utf8_lossy(&v[..v.len().min(MAX_TYPE_BYTES)]).into_owned();
+                let room = g.other_types.len() < MAX_FRAME_TYPES || g.other_types.contains_key(&name);
+                *g.other_types.entry(if room { name } else { OTHER_TYPES.into() }).or_default() += 1;
             }
         }
         if let Some((i, factor)) = col_time {
-            if let Ok(t) = std::str::from_utf8(rec[i].trim_ascii()).unwrap_or("").parse::<f64>() {
+            if let Some(t) = parse_number(std::str::from_utf8(rec[i].trim_ascii()).unwrap_or(""), decimal_comma) {
                 if t.is_finite() {
                     let t = t * factor;
                     if g.first_t.is_none() {
@@ -932,13 +944,23 @@ impl ParsedFile {
     /// Check the import rules for one application entry: more than 5 % of the
     /// primary series invalid, or fewer than 2 valid frames, fails.
     pub fn check_app(&self, i: usize) -> Result<(), String> {
+        if self.apps.is_empty() && self.malformed_rows > 0 {
+            return Err("No row in this file has as many columns as its header, so it can't be read. Export it again \
+                        from the capture tool, without editing it."
+                .into());
+        }
         let Some(app) = self.apps.get(i) else { return Err("No such application in the file.".into()) };
-        let generated: Vec<String> = app
+        let mut generated: Vec<String> = app
             .frame_types
             .iter()
             .filter(|(t, _)| !t.eq_ignore_ascii_case("Application"))
             .map(|(t, n)| format!("{} × \"{t}\"", super::metrics::fmt_count(*n)))
             .collect();
+        if generated.len() > 4 {
+            let more = generated.len() - 4;
+            generated.truncate(4);
+            generated.push(format!("{more} more"));
+        }
         if !generated.is_empty() {
             // Generated (e.g. frame-generation) frames are never mixed silently
             // with application frames; how to treat them is not decided yet.
@@ -958,7 +980,7 @@ impl ParsedFile {
         let bad = s.invalid.total();
         if valid < MIN_FRAMES as u64 {
             return Err(format!(
-                "Only {valid} valid {kind} value(s) for {} (at least {MIN_FRAMES} are needed). Invalid values: {}; unavailable: {}.",
+                "Only {valid} valid {kind} values for {} (at least {MIN_FRAMES} are needed). Invalid values: {}; unavailable: {}.",
                 app.label,
                 invalid_summary(&s.invalid),
                 s.unavailable
@@ -1131,6 +1153,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn made_up_frame_types_stay_bounded() {
+        let mut csv = String::from("Application,ProcessID,SwapChainAddress,PresentRuntime,FrameType,FrameTime\n");
+        for i in 0..200 {
+            csv += &format!("game.exe,1,0x1,DXGI,{}{i},16.6\n", "x".repeat(500));
+        }
+        for i in 0..200 {
+            csv += &format!("game.exe,1,0x1,DXGI,T{i},16.6\n");
+        }
+        let f = parse_str(&csv).unwrap();
+        let types = &f.apps[0].frame_types;
+        assert!(types.len() <= MAX_FRAME_TYPES + 1, "{}", types.len());
+        assert!(types.iter().all(|(t, _)| t.len() <= MAX_TYPE_BYTES));
+        assert_eq!(types.iter().map(|(_, n)| n).sum::<u64>(), 400, "every row is still counted");
+        assert!(f.check_app(0).unwrap_err().len() < 1000);
+    }
+
+    #[test]
     fn unsupported_and_missing_columns() {
         let e = parse_fixture("SYNTHETIC-unsupported.csv").unwrap_err().to_string();
         assert!(e.starts_with("Unsupported file"), "{e}");
@@ -1254,6 +1293,22 @@ pub(crate) mod tests {
         assert_eq!(sniff_delimiter("abc"), None);
     }
 
+    /// A PresentMon file saved again by Excel on a PC that writes decimal
+    /// commas: the timestamps are read too, so the run has a capture time.
+    #[test]
+    fn decimal_commas_are_read_in_timestamps_and_tab_files() {
+        for sep in [";", "\t"] {
+            let s = "Application|TimeInMs|MsBetweenPresents\ng.exe|2,5|16,5\ng.exe|2002,5|17,5\n".replace('|', sep);
+            let mut f = parse_str(&s).unwrap();
+            assert_eq!(f.apps[0].series[0].frames, vec![16.5, 17.5], "{sep:?}");
+            assert_eq!(f.apps[0].first_t_s, Some(0.0025), "{sep:?}");
+            assert_eq!(f.apps[0].timestamp_span_s, Some(2.0), "{sep:?}");
+            f.file_name = "PresentMon-2026-12-12T085948.csv".into();
+            let (session, _) = crate::bench::take_session(&mut f, 0, crate::ident::Uuid::new_v4().unwrap(), 1).unwrap();
+            assert!(session.meta.captured_at.is_some(), "{sep:?}");
+        }
+    }
+
     #[test]
     fn encodings() {
         let base = parse_fixture("SYNTHETIC-presentmon1.csv").unwrap();
@@ -1325,6 +1380,9 @@ pub(crate) mod tests {
     fn truncated_last_line() {
         let f = parse_fixture("SYNTHETIC-truncated.csv").unwrap();
         assert_eq!(f.malformed_rows, 1);
+        // Every row broken: said, instead of a missing application.
+        let e = parse_str("Application,ProcessID,MsBetweenPresents\na\nb\n").unwrap().check_app(0).unwrap_err();
+        assert!(e.contains("as many columns as its header"), "{e}");
         assert_eq!(f.data_rows, 25);
         assert_eq!(series(&f.apps[0], MeasurementKind::PresentInterval).frames.len(), 24);
         assert!(f.check_app(0).is_ok(), "1 of 25 rows is under 5 %");

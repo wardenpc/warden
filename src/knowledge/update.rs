@@ -126,22 +126,9 @@ fn with_slash(base: &str) -> String {
 // Dates
 // ---------------------------------------------------------------------------
 
-pub fn now_unix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 /// "YYYY-MM-DD" (UTC) for a Unix time.
 pub fn date(unix: u64) -> String {
-    // Howard Hinnant's days-to-civil algorithm.
-    let z = (unix / DAY) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let (y, m, d) = crate::civil::from_days((unix / DAY) as i64);
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -346,7 +333,7 @@ pub fn status_text(enabled: bool) -> String {
         Status::Checking => "Checking for a newer catalogue…".to_string(),
         Status::Done { at, text } => format!("Last check {}: {text}", date(*at)),
     };
-    match stale_note(&super::catalogue::active(), &date(now_unix())) {
+    match stale_note(&super::catalogue::active(), &date(crate::util::now())) {
         Some(note) => format!("{line} {note}"),
         None => line,
     }
@@ -403,7 +390,7 @@ fn run(enabled: bool) {
         }
     }
     let Some((base, allow_loopback_http)) = base_url() else { return };
-    let now = now_unix();
+    let now = crate::util::now();
     if !enabled || !due(load_state(&root).last_check, now) {
         return;
     }

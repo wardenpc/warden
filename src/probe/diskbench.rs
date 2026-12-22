@@ -67,7 +67,6 @@ impl Drop for Running {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BenchResult {
     pub letter: String,
-    pub file_bytes: u64,
     pub seq_write_mbs: f64,
     pub seq_read_mbs: f64,
     pub rand_qd1_iops: f64,
@@ -129,18 +128,13 @@ impl Drop for Handle {
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
 
-fn wide(p: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    p.as_os_str().encode_wide().chain([0]).collect()
-}
-
 fn open(path: &Path, create: bool) -> Result<Handle, String> {
     use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_NO_BUFFERING,
         FILE_FLAG_WRITE_THROUGH, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
-    let w = wide(path);
+    let w = crate::safe_fs::wide(path);
     let mut flags = FILE_FLAG_NO_BUFFERING | FILE_FLAG_WRITE_THROUGH;
     let (access, disposition) = if create {
         flags |= FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_TEMPORARY;
@@ -348,11 +342,18 @@ fn finish_folder(dir: &Path, record: &Path) {
     }
 }
 
+/// Is `path` on the drive `letter` ("C:")? The temporary folder can be moved
+/// to another drive, and then a file there would measure that one instead.
+fn on_drive(path: &Path, letter: &str) -> bool {
+    path.to_string_lossy().get(..2).is_some_and(|d| d.eq_ignore_ascii_case(letter.trim_end_matches('\\')))
+}
+
 /// Run the test on the volume `letter`. Blocking (about 25 s at most).
 pub fn run(letter: &str, system: bool) -> Result<BenchResult, String> {
     let _running = Running::start(); // dropped last: after the folder is removed
-    if system {
-        return run_at(&std::env::temp_dir().join(test_file_name()), letter);
+    let temp = std::env::temp_dir();
+    if system && on_drive(&temp, letter) {
+        return run_at(&temp.join(test_file_name()), letter);
     }
     let record = record_file();
     let dir = PathBuf::from(format!(r"{letter}\{FOLDER}"));
@@ -435,8 +436,24 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
     if handles.len() != PARALLEL {
         return Err("Couldn't open the test file for the parallel test".into());
     }
+    let parallel = parallel_reads(&handles, blocks);
+    drop(handles);
+    drop(main); // deletes the file
+    if cancelled() {
+        return Err(STOPPED.into());
+    }
+    let rand_qd32_iops = parallel.ok_or("Reading the test file failed")?;
+
+    Ok(BenchResult { letter: letter.into(), seq_write_mbs, seq_read_mbs, rand_qd1_iops, rand_qd1_us, rand_qd32_iops })
+}
+
+/// Random 4 KB reads per second over the first `blocks` blocks, one thread per
+/// handle. None when a read failed (a drive that dropped out isn't a slow drive).
+fn parallel_reads(handles: &[Handle], blocks: u64) -> Option<f64> {
+    let failed = AtomicBool::new(false);
     let t = Instant::now();
     let total: u64 = std::thread::scope(|s| {
+        let failed = &failed;
         let joins: Vec<_> = handles
             .iter()
             .enumerate()
@@ -445,11 +462,15 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
                     let mut b = Aligned::new(SMALL);
                     let mut r = Rng(0x2545_F491_4F6C_DD1D ^ ((i as u64 + 1) * 0x9E37));
                     let mut k = 0u64;
-                    while t.elapsed() < RANDOM_CAP && !cancelled() {
+                    while t.elapsed() < RANDOM_CAP {
                         if !io(h, b.as_mut(), (r.next() % blocks) * SMALL as u64, false) {
+                            failed.store(true, Ordering::Relaxed);
                             break;
                         }
                         k += 1;
+                        if cancelled() || failed.load(Ordering::Relaxed) {
+                            break;
+                        }
                     }
                     k
                 })
@@ -457,22 +478,8 @@ fn run_at(path: &Path, letter: &str) -> Result<BenchResult, String> {
             .collect();
         joins.into_iter().map(|j| j.join().unwrap_or(0)).sum()
     });
-    let rand_qd32_iops = total as f64 / t.elapsed().as_secs_f64();
-    drop(handles);
-    drop(main); // deletes the file
-    if cancelled() {
-        return Err(STOPPED.into());
-    }
-
-    Ok(BenchResult {
-        letter: letter.into(),
-        file_bytes: written,
-        seq_write_mbs,
-        seq_read_mbs,
-        rand_qd1_iops,
-        rand_qd1_us,
-        rand_qd32_iops,
-    })
+    let iops = total as f64 / t.elapsed().as_secs_f64();
+    (!failed.into_inner()).then_some(iops)
 }
 
 /// Plain reading of a result for the drive's type ("NVMe SSD", "SATA SSD", "HDD").
@@ -562,6 +569,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Reads that fail in the 32-at-once part are an error, not a low number.
+    #[test]
+    fn a_failed_parallel_read_gives_no_result() {
+        let dir = scratch("parallel");
+        let path = dir.join("test.tmp");
+        let main = open(&path, true).unwrap();
+        assert!(io(&main, Aligned::new(BLOCK).as_mut(), 0, true));
+        let handles: Vec<Handle> = (0..4).map(|_| open(&path, false).unwrap()).collect();
+        // Nearly every block asked for lies past the end of the 1 MB file.
+        assert_eq!(parallel_reads(&handles, 1 << 30), None);
+        drop(handles);
+        drop(main);
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_temporary_folder_is_used_only_on_the_tested_drive() {
+        assert!(on_drive(Path::new(r"C:\Users\a\AppData\Local\Temp"), "C:"));
+        assert!(on_drive(Path::new(r"c:\temp"), r"C:\"));
+        assert!(!on_drive(Path::new(r"D:\Temp"), "C:"), "TEMP moved to another drive");
+        assert!(!on_drive(Path::new(r"\\server\temp"), "C:"));
+        assert!(!on_drive(Path::new(""), "C:"));
     }
 
     #[test]
@@ -721,7 +752,9 @@ mod tests {
             CANCEL.store(true, Ordering::SeqCst);
             let t = Instant::now();
             let r = run_at(&path, "C:");
-            assert!(t.elapsed() < Duration::from_secs(2));
+            // Nothing is written first. A full run takes about 25 s; a busy
+            // PC alone can take a few to create the file.
+            assert!(t.elapsed() < Duration::from_secs(10));
             r
         };
         assert_eq!(r, Err(STOPPED.to_string()));

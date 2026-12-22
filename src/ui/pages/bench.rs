@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Margin, RichText, Ui};
@@ -23,9 +23,11 @@ use super::display::{kv_sheet, kv_sheet_from, list_block, list_header, Kv};
 use crate::bench::metrics::{self, fmt_count, Analysis, GraphIndex, Histogram};
 use crate::bench::model::{Avail, Dropped, InvalidCounts, MeasurementKind, SessionMeta, SourceFormat};
 use crate::bench::parse::{self, ImportControl, ParseError, ParsedFile};
+use crate::bench::scenario;
 use crate::bench::store::{self, Extras, Library};
 use crate::bench::take_session;
 use crate::ident::Uuid;
+use crate::util::lock;
 
 /// Spike rows listed under the graph (the graph marks all of them).
 const SPIKE_LIST_MAX: usize = 200;
@@ -46,8 +48,12 @@ const METRICS_TWO_COLUMN_WIDTH: f32 = 1040.0;
 
 #[derive(Default)]
 struct LibSlot {
+    /// Counts reloads, so a slower, older one never replaces a newer one.
+    gen: u64,
     loading: bool,
     lib: Option<Result<Library, String>>,
+    /// The sessions for Scenario history (see `scenario::own_setups`).
+    scenario: Vec<SessionMeta>,
 }
 
 enum ImportPhase {
@@ -159,19 +165,11 @@ impl Default for BenchState {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 // ---------------------------------------------------------------------------
 // Workers
 // ---------------------------------------------------------------------------
 
-fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+pub(super) fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new().name(name.into()).spawn(f).is_ok()
 }
 
@@ -190,7 +188,7 @@ fn finish_import(base: &std::path::Path, mut file: ParsedFile, app: usize) -> Im
         Ok(id) => id,
         Err(e) => return ImportPhase::Failed(format!("Could not create a session id: {e}")),
     };
-    let (mut session, extras) = match take_session(&mut file, app, id, now_secs()) {
+    let (mut session, extras) = match take_session(&mut file, app, id, crate::util::now()) {
         Ok(s) => s,
         Err(e) => return ImportPhase::Failed(e),
     };
@@ -237,6 +235,11 @@ impl WardenApp {
         lock(&self.benchp.lib).lib.as_ref().and_then(|r| r.as_ref().ok()).map(|l| l.sessions.clone())
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn bench_set_sessions(&mut self, sessions: Vec<SessionMeta>) {
+        lock(&self.benchp.lib).lib = Some(Ok(Library { sessions, read_only: None, notes: Vec::new() }));
+    }
+
     fn bench_base(&mut self) -> PathBuf {
         self.benchp.base.get_or_insert_with(|| store::bench_dir(&crate::util::data_dir())).clone()
     }
@@ -245,23 +248,39 @@ impl WardenApp {
         if crate::ui::READS_OFF {
             return;
         }
-        {
+        let gen = {
             let mut s = lock(&self.benchp.lib);
             if s.loading {
                 return;
             }
             s.loading = true;
-        }
+            s.gen += 1;
+            s.gen
+        };
         let base = self.bench_base();
         let slot = Arc::clone(&self.benchp.lib);
         let ctx = self.ctx.clone();
         let ok = spawn("warden-bench-list", move || {
             let r = std::panic::catch_unwind(|| store::load_library(&base))
                 .unwrap_or_else(|_| Err("Reading the benchmark list failed unexpectedly.".into()));
+            let sessions = r.as_ref().map(|l| l.sessions.clone()).unwrap_or_default();
             {
                 let mut s = lock(&slot);
                 s.lib = Some(r);
                 s.loading = false;
+            }
+            ctx.request_repaint();
+            // After the list is shown: this also reads Windows' update history.
+            let own = if scenario::scenarios(&sessions).is_empty() {
+                Vec::new()
+            } else {
+                scenario::own_setups(&sessions, &super::compare::recorded_changes())
+            };
+            {
+                let mut s = lock(&slot);
+                if s.gen == gen {
+                    s.scenario = own;
+                }
             }
             ctx.request_repaint();
         });
@@ -295,7 +314,8 @@ impl WardenApp {
     }
 
     fn bench_select(&mut self, id: Uuid) {
-        if self.benchp.selected == Some(id) && lock(&self.benchp.detail).data.is_some() {
+        // A session that failed to load is read again when it's clicked.
+        if self.benchp.selected == Some(id) && matches!(lock(&self.benchp.detail).data, Some(Ok(_))) {
             return;
         }
         self.benchp.selected = Some(id);
@@ -510,9 +530,8 @@ impl WardenApp {
         self.autobench_card(ui);
         self.bench_import_card(ui);
         self.bench_list_card(ui);
-        if let Some(s) = self.bench_sessions() {
-            self.scenario_card(ui, &s);
-        }
+        let sessions = lock(&self.benchp.lib).scenario.clone();
+        self.scenario_card(ui, &sessions);
         self.bench_compare_card(ui);
         self.bench_detail(ui);
     }
@@ -773,7 +792,7 @@ impl WardenApp {
                                 let app = m.application.as_deref().unwrap_or("n/a");
                                 let app =
                                     if m.game.is_empty() { app.to_string() } else { format!("{} · {app}", m.game) };
-                                let imported = format_local(m.imported_at);
+                                let imported = crate::civil::local_stamp(m.imported_at);
                                 let avg = list_avg(m);
                                 table::row(ui, &w, 28.0, |c, ui| match c {
                                     0 => {
@@ -883,11 +902,11 @@ impl WardenApp {
         let editing = self.benchp.edit.as_ref().map(|e| e.id == m.id).unwrap_or(false);
         let saving = self.benchp.saving_edit;
         card(ui, t, |ui| {
-            header_row(
+            widgets::list_row(
                 ui,
                 |ui| {
                     let title = if m.title.is_empty() { "Untitled session" } else { m.title.as_str() };
-                    ui.add(egui::Label::new(widgets::title_text(t, title)).truncate());
+                    widgets::user_name(ui, widgets::title_text(t, title), 0.75);
                     widgets::tag(ui, t, m.format.label());
                 },
                 |ui| {
@@ -912,6 +931,7 @@ impl WardenApp {
                         key(ui, "Title");
                         ui.add(
                             egui::TextEdit::singleline(&mut e.title)
+                                .char_limit(260)
                                 .desired_width(360.0)
                                 .margin(Margin::symmetric(8, 6)),
                         );
@@ -919,6 +939,7 @@ impl WardenApp {
                         key(ui, "Game");
                         ui.add(
                             egui::TextEdit::singleline(&mut e.game)
+                                .char_limit(260)
                                 .hint_text("Your own label")
                                 .desired_width(360.0)
                                 .margin(Margin::symmetric(8, 6)),
@@ -951,11 +972,11 @@ impl WardenApp {
                     data.extras.app_label.clone()
                 };
                 row("Application (from file)", app);
-                row("Imported", format_local(m.imported_at));
+                row("Imported", crate::civil::local_stamp(m.imported_at));
                 row(
                     "Captured",
                     match m.captured_at {
-                        Some(c) => format!("{} (from the file name)", format_local(c)),
+                        Some(c) => format!("{} (from the file name)", crate::civil::local_stamp(c)),
                         None => "unknown (the file has no clock times and its name has none Warden reads)".into(),
                     },
                 );
@@ -963,11 +984,7 @@ impl WardenApp {
                     row("Timestamp span (reference)", format!("{span:.2} s"));
                 }
                 row("Dropped frames", dropped_text(m.dropped));
-                if !data.extras.frame_types.is_empty() {
-                    let ft: Vec<String> =
-                        data.extras.frame_types.iter().map(|(k, n)| format!("{k}: {}", fmt_count(*n))).collect();
-                    row("Frame types", ft.join(", "));
-                }
+                row("Frame types", frame_types_text(&data.extras.frame_types));
                 if data.extras.skipped_rows > 0 {
                     row("Rows skipped", format!("{} (wrong number of fields)", fmt_count(data.extras.skipped_rows)));
                 }
@@ -1117,34 +1134,41 @@ impl WardenApp {
                     .id_salt(("bench_spikes", data.meta.id.to_string(), idx))
                     .default_open(false)
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical().max_height(180.0).id_salt("bench_spike_scroll").show(ui, |ui| {
-                            egui::Grid::new("bench_spike_grid").num_columns(4).spacing([18.0, 2.0]).show(ui, |ui| {
-                                for h in ["Frame", "Time", "Frame time", ""] {
-                                    widgets::column_header(ui, t, h);
-                                }
-                                ui.end_row();
-                                for (k, &fi) in spikes.indices.iter().enumerate().take(SPIKE_LIST_MAX) {
-                                    let at = sv.spike_times.get(k).copied().unwrap_or(0.0);
-                                    ui.label(RichText::new(fmt_count(fi as u64 + 1)).color(t.text_muted));
-                                    ui.label(RichText::new(format!("{at:.2} s")).color(t.text_muted));
-                                    ui.label(RichText::new(format!("{:.2} ms", sv.frames[fi])).color(t.text));
-                                    if ui.add(widgets::small_button(t, "Show", t.text)).clicked() {
-                                        jump_req = Some(at);
-                                    }
-                                    ui.end_row();
+                        egui::ScrollArea::vertical()
+                            .max_height(180.0)
+                            .auto_shrink([false, true])
+                            .id_salt("bench_spike_scroll")
+                            .show(ui, |ui| {
+                                egui::Grid::new("bench_spike_grid").num_columns(4).spacing([18.0, 2.0]).show(
+                                    ui,
+                                    |ui| {
+                                        for h in ["Frame", "Time", "Frame time", ""] {
+                                            widgets::column_header(ui, t, h);
+                                        }
+                                        ui.end_row();
+                                        for (k, &fi) in spikes.indices.iter().enumerate().take(SPIKE_LIST_MAX) {
+                                            let at = sv.spike_times.get(k).copied().unwrap_or(0.0);
+                                            ui.label(RichText::new(fmt_count(fi as u64 + 1)).color(t.text_muted));
+                                            ui.label(RichText::new(format!("{at:.2} s")).color(t.text_muted));
+                                            ui.label(RichText::new(format!("{:.2} ms", sv.frames[fi])).color(t.text));
+                                            if ui.add(widgets::small_button(t, "Show", t.text)).clicked() {
+                                                jump_req = Some(at);
+                                            }
+                                            ui.end_row();
+                                        }
+                                    },
+                                );
+                                if spikes.indices.len() > SPIKE_LIST_MAX {
+                                    widgets::note(
+                                        ui,
+                                        t,
+                                        format!(
+                                            "First {SPIKE_LIST_MAX} of {} listed. All are marked on the graph.",
+                                            fmt_count(spikes.indices.len() as u64)
+                                        ),
+                                    );
                                 }
                             });
-                            if spikes.indices.len() > SPIKE_LIST_MAX {
-                                widgets::note(
-                                    ui,
-                                    t,
-                                    format!(
-                                        "First {SPIKE_LIST_MAX} of {} listed. All are marked on the graph.",
-                                        fmt_count(spikes.indices.len() as u64)
-                                    ),
-                                );
-                            }
-                        });
                     });
             }
         });
@@ -1220,6 +1244,14 @@ fn dropped_text(d: Dropped) -> String {
         Dropped::NotReported => "not reported by this file".into(),
         Dropped::Reported(n) => format!("{} (marked Dropped in the file)", fmt_count(n)),
     }
+}
+
+/// Rows per `FrameType` value; no values means the file has no such column.
+fn frame_types_text(types: &[(String, u64)]) -> String {
+    if types.is_empty() {
+        return crate::bench::compare::NO_FRAME_TYPES.into();
+    }
+    types.iter().map(|(k, n)| format!("{k}: {}", fmt_count(*n))).collect::<Vec<_>>().join(", ")
 }
 
 /// Average FPS of the default (most preferred) series, from the index only.
@@ -1424,60 +1456,6 @@ fn histogram_card(ui: &mut Ui, t: &Theme, h: &Histogram, kind: Option<Measuremen
     });
 }
 
-// ---------------------------------------------------------------------------
-// Local time (same approach as the History page)
-// ---------------------------------------------------------------------------
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
-}
-
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = m as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Current local offset from UTC (s), rounded to 15 minutes.
-pub(super) fn local_offset_secs() -> i64 {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-    let secs = |st: &SYSTEMTIME| {
-        days_from_civil(st.wYear as i64, st.wMonth as u32, st.wDay as u32) * 86_400
-            + st.wHour as i64 * 3600
-            + st.wMinute as i64 * 60
-            + st.wSecond as i64
-    };
-    // SAFETY: plain out-structs filled by the OS.
-    let (l, u) = unsafe {
-        let mut l: SYSTEMTIME = std::mem::zeroed();
-        let mut u: SYSTEMTIME = std::mem::zeroed();
-        GetLocalTime(&mut l);
-        GetSystemTime(&mut u);
-        (l, u)
-    };
-    ((secs(&l) - secs(&u)) as f64 / 900.0).round() as i64 * 900
-}
-
-pub(super) fn format_local(secs: u64) -> String {
-    let t = secs as i64 + local_offset_secs();
-    let (y, mo, d) = civil_from_days(t.div_euclid(86_400));
-    let rem = t.rem_euclid(86_400);
-    format!("{y:04}-{mo:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1495,6 +1473,8 @@ mod tests {
         );
         assert_eq!(avail(&Avail::Value(59.96), fps).0, "60.0 FPS");
         assert_eq!(ms(16.666), "16.67 ms");
+        assert_eq!(frame_types_text(&[]), "This file doesn't say whether any frames were generated.");
+        assert_eq!(frame_types_text(&[("Application".into(), 1234)]), "Application: 1,234");
     }
 
     #[test]
@@ -1509,11 +1489,5 @@ mod tests {
         assert_eq!(list_avg(&m), "100.0 · present interval");
         m.series.clear();
         assert_eq!(list_avg(&m), "n/a");
-    }
-
-    #[test]
-    fn dates() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_434), (2025, 12, 12));
     }
 }

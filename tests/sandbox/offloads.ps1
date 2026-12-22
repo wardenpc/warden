@@ -161,14 +161,16 @@ Check 'every value and type exactly as before Warden' ($end -eq $before) $end
 Section '4. A failed adapter restart is rolled back (apply, then revert)'
 # The test binary makes the first restart of each step report a failure
 # (test-only stand-in); the rollback writes and the second restart are real.
+# Then again with the adapter really turned off by the failed restart: Warden
+# has to turn it on again.
 if ($end -eq $before) {
     $p = Start-Process -FilePath $Tests -ArgumentList 'corrections::offload_tests::e2e_offloads_restart_failure_in_sandbox', '--exact', '--ignored', '--nocapture', '--test-threads=1' `
         -RedirectStandardOutput "$Out\offloads-rollback.txt" -RedirectStandardError "$Out\offloads-rollback-err.txt" -PassThru -NoNewWindow
-    if (-not $p.WaitForExit(300000)) { try { $p.Kill() } catch {}; Log '- rollback test process timed out' }
+    if (-not $p.WaitForExit(900000)) { try { $p.Kill() } catch {}; Log '- rollback test process timed out' }
     $t = (Get-Content "$Out\offloads-rollback.txt" -Raw) + (Get-Content "$Out\offloads-rollback-err.txt" -Raw)
     Check 'rollback e2e test passed' (($t -match 'test result: ok\. 1 passed') -and ($t -match 'E2E OFFLOADS ROLLBACK PASS')) (($t -split "`n" | Where-Object { $_ -match '^test result|panicked' }) -join ' / ')
     # The first line follows libtest's "test <name> ... " on the same line.
-    foreach ($l in ($t -split "`r?`n" | Where-Object { $_ -match '(^|\.\.\. )(RBAPPLY|RBREVERT) ' })) { Log "  - ``$(($l -replace '^.*?\.\.\. ', '').Trim())``" }
+    foreach ($l in ($t -split "`r?`n" | Where-Object { $_ -match '(^|\.\.\. )(RBAPPLY|RBREVERT|RBLINK|RBOFFAPPLY|RBOFFREVERT) ' })) { Log "  - ``$(($l -replace '^.*?\.\.\. ', '').Trim())``" }
     $a = Online
     Check 'adapter up after the rollback steps' ($null -ne $a)
     $end2 = Raw $Key

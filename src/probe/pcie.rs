@@ -134,10 +134,6 @@ const PARENT: DEVPROPKEY = key(
 const FRIENDLY_NAME: DEVPROPKEY = key(DEVICE_BASE, 14);
 const DEVICE_NAME: DEVPROPKEY = key(NAME, 10);
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-
 /// Raw property bytes, or None.
 fn prop(devinst: u32, k: &DEVPROPKEY) -> Option<Vec<u8>> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Get_DevNode_PropertyW;
@@ -169,7 +165,7 @@ fn prop_strings(devinst: u32, k: &DEVPROPKEY) -> Vec<String> {
 
 fn locate(instance_id: &str) -> Option<u32> {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Locate_DevNodeW;
-    let id = wide(instance_id);
+    let id = crate::util::wide(instance_id);
     let mut dn = 0u32;
     // SAFETY: valid NUL-terminated id; flag 0 = present devices only.
     (unsafe { CM_Locate_DevNodeW(&mut dn, id.as_ptr(), 0) } == 0).then_some(dn)
@@ -192,7 +188,7 @@ fn pci_instance_ids() -> Result<Vec<String>, String> {
         CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW, CM_GETIDLIST_FILTER_ENUMERATOR,
         CM_GETIDLIST_FILTER_PRESENT,
     };
-    let filter = wide("PCI");
+    let filter = crate::util::wide("PCI");
     let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
     let mut len = 0u32;
     // SAFETY: valid filter and out pointer.

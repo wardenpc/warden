@@ -1,5 +1,390 @@
 # Changelog
 
+## 0.9.1 - 2026-12-22
+
+### Added
+- **Check for updates** in Settings > About. It asks GitHub for the newest version only when you press it,
+  and never downloads or installs anything.
+- **A graphics driver settings guide** on Gaming & Display > Gaming setup, for the NVIDIA, AMD or Intel
+  card in your PC: what to pick for competitive games, why, and what the advice rests on, with a source.
+  Warden doesn't read or change these settings.
+- **What's new appears once after an update,** with the highlights of the new version. Settings > Help
+  can show it again.
+- **Diagnostics: an old CD/DVD burning driver Microsoft reported a problem with.** On Windows 11 24H2
+  and later, a card when PxHlpa64.sys is older than 3.1.17, with what to do. Read only.
+- **Diagnostics: Windows running on a slow clock.** Some tweak guides force the platform timer (HPET),
+  which can lower frame rates. Warden measures how long reading the clock takes and says how to go back.
+  Read only.
+- **Diagnostics: NVIDIA drivers that keep writing log files.** A card for the driver versions this was
+  reported for (621.14, 621.24 and 621.35). Read only, from the driver version.
+- **Diagnostics: a Windows version that no longer gets updates.** A card for Windows 11 24H2 and older,
+  Home and Pro. The mouse-stutter card now also knows the fix for Windows 11 26H1.
+- **Overview says when your hardware is held back:** memory below its rated speed (EXPO or XMP off) or in
+  one channel, a main monitor that can't use its full refresh rate or is plugged into the
+  motherboard, and a laptop running on battery. One line each.
+- **Diagnostics: a note about updates on Windows 10** Home and Pro. Read only.
+
+### Security
+- **The component store check and repair only load Windows' own PowerShell module.** They run with
+  administrator rights but didn't use the protection Warden's other PowerShell commands have. A program
+  already running under your account could have placed a module in your Documents that then ran as
+  administrator when you started a check or repair. 0.9.0 is affected.
+- **The system report counts every change.** Changed DNS servers, game priorities, startup apps and Debloat
+  settings are in it now, as numbers without names. Before, it could say "none".
+- **Links no longer open your browser as administrator.** If you start Warden itself with "Run as
+  administrator", clicking a link copies it instead.
+- **Exports leave out more private details.** Exporting History now hides your Windows user name even when a
+  backup file is damaged, and exported network reports leave out local addresses (your router and the
+  first hops). The report on screen still shows them.
+- The setup program's "open log" button starts Windows' own Notepad by its full path.
+
+### Changed
+- **The BIOS guide recommends an update when an Intel processor lacks Intel's stability fix,** the same as
+  the critical issue on Overview. Before, the guide called the update optional.
+- **Better advice for laptops.** One memory module no longer comes with desktop steps, no EXPO or XMP
+  advice, and a lower refresh rate on battery isn't called a problem.
+- **The graphics driver guide has newer numbers for Reflex, Anti-Lag 2 and XeLL,** and says they can cost
+  some smoothness.
+- **A frame cap number for more monitors.** Diagnostics suggests a cap for variable refresh when your main
+  monitor runs at 120 Hz or more (before: only 360 to 500 Hz). About 138 FPS at 144 Hz.
+- **A finished "Test a change" keeps its result.** With one of its runs deleted, showing the comparison again
+  no longer replaces it.
+- **A failed export keeps the older file** with the same name, for example when the disk is full.
+- **Close to tray always leaves a way out.** If the icon is missing and Warden can't hide, closing again
+  exits. Warden also says so when its icon stops working. Starting it again right after Exit now works.
+- **On processors with 3D V-Cache on one of two CCDs, a missing Xbox Game Bar now counts on Overview.**
+  AMD's driver needs it to recognise games.
+- **Undo never overwrites a choice you made later.** Removing a graphics preference or undoing any other
+  setting leaves a value that was changed after Warden's change, and says so. A graphics preference set
+  again after you picked another one in Windows goes back to the one you picked.
+- **Stock undoes every setting on the Tweaks page that Warden changed.** It no longer skips a setting that
+  can't be read or isn't offered any more, and one that was changed since no longer stops the switch
+  halfway. If you refuse Windows' permission prompt, you're asked once, not once per setting.
+- **"Revert everything" leaves game priorities it can't tell from your own.** They stay listed for you to
+  decide.
+- **Competitive no longer changes Energy-Efficient Ethernet.** Turning it off only helps when the wired link
+  drops or stalls. If you have it off through Warden, Competitive leaves it off; Balanced and Stock put it back.
+- **Competitive turns on GPU scheduling only for GeForce RTX 40 series and newer,** which need it for DLSS
+  Frame Generation. On other cards, or when you turned it off in Windows, it stays as it is unless you set
+  it to Yes in the profile yourself.
+- **No high-performance power plan on processors with 3D V-Cache on one of two CCDs** (such as the
+  7950X3D). Windows needs the Balanced plan there to keep games on the right cores. If an earlier version
+  turned it on, you can still undo it.
+- **Uninstalling: no silent guesses.** If the uninstaller can't check for changes still in effect, or
+  they belong to the signed-in account while it runs as another administrator, it says so and suggests
+  undoing them in Warden first. That includes a missing `warden.exe`, for example one an antivirus took
+  away. A silent uninstall never shows a box.
+- **Network settings follow their adapter.** If Windows gives an adapter's driver settings another number,
+  Undo still finds Receive Side Scaling, Energy-Efficient Ethernet, interrupt moderation and the offload
+  defaults.
+- **DNS switches and restores are checked and never guess.** A switch that failed or was cut off no longer
+  leaves a record that could later overwrite DNS servers you set yourself. Restore keeps servers you chose
+  after Warden's switch, checks what Windows really uses afterwards, and keeps the backup when it can't be
+  sure.
+- **Undoing the power plan never loses your plan.** When Windows can't list its power plans for a moment,
+  nothing changes and the backup stays. Before, Warden could switch to Balanced and forget your own plan.
+- **A change cut off by a crash or power loss can be undone correctly,** for settings, startup apps and DNS:
+  Warden notes what it is about to set first.
+- **Restore network offload defaults: Warden makes sure the adapter comes back.** If restarting the
+  adapter fails and leaves it off, Warden puts your old values back and turns it on again. If it can't,
+  it says so and tells you how to turn it on. An adapter you turned off yourself stays off.
+- **Warden warns when the network link comes back slower.** After a change that restarts the adapter,
+  Warden compares its link speed with the one before and tells you if it dropped (for example from
+  1 Gbps to 100 Mbps), with what to try. Undoing the change is compared with the original speed, and
+  the uninstaller says it too. Other network adapter settings are only used after a restart, so
+  Diagnostics also compares the speed with the one before the change, for 30 days.
+- **A wired link at 10 Mbps is now listed as a problem,** with what to try. Before, it was described
+  like one at 100 Mbps, or called fine when the adapter's name doesn't say its speed.
+- **Switching DNS is checked.** Warden checks which servers Windows really uses and tries a test lookup,
+  and says so if they differ or the new server doesn't answer on your network. Before you switch, it also
+  says if a server blocks ads or malware sites on purpose (AdGuard, Quad9, CleanBrowsing and Comodo do).
+- **Receive Side Scaling is only turned back on where it's on by default.** Wi-Fi adapters, and wired
+  ones whose driver has it off by default, are left alone: no benefit is documented on Wi-Fi, and a
+  driver that ships with it off may do so for a reason. If 0.9.0 or earlier turned it on there, Warden
+  still shows it and can undo it.
+- **Profiles: a restore point you asked for has to work.** If Windows reports an error making it,
+  nothing is changed. Windows can still skip it without an error when it made one in the last 24 hours.
+  The confirmation also says when the connection will drop for a few seconds, and profile
+  buttons wait while another change runs.
+- **Warden says when a restart is still needed.** Revert everything, History's Restore and Restore all,
+  and switching profiles now name the settings that Windows only uses, or stops using, after a restart.
+  Before, only the switch on the setting itself said so, so an undone network setting could still be
+  running. Long messages also stay on screen longer.
+- **Bufferbloat test: lost pings count.** Pings that got no reply only while the line was busy now
+  count in the grade; before, a line bad enough to drop them could still get a good grade. A load that
+  stopped early because of an error is now pointed out too.
+- **Closing Warden during a change waits for it.** Warden says so and closes when the change is done;
+  close it again to close right away. If the change fails, Warden stays open so you can read why. Exit on
+  the icon in the notification area does the same and brings the window up; before, it closed at once and
+  the result was lost.
+- **Two bufferbloat results are only compared when the tests were set up the same way.** Reports now
+  save the test's settings.
+- **Reaching the graphics card's power limit is no longer listed with real problems.** In sensor logs,
+  only temperature and power limits count as limits, and Warden says that reaching the power limit is
+  normal in demanding games.
+- The readiness ring is smoother, and a full score draws a whole circle.
+- **A benchmark difference under 1% is no longer called a benefit or a slowdown,** even when the runs
+  barely vary.
+- **Smaller fixes.** Undoing a power setting that was changed in another power plan no longer reports a failure
+  when it worked. Testing a display mode change no longer calls the display mode a second difference, and a
+  graphics card you took out no longer shows up in later benchmark setups. Investigate reads the power plan's
+  limit when the recording starts and says when the PC was on battery. A slower-link warning in History is
+  called a note, not a change. Re-applying several settings asks for permission once and names the restarts.
+- **Windows checks on laptops and in other languages.** Time spent asleep no longer counts towards a repair's
+  time limit, and the system file check's message can be read in languages such as Russian and Japanese.
+- **Comparisons notice battery power.** Runs made on battery and runs made plugged in are listed as different.
+- **Setup:** says when it's older than the installed Warden, lets you choose a folder when the old one's drive
+  is gone, and refuses a removable drive before it starts instead of after.
+- **The numbers Warden quotes were checked against their sources again.** Several now say what they were
+  measured on, or are more careful: Game Mode, Memory Integrity, Resizable BAR, memory profiles, single-channel
+  memory, V-Cache, mouse polling and the driver guide. Precision Boost Overdrive, Curve Optimizer,
+  ASRock's Performance Preset and memory profiles now say that overclocking voids AMD's warranty.
+- **It's clearer where to start.** Overview and the tour point to Optimize > Profiles, the Profiles page says
+  how to apply one, and Tweaks says that most switches change Windows right away. Many page texts are
+  shorter and say what a test tells you before how it works.
+- Clearer labels: "Close to tray", "Settings already on", and shorter text on Games and Startup.
+- **Debloat: Microsoft Teams says it also covers work and school accounts,** which use the same app.
+
+### Fixed: tweaks, profiles and undo
+- Profiles: a switch stops before changing anything when Warden's protected backup can't be used, and
+  says why. Before, it could say it had switched while some settings stayed as they were.
+- Profiles: when a switch brings back your own power plan, that plan's processor and Wi-Fi settings are
+  checked again and corrected in the same switch.
+- Profiles: when a switch stops halfway, trying again or picking another profile no longer replaces
+  Previous with the half-changed settings. It keeps your settings from before the first try.
+- Profiles: going back to Previous no longer undoes a setting Warden couldn't read when you switched, or one
+  that was still on for another network adapter. Profiles you save yourself leave such settings out too.
+- Profiles: a choice you made on an older Previous no longer changes the next one.
+- Profiles: a setting that is still on, but on another network adapter or in another power plan, is no
+  longer called changed outside Warden. It's also set on the adapter in use; for a power plan, Warden says
+  which plan has it.
+- Profiles can be applied once the hardware has been read. Before that, settings could be left out.
+- Uninstalling with "delete saved data" keeps Warden's backups while Warden is making a change in another
+  account on the PC, and says so.
+- Profiles: a switch that was cut short is pointed out, with how to go back. A setting that can't be
+  changed right now is skipped with the reason instead of stopping the whole switch, and a profile
+  change that couldn't be saved is no longer shown as if it was.
+- Switching to Competitive or Balanced no longer undoes Restore network offload defaults, which turned
+  offloads off again and restarted the network adapter. Stock still undoes it.
+- Custom profile names can have 40 characters in every alphabet, not only the English one.
+- When Warden can't read its profiles file, the Profiles page says how to get profiles working again.
+- Tweaks no longer says a setting is off when Windows decides, or when two values contradict each other,
+  and says where to change a setting that Windows Settings doesn't have.
+- "Takes full effect after a restart" no longer shows after undoing a change you made since the last
+  restart, and a corrected clock no longer clears the restart badge while Warden is open.
+- A setting you undid no longer stays listed as changed since Warden applied it.
+- Network adapter settings are only put back on the adapter they came from. If it was replaced, Warden
+  says there was nothing to put back.
+- Undo finishes when a service Warden changed no longer exists on the PC, and says so when your earlier
+  power plan is gone and Balanced had to be used instead.
+- Undoing settings from Warden 0.3 to 0.6 on a PC with two network adapters: dealing with one adapter's
+  setting no longer drops the other adapter's saved original. The list also says which adapter each one
+  is for. An original that was already dropped can't be recovered.
+- A startup app switch that failed no longer leaves a record of a change that wasn't made.
+- When Windows can't make a restore point, the reason is shown in full instead of its first few words.
+- Optimizations for windowed games is only offered on Windows 11 22H2 and later, everywhere in Warden,
+  and Widgets in Debloat no longer on Windows 10, where Microsoft doesn't document the policy.
+
+### Fixed: network
+- Switching to Comodo Secure DNS left the IPv6 servers of an earlier choice in use, and Restore then
+  left your DNS as it was. Undoing DNS now also keeps the original servers saved until they are really
+  back, even when one adapter fails.
+- Switching DNS leaves VPN and dial-up connections alone, and the question names the adapters it changes.
+- Before a DNS switch, Warden says what may stop working, such as ad blocking, parental controls or the
+  names of home devices.
+- The DNS benchmark asks a lost lookup again, marks a server "best" only when its lead is big enough to
+  matter, and discards partial results when cancelled. It marks the server you use now, not the one you
+  used when the test ran, and offers "Use" only for servers Warden can switch to.
+- Restoring DNS on an adapter that is turned off says so instead of showing a PowerShell error. When a DNS
+  switch fails halfway, Warden says that DNS is automatic now and how to go back.
+- The Wi-Fi scan check no longer says "about what chance would give" when scans may be part of the cause.
+- The delayed acknowledgements and offload settings now mention slower Wi-Fi downloads and slow uploads.
+- Connection check: your router or ISP is only named when the same kind of trouble also reaches the
+  public endpoint. Many routers answer ping poorly while everything behind them is fine. A public
+  endpoint that never answers isn't blamed on your ISP either; it may block ping. With a VPN, the first
+  router outside is no longer called your ISP's.
+- Connection check: a lost ping no longer counts twice or makes a 30-second run too short to judge, one
+  slow reply no longer makes a connection "unsteady", and a few lost pings or short downloads on this PC
+  are mentioned next to the result. An outage counts for as long as it lasted, and a check the PC slept
+  through says it was interrupted.
+- Bufferbloat test: on fast lines, pings sent after the data limit was reached no longer improve the
+  grade. A test started while the PC was downloading says the grade may be too good.
+- The connection check and the bufferbloat test can no longer run at the same time, and neither starts
+  by itself when you come back to the page.
+- Network report: agrees with the connection check, reads your adapters again, and no longer says "no
+  signs" when nothing was measured. The time covered is given as a minimum when replies are late or
+  missing.
+- Saved reports: a test you didn't run again is no longer compared with itself, a switch between Wi-Fi
+  and cable is listed, and provider and home network addresses are hidden in the one-line result too.
+  Deleting all saved reports can no longer be confirmed by a double-click.
+- Latency monitor: loss shows "n/a" until something is measured.
+- Competitive readiness no longer calls a connection bad when the network doesn't answer ping, or because
+  of a single lost ping.
+- Wi-Fi scan check: time the PC was asleep no longer counts.
+- Wi-Fi on a channel number that 2.4 GHz and 6 GHz share is no longer called 2.4 GHz or told to use 5 GHz,
+  and 4G and 5G adapters are no longer called Wi-Fi.
+
+### Fixed: diagnostics, Overview and investigation
+- Warden no longer says a network setting was changed or reset when you only switched to another adapter.
+  It says which adapter has it, and a new adapter, such as a dock's, isn't reported as a driver update.
+- A power plan correction is checked in the plan it was made in, so switching plans no longer looks like it
+  was undone.
+- Overview: the readiness score can reach 100 while live ping is off, your expectations update after you
+  change a setting without running the checklist again, and PCs that a high-performance plan doesn't suit
+  no longer show "Couldn't read the current setting".
+- Driver health: the advice now fits the problem Windows reports. A device that only needs a restart is no
+  longer critical or told to install a driver. When a USB headset or sound card can't start because of a
+  known Windows update fault, Warden says which update step fixes it.
+- Warden no longer blames a network driver update when Wi-Fi power saving was changed, and says so when a
+  setting went with a network adapter that was removed or reinstalled.
+- The hardware list no longer shows firmware placeholders such as "None" as a memory bank or part number.
+- Diagnostics, Overview and Debloat read the PC again after a change instead of showing old results.
+- Failed Windows and Defender updates are no longer reported once a newer update that includes them has
+  been installed.
+- A flood of PCI Express errors can't hide processor or memory errors or older crashes any more, and is
+  no longer described as not repeating. Diagnostics also no longer says "no errors" when Windows' event
+  log couldn't be read to the end.
+- Holding the power button to turn off a frozen PC is no longer reported as a power loss.
+- A second monitor on the motherboard's output is only a note when your main monitor is on the graphics
+  card.
+- After a display driver reset, every graphics card is listed, not only the first. A card without its
+  driver is reported instead of being left out, and a card with a device error no longer also shows "No
+  device errors reported".
+- 3D V-Cache: the check says when it couldn't read AMD's driver instead of saying everything is in place,
+  and competitive readiness notices when the driver is installed but not running.
+- Processors with performance and efficiency cores: Windows keeps separate power plan limits for each
+  kind, and Warden only read one. Diagnostics no longer says "full speed" when the performance cores are
+  limited.
+- Processors such as the Ryzen 7 3700X are no longer labelled as having two CCDs, and Ryzen AI laptop
+  processors no longer as having two CCDs or 3D V-Cache.
+- Memory: speeds past the rating are no longer described as rated speed. Standard-speed memory and
+  four DDR5 modules at a speed processors support for four are no longer told to run faster. Crucial's
+  desktop DDR5-5600 is offered its EXPO or XMP profile again. A part number with unusual characters no
+  longer makes the whole hardware read fail.
+- A desktop with a battery backup (UPS) on USB is no longer treated as a laptop when Warden recognises its
+  motherboard.
+- The free space card no longer says every drive has room when one of them is nearly full, and drives
+  that don't report their write cache are no longer listed as having it off.
+- The storage speed test never measures another drive when your temporary folder is somewhere else, and a
+  drive that stops answering near the end gives an error, not a low result.
+- Drivers: no hint about an older driver when it could belong to another device from the same maker, and
+  plugging in or unplugging one of two devices with the same name no longer counts as a driver change. A
+  device you turned off in Device Manager is no longer flagged.
+- Investigation: short dips in memory, storage, video memory or processor speed are mentioned instead of
+  "always fine". Reaching Windows' memory limit with RAM still free is explained as that, and low total
+  processor use is no longer described as the processor not being busy.
+- Investigation: it ends when the PC sleeps instead of filling the missed time with repeated readings, and
+  is saved as soon as it ends and when Warden closes, not only when its page is open.
+- Windows health: when a repair fails, Warden keeps showing the damage it found, says why the repair
+  failed and lets you try again. When Windows can't repair every damaged file, Warden names the next step
+  instead of offering the same repair again.
+- Windows health: when a check is too old to repair from, Warden no longer offers a repair it would then
+  refuse. It says which checks to run, in which order, and how soon to start the repair. A repair now
+  also says when a restart is needed, or may be needed, to finish it.
+- Startup apps: Warden recognises more antivirus programs and leaves them alone. Turning off Realtek audio
+  now says what may stop working.
+- When Windows undoes a Debloat change, Warden gives steps that work, and the notice goes away once you
+  restore it.
+- Gaming setup no longer points to a switch that isn't on that page.
+- Per-game priorities: if Warden can't read its records, the page says so instead of "No games yet".
+- History no longer suggests reinstalling Cortana or Skype from the Microsoft Store.
+- Windows health: a new check no longer erases the result of the other one. The System Protection settings
+  button works without starting Warden as administrator, and a file check on Windows in another language
+  isn't reported as failed.
+- When Windows' component store can't be repaired, Warden names the exact option that keeps your
+  programs, and warns about Reset this PC, which removes them.
+
+### Fixed: BIOS guide
+- On ASRock AM5 boards with a Ryzen 9000 processor, Warden says to install ASRock's newest BIOS first and
+  otherwise to leave Precision Boost Overdrive, Curve Optimizer and the Performance Preset alone.
+- Precision Boost Overdrive and Curve Optimizer are no longer suggested on A320, A520, A620 and B840
+  boards or on Ryzen 5000 X3D processors, nor Curve Optimizer on processors older than Ryzen 5000.
+- Resizable BAR is suggested only when the processor is known to support it. Core i3 and non-K Core i5
+  processors of the 13th and 14th Gen are no longer told they need the microcode fix.
+- When Windows started in legacy mode, Warden points to the start-up key instead of a Windows menu that
+  may not be there.
+
+### Fixed: gaming and display
+- Overview, Diagnostics and Gaming setup read your displays again when you open or refresh them, so a
+  refresh rate you just fixed no longer stays listed as a problem.
+- What you expect from a monitor now follows that monitor, even when Windows numbers the displays
+  differently, and saved display modes are still there after you move a monitor to another port.
+- The "Not confirmed" card goes away once the old display mode is back, for example after a restart.
+- Duplicated displays are shown as one entry, and Warden says a change applies to all of them.
+- The graphics preference list says when a program's setting was changed outside Warden.
+- On Windows versions before 11 24H2, Auto Color Management on a normal display is no longer shown as HDR on.
+- Live usage shows the busiest drive. Before, it showed the average, so one busy drive looked half idle.
+- Closing Warden while a new display mode waits for your answer now puts the old mode back first. If it
+  can't be put back, Overview offers it, and Warden no longer acts on a different monitor when monitors
+  change during the countdown.
+- Keep this display mode?: Enter on a selected Revert now button reverts instead of keeping the mode,
+  holding Enter from the click before no longer keeps it, and Overview reads the new refresh rate straight
+  away.
+- When Windows' display settings can't be read, the Resolution page says so instead of loading forever.
+- Games: a program already set to High performance is reported as such, and a program you pick is set
+  even if you switch pages. The graphics preference isn't changed when Warden runs under another account
+  than the one signed in, and it waits for a running change to finish.
+
+### Fixed: benchmarks and sensor logs
+- "Test a change": when the verdict asks for more runs, you can add them to the before side too, after
+  undoing the change. Before, such a test could get stuck. A run recorded before the change but imported
+  later is no longer offered as an after run.
+- "Test a change" no longer shows two different verdicts for the same runs, or the verdict of an earlier
+  set of runs after you add or remove one. A verdict is saved to the test it was asked for, and points out
+  settings changed partway through the Before or After runs.
+- The list of tests is never saved over when it couldn't be read, and a test that failed to open can be
+  clicked again to retry.
+- Scenario history no longer calls a difference under 1% faster or slower, or uses a setup that was read
+  hours after a run or after something changed.
+- When capture times are missing, Warden no longer says which runs were recorded first. A run also says
+  when its file doesn't tell whether any frames were generated.
+- Capture files with decimal commas keep their capture time, and tab-separated ones can be imported.
+- Sensor logs from PCs with two graphics cards: all GPU figures now come from the busiest card, and
+  Warden names it.
+- Sensor logs line up with runs recorded before a daylight saving change, and HWiNFO logs with dates like
+  12/05/2026 can be matched to a run.
+- Damaged or made-up benchmark and sensor logs can no longer use very large amounts of memory.
+
+### Fixed: history, saving and closing
+- A settings change is no longer lost if saving it failed or hadn't finished when Warden closed.
+- A change could fail with "couldn't save ... Access is denied" when Warden happened to be reading the
+  same file at that moment, or an antivirus was scanning it. Nothing was changed when it did. Warden now
+  waits a moment and tries again.
+- A damaged settings, History or profiles file no longer gets in the way: Warden keeps a copy, starts a
+  new one and tells you. Damaged backups still stop changes, as before.
+- When two people are signed in on one PC, their Wardens can't overwrite each other's backups of
+  changes to the whole PC.
+- The administrator helper always closes after 30 minutes, also when it is kept busy.
+- History says how to change back a display mode you kept, and Revert everything says it leaves those
+  alone.
+- Exporting History no longer blocks other buttons, cancelling it shows no message, and the export no
+  longer contains the monitor's device path.
+- Times in History, benchmarks and saved reports were an hour off for entries from the other side of a
+  daylight saving change.
+
+### Fixed: window, texts and setup
+- Setup protects its installation log from other programs, and a problem with the log no longer stops the
+  installation.
+- On small screens, or with high display scaling (such as 125% to 175% on 1080p), Warden's window no
+  longer opens partly under the taskbar. If the scaling goes up while Warden is open, or you move it to
+  a screen where it's too big, the window shrinks to fit. Starting Warden again no longer shrinks a
+  maximised window.
+- Buttons no longer disappear off the side of the window next to long text. A long name on one saved
+  connection report hid View, Rename and Delete on all of them, and a long game path could hide Remove
+  in the graphics preference list. Saved display modes, benchmark sessions and tests had the same problem.
+- A long confirmation scrolls, so its buttons can't end up below the window. Several lists only
+  scrolled while the mouse was over their text; now it works anywhere in the list.
+- In a narrow window, the notices at the top of Overview no longer run under their Review button, and the
+  status of a setting this PC doesn't support is no longer cut off on the Tweaks page.
+- Messages that arrive while Warden is minimized or in the tray now wait until you open it again, and the
+  notification-area icon tries again when Explorer is slow to start.
+- Error messages and adapter names from Windows in other languages are no longer garbled.
+- The tour's Tweaks step always shows the card it describes, and the keyboard no longer reaches the page
+  behind the welcome tour.
+- Texts that said everything can be undone now say that apps removed in Debloat have to be reinstalled.
+  Also corrected: what Stock puts back and what it leaves to Revert everything, what the FAQ says about
+  ping packets and the component store repair's downloads, and counts such as "1 change(s)".
+
 ## 0.9.0 - 2026-12-19
 
 ### Added
@@ -969,7 +1354,6 @@
   renamed file, or a run imported before 0.6, has none.
 - Refresh rates such as 59.94 Hz are listed as 59 Hz on the Resolution page.
 - No tool can guarantee anti-cheat compatibility; see the README.
-
 
 ## 0.5.0 - 2026-12-12
 

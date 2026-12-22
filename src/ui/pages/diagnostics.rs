@@ -61,7 +61,7 @@ impl WardenApp {
     /// The newest saved investigation if it's under 7 days old.
     fn recent_investigation(&mut self) -> Option<crate::investigate::Report> {
         let saved = self.inv.saved.get_or_insert_with(crate::investigate::load);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let now = crate::util::now();
         saved.first().filter(|r| now.saturating_sub(r.started) < 7 * 24 * 3600).cloned()
     }
 
@@ -121,8 +121,8 @@ impl WardenApp {
                 widgets::note(ui, &t, format!("Still checking: {}.", found.pending.join(", ")));
             }
             let mut basis = String::from(
-                "Built from Competitive readiness, Driver health, the hardware checks, the Windows health checks, the gaming setup checks and the check of changes Warden applied. Findings come only from readings: anything \
-                 Warden couldn't read is listed as unable to verify, never as fine.",
+                "Start at the top. Details shows what was found and what you can do. Anything Warden couldn't read is \
+                 listed as unable to verify, never as fine.",
             );
             if let Some(d) = read_ago {
                 basis.push_str(&format!(" Hardware and drivers were read {}.", ago(d)));
@@ -417,7 +417,7 @@ fn forget_rows(ui: &mut Ui, t: &Theme, c: &RowCtx) -> Option<String> {
                  backups or in History changes.",
             );
             for (id, name) in &c.forget {
-                header_row(
+                widgets::list_row(
                     ui,
                     |ui| {
                         ui.add(egui::Label::new(RichText::new(name).color(t.text)).truncate());
@@ -461,7 +461,7 @@ fn severity_glyph(ui: &mut Ui, t: &Theme, s: Severity) -> egui::Response {
     r.response
 }
 
-fn ago(d: std::time::Duration) -> String {
+pub(super) fn ago(d: std::time::Duration) -> String {
     match d.as_secs() {
         0..=59 => "just now".into(),
         s if s < 3600 => format!("{} min ago", s / 60),

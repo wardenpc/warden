@@ -135,7 +135,7 @@ function Build-Changelog {
 }
 
 function Build-Download {
-    $exe = @($rel.assets | Where-Object { $_.name -match '^Warden-Setup-.*\.exe$' }) | Select-Object -First 1
+    $exe = @($rel.assets | Where-Object { $_.name -match '^Warden-Setup-\d+(\.\d+)+\.exe$' }) | Select-Object -First 1
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add("**Latest version: $version$betaTag**"); $lines.Add('')
     if ($exe -and $exe.browser_download_url -match '^https://github\.com/') {

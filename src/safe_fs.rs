@@ -28,8 +28,10 @@ use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SHARING_VIOLATION, HANDLE,
+    INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileDispositionInfo, GetFileInformationByHandle, MoveFileExW, SetFileInformationByHandle,
@@ -79,7 +81,9 @@ pub fn set_test_strict(v: Option<bool>) {
 
 /// The folder-above checks matter only when elevated: unelevated, a link can
 /// only lead somewhere the user could write anyway, and refusing would break
-/// setups that legitimately move AppData with a junction.
+/// setups that legitimately move AppData with a junction. The folder a file is
+/// in is always checked: a `Warden` folder that is itself a junction is
+/// refused, elevated or not (docs/known-issues.md).
 fn strict() -> bool {
     #[cfg(test)]
     if let Some(v) = TEST_STRICT.with(|s| s.get()) {
@@ -255,7 +259,7 @@ pub(crate) fn delete_plain_file(path: &Path) -> io::Result<()> {
 /// missing. A link, a folder, or a file with more than one name (a hard link
 /// another program could have made to a file elsewhere) is refused.
 pub(crate) fn read_plain_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let Some(h) = open_no_follow(path, FILE_GENERIC_READ, FILE_SHARE_READ)? else {
+    let Some(h) = while_busy(READ_WAIT, || open_no_follow(path, FILE_GENERIC_READ, FILE_SHARE_READ))? else {
         return Ok(None);
     };
     let i = info(h.0)?;
@@ -319,7 +323,7 @@ pub fn read_data_text(path: &Path) -> Option<String> {
 
 /// [`read_data_file`] with another limit (tests use a small one).
 pub(crate) fn read_data_file_with_cap(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-    read_file_capped(std::fs::File::open(path)?, path, cap)
+    read_file_capped(while_busy(READ_WAIT, || std::fs::File::open(path))?, path, cap)
 }
 
 /// Read a file from a folder other programs can change. Elevated, only an
@@ -349,12 +353,55 @@ fn tmp_path(path: &Path) -> PathBuf {
 
 fn move_replace(from: &Path, to: &Path) -> io::Result<()> {
     let (f, t) = (wide(from), wide(to));
-    // SAFETY: `f` and `t` are NUL-terminated paths that live across the call;
-    // MoveFileExW only reads them.
-    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error());
+    while_busy(save_wait(), || {
+        // SAFETY: `f` and `t` are NUL-terminated paths that live across the
+        // call; MoveFileExW only reads them.
+        if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })
+}
+
+/// How long a save waits for a reader of the old file (Warden's window or
+/// helper, an antivirus scan) to finish. Defender was seen holding a file just
+/// saved for 0.3 to 1.2 s, once for 10 s.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+/// The same for saves on the window's own thread, which stands still meanwhile.
+const SAVE_WAIT_WINDOW: Duration = Duration::from_millis(1500);
+
+fn save_wait() -> Duration {
+    // The window runs on the process's first thread, which Rust names "main".
+    if std::thread::current().name() == Some("main") {
+        SAVE_WAIT_WINDOW
+    } else {
+        SAVE_WAIT
     }
-    Ok(())
+}
+/// How long a save waits for its temp name to be free. A folder that can't be
+/// written to fails with the same error, so this isn't long.
+const TMP_WAIT: Duration = Duration::from_millis(500);
+/// How long a read waits for a save. Short: pages read files too, and a file
+/// another program keeps locked must not hold them up.
+const READ_WAIT: Duration = Duration::from_millis(400);
+
+/// Run `op` again while it fails only because another program (or another part
+/// of Warden) has the file open, for up to `max`. Windows refuses to replace
+/// a file someone is reading ("Access is denied") and to open one that is
+/// being replaced ("used by another process"); both last milliseconds.
+fn while_busy<T>(max: Duration, mut op: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let start = Instant::now();
+    loop {
+        match op() {
+            Err(e) if is_busy(&e) && start.elapsed() < max => std::thread::sleep(Duration::from_millis(5)),
+            r => return r,
+        }
+    }
+}
+
+fn is_busy(e: &io::Error) -> bool {
+    let code = e.raw_os_error().unwrap_or(0) as u32;
+    code == ERROR_ACCESS_DENIED || code == ERROR_SHARING_VIOLATION
 }
 
 /// Replace `path` in one step: `<name>.tmp` written and flushed, then moved
@@ -369,8 +416,10 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub fn replace_file_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
     let _lock = lock_parent(path)?;
     let tmp = tmp_path(path);
-    remove_entry(&tmp)?;
-    let mut f = create_new(&tmp)?;
+    // An antivirus still scanning the last save's temp file keeps its name
+    // taken for a moment ("Access is denied").
+    while_busy(TMP_WAIT, || remove_entry(&tmp))?;
+    let mut f = while_busy(TMP_WAIT, || create_new(&tmp))?;
     let written = write(&mut f).and_then(|_| f.sync_all());
     drop(f);
     if let Err(e) = written {
@@ -399,24 +448,6 @@ pub fn copy_to_new(src: &Path, dst: &Path) -> io::Result<()> {
     write_new_file(dst, &bytes)
 }
 
-/// Rename `from` to a new name in the same folder (never replacing anything).
-/// A link is renamed itself, never its target. (Unused since the 0.7.0 move of
-/// older DNS backups was replaced by the clean migration; kept with its test.)
-#[allow(dead_code)]
-pub fn rename_to_new(from: &Path, to: &Path) -> io::Result<()> {
-    let _lock = lock_parent(from)?;
-    if from.parent() != to.parent() {
-        return Err(other("rename_to_new only renames within one folder".into()));
-    }
-    let (f, t) = (wide(from), wide(to));
-    // SAFETY: `f` and `t` are NUL-terminated paths that live across the call;
-    // MoveFileExW only reads them. (No REPLACE flag: fails if `to` exists.)
-    if unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 /// Delete a folder and everything in it, for the uninstaller (elevated) on
 /// a folder other programs can change. The folder above it is locked for the
 /// whole delete (so no folder on the way can be swapped for a link) and,
@@ -438,19 +469,8 @@ pub fn remove_tree(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::proptest_dir as scratch;
 
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    fn scratch(tag: &str) -> Scratch {
-        let d = std::env::temp_dir().join(format!("warden-safefs-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Scratch(d)
-    }
     fn junction(link: &Path, target: &Path) {
         let out = std::process::Command::new(crate::util::tool_path("cmd.exe"))
             .args(["/C", "mklink", "/J"])
@@ -519,9 +539,59 @@ mod tests {
         assert_eq!(std::fs::read(&p).unwrap(), b"three");
     }
 
-    /// A junction planted at the temp name points at a folder holding a file
-    /// of that name: the junction is removed, the folder it pointed to and the
-    /// file in it are untouched.
+    /// The window reads a data file while a change saves it (seen in Windows
+    /// Sandbox: "couldn't save machine-backup.json: Access is denied"):
+    /// neither side may fail for that before its full wait. (An antivirus can
+    /// hold the file longer than any wait; that isn't Warden's doing.)
+    #[test]
+    fn saving_and_reading_at_the_same_time_both_work() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let s = scratch("race");
+        let p = s.0.join("data.json");
+        std::fs::write(&p, vec![b'x'; 20_000]).unwrap();
+        let (stop, reads) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let (mut save_errors, read_errors) = (Vec::new(), std::sync::Mutex::new(Vec::new()));
+        std::thread::scope(|t| {
+            for strict in [true, false] {
+                let (p, stop, reads, read_errors) = (&p, &stop, &reads, &read_errors);
+                t.spawn(move || {
+                    set_test_strict(Some(strict));
+                    while !stop.load(Ordering::Relaxed) {
+                        let start = Instant::now();
+                        match read_user_file(p) {
+                            Ok(b) => assert_eq!(b.len(), 20_000, "always a whole file"),
+                            Err(e) if is_busy(&e) && start.elapsed() >= READ_WAIT => {}
+                            Err(e) => read_errors.lock().unwrap().push(e.to_string()),
+                        }
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        // Busy, but with gaps, as Warden's own reads are.
+                        std::thread::sleep(std::time::Duration::from_micros(300));
+                    }
+                });
+            }
+            for i in 0..150u8 {
+                let start = Instant::now();
+                match replace_file(&p, &vec![i; 20_000]) {
+                    Err(e) if is_busy(&e) && start.elapsed() >= SAVE_WAIT => {}
+                    Err(e) => save_errors.push(e.to_string()),
+                    Ok(()) => {}
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        let read_errors = read_errors.into_inner().unwrap();
+        assert!(reads.into_inner() > 50);
+        assert!(
+            save_errors.is_empty() && read_errors.is_empty(),
+            "{} saves failed ({:?}), {} reads failed ({:?})",
+            save_errors.len(),
+            save_errors.first(),
+            read_errors.len(),
+            read_errors.first()
+        );
+        assert!(!s.0.join("data.json.tmp").exists());
+    }
+
     #[test]
     fn a_junction_at_the_temp_name_is_removed_not_followed() {
         let s = scratch("tmpjunction");
@@ -632,14 +702,13 @@ mod tests {
     }
 
     #[test]
-    fn copies_and_renames_never_replace() {
+    fn copies_never_replace() {
         let s = scratch("copy");
         let a = s.0.join("a.json");
         std::fs::write(&a, b"a").unwrap();
         copy_to_new(&a, &s.0.join("b.json")).unwrap();
         assert!(copy_to_new(&a, &s.0.join("b.json")).is_err(), "never overwrites");
-        rename_to_new(&a, &s.0.join("c.json")).unwrap();
-        assert!(rename_to_new(&s.0.join("c.json"), &s.0.join("b.json")).is_err());
+
         assert_eq!(std::fs::read(s.0.join("b.json")).unwrap(), b"a");
     }
 }

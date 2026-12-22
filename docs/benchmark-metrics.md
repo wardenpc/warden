@@ -95,6 +95,10 @@ value other than `Application` (e.g. frame generation), the import is
 **refused** with the counts, so generated frames are never silently mixed with
 application frames. How to treat them is an open decision.
 
+A file without the column (PresentMon exports, for example) is imported. The
+run then shows "This file doesn't say whether any frames were generated.", and
+a comparison says so when only some of its files lack the column.
+
 ## 5. Import
 
 - Standard open dialog, `.csv` only. Files over the size limit are refused
@@ -102,8 +106,8 @@ application frames. How to treat them is an open decision.
 - Encodings: UTF-8 with or without BOM, UTF-16 LE/BE with BOM (converted while
   streaming; unpaired surrogates become U+FFFD and then fail number parsing).
 - Delimiter sniffed from the header: the most frequent of `,` `;` tab outside
-  quotes (`,` wins ties). In `;` files a value like `16,67` (comma, no dot) is
-  read as 16.67.
+  quotes (`,` wins ties). In `;` and tab files a value like `16,67` (comma, no
+  dot) is read as 16.67, in measurements and timestamps alike.
 - Comment lines starting with `#` or `//` are skipped (CapFrameX writes
   `//Ignore=true` as its first line).
 - The format is chosen from column names through a table (`FORMATS` in

@@ -31,6 +31,10 @@ pub struct Platform {
 #[derive(Clone, Debug)]
 pub struct MonitorCaps {
     pub label: String,
+    /// Windows' main display, where games normally open.
+    pub primary: bool,
+    /// Shows the same picture as another monitor (Windows' Duplicate).
+    pub duplicated: bool,
     /// The graphics adapter driving it.
     pub adapter: Option<String>,
     pub connection: Option<String>,
@@ -45,11 +49,13 @@ pub struct MonitorCaps {
 }
 
 pub(crate) fn monitors() -> Vec<MonitorCaps> {
-    crate::display::collect()
-        .monitors
+    let monitors = crate::display::collect().monitors;
+    monitors
         .iter()
         .map(|m| MonitorCaps {
             label: crate::display::monitor_label(m),
+            primary: m.primary,
+            duplicated: crate::display::duplicated(m, &monitors),
             adapter: m.adapter.clone(),
             connection: m.connection.clone(),
             resolution: m.resolution,
@@ -91,9 +97,11 @@ impl Default for Platform {
 /// Read everything: registry, Win32 and in-process WMI reads. No PowerShell is
 /// started (the gaming readings used to start one; 0.9 reads them in process).
 pub fn collect() -> Platform {
+    let topology = cpu::read();
+    let hybrid = topology.as_ref().is_ok_and(cpu::Topology::hybrid);
     Platform {
-        topology: cpu::read(),
-        power: power::read(),
+        topology,
+        power: power::read(hybrid),
         microcode: cpu::microcode_revision(),
         trim: storage::trim_enabled(),
         volumes: storage::volumes(),
@@ -109,13 +117,20 @@ pub fn collect() -> Platform {
 }
 
 /// Replace guesses made from the CPU name with what Windows reports:
-/// CCD count from L3 domains (AMD), hybrid from efficiency classes.
+/// CCD count from L3 domains (AMD), hybrid from efficiency classes. Two caches
+/// of different sizes are two CCDs only on an X3D: Ryzen AI laptop chips have
+/// both on one die. On other processors two equal caches can also be the two
+/// halves of one die (Ryzen 1000 to 3000), so a count from the name is kept, and
+/// up to 8 cores without one stay unknown.
 pub fn refine_facts(facts: &mut HwFacts, p: &Platform) {
     let (Some(cpu), Ok(t)) = (facts.cpu.as_mut(), p.topology.as_ref()) else { return };
     cpu.cores = Some(t.cores.len() as u32);
     cpu.threads = Some(t.threads() as u32);
     cpu.hybrid = Some(t.hybrid());
-    if cpu.vendor == CpuVendor::Amd && !t.l3.is_empty() {
+    if cpu.vendor == CpuVendor::Amd
+        && !t.l3.is_empty()
+        && (cpu.x3d || (cpu.ccds.is_none() && t.cores.len() > 8 && t.larger_l3().is_none()))
+    {
         cpu.ccds = Some(t.l3.len() as u32);
     }
 }
@@ -134,6 +149,26 @@ mod tests {
         let c = facts.cpu.unwrap();
         assert_eq!((c.cores, c.threads, c.ccds, c.hybrid), (Some(16), Some(32), Some(2), Some(false)));
         assert!(c.dual_ccd_x3d());
+    }
+
+    #[test]
+    fn two_cache_sizes_on_one_die_are_not_two_ccds() {
+        let cpu = crate::hw::cpu_facts("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", Some(12), Some(24));
+        let mut facts = HwFacts { cpu: Some(cpu), ..Default::default() };
+        let p = Platform { topology: cpu::parse(&fixtures::dual_ccd(16, 8)), ..Default::default() };
+        refine_facts(&mut facts, &p);
+        assert_eq!(facts.cpu.unwrap().ccds, Some(1));
+    }
+
+    /// A Ryzen 7 3700X has one die with two 16 MB caches.
+    #[test]
+    fn two_equal_caches_on_a_small_ryzen_are_not_two_ccds() {
+        let cpu = crate::hw::cpu_facts("AMD Ryzen 7 3700X 8-Core Processor", Some(8), Some(16));
+        let mut facts = HwFacts { cpu: Some(cpu), ..Default::default() };
+        let p = Platform { topology: cpu::parse(&fixtures::two_caches_on_one_die()), ..Default::default() };
+        refine_facts(&mut facts, &p);
+        let c = facts.cpu.unwrap();
+        assert_eq!((c.cores, c.ccds), (Some(8), Some(1)));
     }
 
     #[test]

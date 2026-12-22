@@ -24,7 +24,7 @@ fn healthy() -> GamingReadings {
                 real_time: Some(true),
                 other_antivirus: Some(Vec::new()),
             }),
-            mem_compression: Ok(MemCompression::Reported(true)),
+            mem_compression: Ok(true),
             memory_integrity: Ok(false),
             store_package: Ok(true),
             gaming_services_package: Ok(true),
@@ -50,7 +50,7 @@ fn failed() -> GamingReadings {
             vcache_service: e().map(|_| ServiceState::Running),
             game_bar: e().map(|_| None),
             defender: e().map(|_| DefenderPrefs::default()),
-            mem_compression: e().map(|_| MemCompression::Reported(true)),
+            mem_compression: e().map(|_| true),
             memory_integrity: e().map(|_| false),
             store_package: e().map(|_| true),
             gaming_services_package: e().map(|_| true),
@@ -162,6 +162,19 @@ fn x3d_audit_unknown_paths() {
     let f = audit(&g);
     assert_eq!(f.severity, Severity::UnableToVerify);
     assert_eq!(f.confidence, None);
+    // A note doesn't hide that something wasn't read.
+    let mut g2 = healthy();
+    g2.ps.vcache_service = Err("access denied".into());
+    g2.game_dvr = Ok(GameDvrValues { gamedvr_enabled: Some(0), app_capture: None });
+    let f = audit(&g2);
+    assert_eq!(f.severity, Severity::UnableToVerify);
+    assert!(f.found.contains("couldn't be read"), "{}", f.found);
+    // No word that the driver is in place when it wasn't read.
+    g2.plan =
+        Ok(PlanReading { guid: OTHER_PLAN.into(), name: Some("High performance".into()), min_cores_ac: Some(10) });
+    let f = audit(&g2);
+    assert_eq!(f.severity, Severity::PotentialImprovement);
+    assert!(!f.found.contains("in place") && f.found.contains("couldn't be read"), "{}", f.found);
     // A real problem still shows when something else couldn't be read.
     g.plan.as_mut().unwrap().min_cores_ac = Some(100);
     assert_eq!(audit(&g).severity, Severity::NeedsAttention);
@@ -451,14 +464,14 @@ fn indexer_backoff_policy() {
 
 #[test]
 fn memory_compression_states() {
-    let f = |m: Result<MemCompression, String>| {
+    let f = |m: Result<bool, String>| {
         let mut g = healthy();
         g.ps.mem_compression = m;
         find(&evaluate(&g, &x3d()), "memory_compression").unwrap().clone()
     };
-    let on = f(Ok(MemCompression::Reported(true)));
+    let on = f(Ok(true));
     assert_eq!((on.severity, on.confidence.unwrap().0), (Severity::Healthy, Confidence::Confirmed));
-    let off = f(Ok(MemCompression::Reported(false)));
+    let off = f(Ok(false));
     assert_eq!(off.severity, Severity::Informational, "restoring the default is offered as information only");
     assert!(off.todo.unwrap().contains("Enable-MMAgent"));
     // A real read error keeps the generic "couldn't read" card.

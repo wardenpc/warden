@@ -69,6 +69,7 @@ them are compatible with Warden's own licence, GPL-3.0-or-later.
 | serde | 1.0.230 | MIT OR Apache-2.0 | Warden (setup only indirectly, through other crates) |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | Warden |
 | winreg | 0.52.0 | MIT | Warden, setup |
+| windows | 0.58.0 | MIT OR Apache-2.0 | Warden |
 | windows-sys | 0.59.0 | MIT OR Apache-2.0 | Warden, setup |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Warden, setup |
 | image | 0.25.10 | MIT OR Apache-2.0 | setup (build step and runtime) |

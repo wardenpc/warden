@@ -66,6 +66,11 @@ pub fn existing_install() -> Option<Existing> {
         if loc.is_empty() {
             continue;
         }
+        // The drive it was on is gone: there's nothing to update, and the
+        // folder must be one the user can choose.
+        if loc.as_bytes().get(1) == Some(&b':') && drive_type(loc) == DRIVE_NO_ROOT_DIR {
+            continue;
+        }
         let version = key.get_value::<String, _>("DisplayVersion").ok().filter(|v| !v.trim().is_empty());
         return Some(Existing { dir: PathBuf::from(loc), version, desktop_shortcut: desktop_shortcut_exists() });
     }
@@ -171,17 +176,29 @@ fn is_within(inner: &str, outer: &str) -> bool {
     !o.is_empty() && (i == o || i.starts_with(&format!("{o}\\")))
 }
 
+const DRIVE_NO_ROOT_DIR: u32 = 1;
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
+
+/// The kind of the drive a path like `D:\Games` is on.
+fn drive_type(path: &str) -> u32 {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let root = wide(format!("{}:\\", path.chars().next().unwrap_or('C')));
+    // SAFETY: root is a NUL-terminated wide string like "C:\".
+    unsafe { GetDriveTypeW(root.as_ptr()) }
+}
+
 /// Check a typed or picked folder. Ok = the normalised path to install to.
 /// Err = a short sentence for the user.
 pub fn validate_dir(input: &str) -> Result<PathBuf, String> {
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
     let s = check_dir_syntax(input)?;
-    let root = wide(&s[..3]);
-    // SAFETY: root is a NUL-terminated wide string like "C:\".
-    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
-    // 2 = DRIVE_REMOVABLE, 3 = DRIVE_FIXED.
-    if kind != 2 && kind != 3 {
-        return Err(format!("Drive {} isn't available. Choose a folder on a local drive.", &s[..2]));
+    match drive_type(&s) {
+        DRIVE_FIXED => {}
+        // The install step refuses these too, but only after Windows' prompt.
+        DRIVE_REMOVABLE => {
+            return Err(format!("Drive {} can be unplugged. Choose a folder on a built-in drive.", &s[..2]));
+        }
+        _ => return Err(format!("Drive {} isn't available. Choose a folder on a local drive.", &s[..2])),
     }
     if fs::metadata(&s).map(|m| m.is_file()).unwrap_or(false) {
         return Err("That's a file, not a folder. Choose a folder.".into());
@@ -208,6 +225,13 @@ pub fn with_warden_child(picked: &Path) -> PathBuf {
 // ---------------------------------------------------------------------------
 // State checks
 // ---------------------------------------------------------------------------
+
+/// Pure: is `installed` newer than `this`? Versions like "0.9.1"; anything
+/// else says nothing, so no.
+pub fn is_newer(installed: &str, this: &str) -> bool {
+    let parts = |v: &str| v.trim().split('.').map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+    matches!((parts(installed), parts(this)), (Some(a), Some(b)) if a > b)
+}
 
 fn mutex_exists(name: &str) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ACCESS_DENIED};
@@ -310,13 +334,16 @@ pub struct Job {
 
 /// Inno's command-line arguments. Values are quoted the way Inno parses them
 /// (a quoted value after `=`; validated paths never contain `"`).
-pub(crate) fn inno_args(opts: &Options, log: &Path) -> Vec<String> {
+/// Without `log` (see [`hold_log`]) Inno runs without one.
+pub(crate) fn inno_args(opts: &Options, log: Option<&Path>) -> Vec<String> {
     let mut a: Vec<String> =
         ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCANCEL", "/SP-", "/NORESTARTAPPLICATIONS"]
             .iter()
             .map(|s| s.to_string())
             .collect();
-    a.push(format!("/LOG=\"{}\"", log.display()));
+    if let Some(log) = log {
+        a.push(format!("/LOG=\"{}\"", log.display()));
+    }
     if let Some(d) = &opts.dir {
         a.push(format!("/DIR=\"{}\"", d.display()));
     }
@@ -504,6 +531,73 @@ pub(crate) fn lock_and_verify(exe: &Path, expected: &[u8]) -> Result<fs::File, S
     Ok(lock)
 }
 
+/// Who may use Inno's log: administrators and Windows write it, the user who
+/// owns it only reads it (OW also takes away an owner's right to change this).
+const LOG_SDDL: &str = "D:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;OW)";
+
+/// Create Inno's log file, empty, and hold it. Inno overwrites it by path as
+/// administrator, in a folder the user's other programs can write to. While
+/// the returned handle is open the file can't be deleted or renamed, and
+/// [`LOG_SDDL`] keeps those programs from turning it into a link where it is.
+/// `None` if that fails: then Inno must run without a log.
+pub(crate) fn hold_log(log: &Path) -> Option<fs::File> {
+    hold_log_as(log, LOG_SDDL)
+}
+
+fn hold_log_as(log: &Path, sddl: &str) -> Option<fs::File> {
+    use std::os::windows::io::FromRawHandle as _;
+    use windows_sys::Win32::Foundation::{LocalFree, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let (path, sddl) = (wide(log), wide(sddl));
+    let mut sd = std::ptr::null_mut();
+    // SAFETY: `sddl` is NUL-terminated and `sd` a valid out pointer; the size is optional.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd,
+        bInheritHandle: 0,
+    };
+    // Read access only: Inno shares its log for reading, not for writing.
+    // SAFETY: `path` is NUL-terminated, `sa` and the descriptor in it outlive the call.
+    let h = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            &sa,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    // SAFETY: `sd` was allocated by the conversion above and isn't used after this.
+    unsafe { LocalFree(sd) };
+    // SAFETY: a valid new file handle that nothing else owns.
+    (h != INVALID_HANDLE_VALUE).then(|| unsafe { fs::File::from_raw_handle(h as _) })
+}
+
+/// Inno stops with exit code 1, before it changes anything, when it can't open
+/// its log. The log is then still empty, and it's run once more without one.
+fn retry_without_log(code: u32, had_log: bool, log_text: &str) -> bool {
+    had_log && code == 1 && log_text.is_empty()
+}
+
 /// The worker: extract, verify, run Inno, follow the log, map the result.
 fn run(opts: &Options, set_phase: &dyn Fn(Phase)) -> Outcome {
     if !has_payload() {
@@ -535,33 +629,39 @@ fn run(opts: &Options, set_phase: &dyn Fn(Phase)) -> Outcome {
     };
 
     // (d) Run Inno. It is asInvoker and asks for administrator rights itself.
-    let args = inno_args(opts, &log);
-    let mut cmd = Command::new(&exe);
-    for a in &args {
-        cmd.raw_arg(a);
+    let held_log = hold_log(&log);
+    let read_log = || fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).ok();
+    let run_inno = |log: Option<&Path>| -> std::io::Result<u32> {
+        let mut cmd = Command::new(&exe);
+        for a in &inno_args(opts, log) {
+            cmd.raw_arg(a);
+        }
+        let mut child = cmd.current_dir(&dir).spawn()?;
+        // (e) Follow the log until Inno exits.
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status.code().map(|c| c as u32).unwrap_or(u32::MAX)),
+                Ok(None) => {}
+                Err(_) => return Ok(u32::MAX),
+            }
+            set_phase(match read_log() {
+                Some(text) => phase_from_log(&text),
+                None => Phase::WaitingForApproval,
+            });
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
+    let mut ran = run_inno(held_log.as_ref().map(|_| log.as_path()));
+    if ran.as_ref().is_ok_and(|&c| retry_without_log(c, held_log.is_some(), &read_log().unwrap_or_default())) {
+        ran = run_inno(None);
     }
-    let mut child = match cmd.current_dir(&dir).spawn() {
+    let code = match ran {
         Ok(c) => c,
         Err(e) => {
             drop(lock);
             let _ = fs::remove_file(&exe);
             return fail(format!("Setup couldn't start the installer ({e})."));
         }
-    };
-
-    // (e) Follow the log until Inno exits.
-    let read_log = || fs::read(&log).map(|b| String::from_utf8_lossy(&b).into_owned()).ok();
-    let code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code().map(|c| c as u32).unwrap_or(u32::MAX),
-            Ok(None) => {}
-            Err(_) => break u32::MAX,
-        }
-        set_phase(match read_log() {
-            Some(text) => phase_from_log(&text),
-            None => Phase::WaitingForApproval,
-        });
-        std::thread::sleep(Duration::from_millis(150));
     };
     let log_text = read_log().unwrap_or_default();
     if code == 0 {
@@ -572,10 +672,12 @@ fn run(opts: &Options, set_phase: &dyn Fn(Phase)) -> Outcome {
     let installed_dir = existing_install().map(|e| e.dir).or_else(|| opts.dir.clone()).unwrap_or_else(default_dir);
     let warden = installed_dir.join("warden.exe");
     let found = warden.is_file().then_some(warden);
-    let log_path = log.is_file().then(|| log.clone());
+    // An empty log was never written by Inno: nothing to show.
+    let log_path = fs::metadata(&log).is_ok_and(|m| m.len() > 0).then(|| log.clone());
     let outcome = outcome_for(code, found, &installed_dir, log_path, &log_text);
 
     // (g) Tidy up: keep only a failure log.
+    drop(held_log);
     drop(lock);
     let _ = fs::remove_file(&exe);
     if !matches!(outcome, Outcome::Failed { .. }) {
@@ -731,9 +833,28 @@ pub fn pick_folder(owner: isize, start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Open a log file in Notepad (failure page).
+/// Open a log file in Windows' own Notepad (failure page). The full path: by
+/// name alone, a notepad.exe next to this setup would be started instead.
 pub fn open_log(path: &Path) {
-    let _ = Command::new("notepad.exe").arg(path).spawn();
+    if let Some(notepad) = notepad() {
+        let _ = Command::new(notepad).arg(path).spawn();
+    }
+}
+
+fn notepad() -> Option<PathBuf> {
+    let mut buf = [0u16; 260];
+    // SAFETY: the buffer and its length in UTF-16 units.
+    let n = unsafe {
+        windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32)
+    } as usize;
+    (n > 0 && n < buf.len()).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])).join("notepad.exe"))
+}
+
+#[cfg(test)]
+#[test]
+fn the_log_opens_in_windows_own_notepad() {
+    let p = notepad().unwrap();
+    assert!(p.is_absolute() && p.is_file(), "{}", p.display());
 }
 
 /// Remove this run's temporary folder (best effort; keeps a failure log
@@ -747,6 +868,23 @@ pub fn cleanup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_setup_is_noticed() {
+        assert!(is_newer("0.9.1", "0.9.0") && is_newer("0.10.0", "0.9.9") && is_newer("1.0.0", "0.9.1"));
+        assert!(!is_newer("0.9.0", "0.9.0") && !is_newer("0.8.4", "0.9.0"));
+        assert!(!is_newer("0.9.1-beta", "0.9.0") && !is_newer("", "0.9.0"), "unreadable says nothing");
+    }
+
+    #[test]
+    fn drives_are_told_apart() {
+        let windows = std::env::var("SystemRoot").unwrap();
+        assert_eq!(drive_type(&windows), DRIVE_FIXED);
+        let missing = ('D'..='Z').map(|c| format!("{c}:\\Warden")).find(|p| drive_type(p) == DRIVE_NO_ROOT_DIR);
+        if let Some(p) = missing {
+            assert!(validate_dir(&p).unwrap_err().contains("isn't available"));
+        }
+    }
 
     #[test]
     fn syntax_accepts_and_normalises() {
@@ -838,7 +976,7 @@ mod tests {
     fn args_for_fresh_install_and_upgrade() {
         let log = Path::new(r"C:\Users\x\AppData\Local\Temp\Warden-Setup-1-ab\install.log");
         let fresh = Options { dir: Some(PathBuf::from(r"D:\My Games\Warden")), desktop_shortcut: true };
-        let a = inno_args(&fresh, log);
+        let a = inno_args(&fresh, Some(log));
         assert_eq!(
             a,
             vec![
@@ -854,9 +992,12 @@ mod tests {
             ]
         );
         let upgrade = Options { dir: None, desktop_shortcut: false };
-        let b = inno_args(&upgrade, log);
+        let b = inno_args(&upgrade, Some(log));
         assert!(!b.iter().any(|x| x.starts_with("/DIR")), "upgrade keeps Inno's previous folder");
         assert_eq!(b.last().unwrap(), r#"/MERGETASKS="!desktopicon""#);
+        // No log could be held: everything else stays the same.
+        let c = inno_args(&upgrade, None);
+        assert_eq!(c, b.iter().filter(|x| !x.starts_with("/LOG")).cloned().collect::<Vec<_>>());
     }
 
     #[test]
@@ -1030,6 +1171,57 @@ mod tests {
         assert_eq!(fs::read(&exe).unwrap(), bytes);
         drop(lock);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn held_log_cant_be_swapped_or_turned_into_a_link() {
+        let dir = scratch("log");
+        let log = dir.join("install.log");
+        let held = hold_log(&log).expect("a new log is created and held");
+        assert_eq!(phase_from_log(&fs::read_to_string(&log).unwrap()), Phase::WaitingForApproval, "empty at first");
+        assert!(fs::remove_file(&log).is_err(), "delete blocked");
+        assert!(fs::rename(&log, dir.join("other.log")).is_err(), "rename blocked");
+        fs::write(dir.join("planted.log"), "x").unwrap();
+        assert!(fs::rename(dir.join("planted.log"), &log).is_err(), "replacing it blocked");
+        // Making it a link in place takes one of the first two rights; the
+        // third would hand them out. Administrators (CI) keep all of them.
+        const RIGHTS: [(u32, &str); 3] = [(0x2, "write data"), (0x100, "write attributes"), (0x40000, "change access")];
+        for (right, what) in RIGHTS {
+            let opened = fs::OpenOptions::new().access_mode(right).open(&log);
+            assert_eq!(opened.is_ok(), is_elevated(), "{what}");
+        }
+        drop(held);
+        fs::remove_dir_all(&dir).expect("setup can still remove its folder");
+    }
+
+    #[test]
+    fn inno_can_write_the_held_log_while_setup_reads_it() {
+        let dir = scratch("log-write");
+        let log = dir.join("install.log");
+        // Everyone may write here: this process stands in for the elevated Inno.
+        let held = hold_log_as(&log, "D:P(A;;FA;;;WD)").unwrap();
+        let mut inno = fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(1).open(&log).unwrap();
+        std::io::Write::write_all(&mut inno, b"Starting the installation process.\n").unwrap();
+        assert_eq!(phase_from_log(&fs::read_to_string(&log).unwrap()), Phase::Installing);
+        drop((inno, held));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_problem_never_stops_the_install() {
+        let dir = scratch("nolog");
+        let log = dir.join("install.log");
+        fs::write(&log, "someone else's").unwrap();
+        assert!(hold_log(&log).is_none(), "a file already there is never used");
+        assert_eq!(fs::read_to_string(&log).unwrap(), "someone else's");
+        fs::remove_dir_all(&dir).unwrap();
+        // Inno couldn't open the held log: once more without it.
+        assert!(retry_without_log(1, true, ""));
+        // Not after a real error (it is in the log), a declined prompt, a
+        // success, or a run that had no log.
+        assert!(!retry_without_log(1, true, "Log opened."));
+        assert!(!retry_without_log(2, true, "") && !retry_without_log(0, true, ""));
+        assert!(!retry_without_log(1, false, ""));
     }
 
     #[test]

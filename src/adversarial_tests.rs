@@ -97,6 +97,8 @@ fn damaged_settings_are_kept_before_defaults_are_used() {
     for text in damaged_texts() {
         std::fs::write(&p, &text).unwrap();
         let s = Settings::load();
+        assert!(!s.read_only && !s.unreadable, "the new settings can be saved");
+        let s = Settings { restarted: false, ..s };
         assert_eq!(s, Settings::default(), "{:?}", String::from_utf8_lossy(&text[..text.len().min(40)]));
     }
     let kept = copies(&d.0, "settings");
@@ -341,11 +343,11 @@ fn large_history_loads_and_stays_capped() {
 // Profiles
 // ---------------------------------------------------------------------------
 
-/// Profiles hold the record of an interrupted switch, so damage of any kind
-/// (invalid UTF-8 included: read lossily, it would be saved altered) keeps a
-/// copy and refuses saves.
+/// Damage of any kind (invalid UTF-8 included: read lossily, it would be
+/// saved altered) keeps an exact copy before a new file is started. A file
+/// that can't be read at all is never saved over.
 #[test]
-fn damaged_profiles_are_kept_and_never_saved_over() {
+fn damaged_profiles_are_kept_before_a_new_file_is_started() {
     let d = scratch("adv-profiles");
     let p = d.0.join("profiles.json");
     let mut utf8_inside = br#"{"version":1,"active":"caf"#.to_vec();
@@ -355,9 +357,9 @@ fn damaged_profiles_are_kept_and_never_saved_over() {
     for text in &texts {
         std::fs::write(&p, text).unwrap();
         let s = ProfileStore::load_from(&p);
-        assert!(s.unreadable, "{:?}", String::from_utf8_lossy(&text[..text.len().min(40)]));
-        assert!(s.save_to(&p).is_err());
+        assert!(s.restarted && !s.unreadable, "{:?}", String::from_utf8_lossy(&text[..text.len().min(40)]));
         assert_eq!(&std::fs::read(&p).unwrap(), text);
+        s.save_to(&p).unwrap();
     }
     assert_eq!(copies(&d.0, "profiles").len(), texts.len());
     // Locked and oversized: unreadable too, never saved over.

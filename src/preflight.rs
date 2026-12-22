@@ -6,6 +6,7 @@
 //! data folder to prove it is writable). `evaluate` is pure and tested.
 
 use crate::backup::Backup;
+use crate::corrections;
 use crate::tweaks::{self, Status};
 use crate::util;
 
@@ -43,6 +44,9 @@ pub struct PreflightFacts {
     pub backup_unreadable: bool,
     /// backup.json is damaged (a copy was kept; saving refused, audit C6).
     pub backup_damaged: Option<String>,
+    /// Why nothing can be put back from Warden's backups, also when it is the
+    /// protected one for machine-wide changes ([`Backup::restore_blocker`]).
+    pub backup_blocked: Option<String>,
     /// Backup notes listed twice with the same value (loaded once; a warning).
     pub backup_repeated: Vec<String>,
     pub data_dir_writable: Result<(), String>,
@@ -56,9 +60,16 @@ pub struct TweakFacts {
     pub apply: bool,
     pub status: Status,
     pub warden_owned: bool,
+    /// Still set where Warden set it: on another adapter or in another plan.
+    pub elsewhere: bool,
     /// Only checked for applies (a revert restores recorded values).
     pub originals: Result<(), String>,
+    /// The change would be refused when it is made: what is wrong, and the
+    /// full reason. Only for applies (a refused undo doesn't stop the others).
+    pub refused: Option<Refusal>,
 }
+
+pub type Refusal = (&'static str, &'static str);
 
 impl Default for PreflightFacts {
     fn default() -> Self {
@@ -66,6 +77,7 @@ impl Default for PreflightFacts {
             backup_read_only: false,
             backup_unreadable: false,
             backup_damaged: None,
+            backup_blocked: None,
             backup_repeated: Vec::new(),
             data_dir_writable: Ok(()),
             per_tweak: Vec::new(),
@@ -77,26 +89,50 @@ impl Default for PreflightFacts {
 pub fn gather(changes: &[PlannedChange]) -> PreflightFacts {
     let b = Backup::load();
     let catalogue = tweaks::all();
+    let other_account = util::runs_as_other_account();
     PreflightFacts {
-        backup_read_only: b.read_only,
-        backup_unreadable: b.unreadable,
-        backup_damaged: b.damaged.then(|| crate::backup::damaged_message(&crate::backup::backup_path())),
-        backup_repeated: b.repeated_extras.clone(),
         data_dir_writable: probe_writable(),
         per_tweak: changes
             .iter()
             .filter_map(|c| {
                 let t = catalogue.iter().find(|t| t.id == c.id)?;
+                let (status, warden_owned) = (tweaks::status(t.id), tweaks::has_backup(t.id));
                 Some(TweakFacts {
                     id: t.id,
                     name: t.name,
                     apply: c.apply,
-                    status: tweaks::status(t.id),
-                    warden_owned: tweaks::has_backup(t.id),
+                    status,
+                    warden_owned,
+                    elsewhere: warden_owned && tweaks::recorded_status(t.id, status).1.is_some(),
                     originals: if c.apply { tweaks::originals_readable(t.id) } else { Ok(()) },
+                    refused: if c.apply { refusal(&mut corrections::WinPower, t.id, other_account, &b) } else { None },
                 })
             })
             .collect(),
+        ..backup_facts(&b)
+    }
+}
+
+/// What the loaded backup says about itself.
+fn backup_facts(b: &Backup) -> PreflightFacts {
+    PreflightFacts {
+        backup_read_only: b.read_only,
+        backup_unreadable: b.unreadable,
+        backup_damaged: b.damaged.then(|| crate::backup::damaged_message(&crate::backup::backup_path())),
+        backup_blocked: b.restore_blocker(),
+        backup_repeated: b.repeated_extras.clone(),
+        ..Default::default()
+    }
+}
+
+/// Would applying `id` be refused although it can be read and backed up?
+fn refusal(io: &mut impl corrections::PowerIo, id: &str, other_account: bool, b: &Backup) -> Option<Refusal> {
+    if other_account && tweaks::touches_user_hive(id) {
+        Some(("Warden runs as another account", util::OTHER_ACCOUNT))
+    } else if corrections::recorded_in_other_plan(io, b, id) {
+        Some(("changed in another power plan", corrections::OTHER_PLAN))
+    } else {
+        None
     }
 }
 
@@ -142,6 +178,8 @@ pub fn evaluate(f: &PreflightFacts) -> Vec<PreCheck> {
              until it can be read, so your originals are never overwritten. Try again shortly."
                 .into(),
         ));
+    } else if let Some(why) = &f.backup_blocked {
+        out.push(all(CheckLevel::Block, "Warden's protected backup can't be used", why.clone()));
     } else {
         out.push(all(CheckLevel::Ok, "Backups available", "Warden's backup file can be read and saved.".into()));
         if !f.backup_repeated.is_empty() {
@@ -157,6 +195,10 @@ pub fn evaluate(f: &PreflightFacts) -> Vec<PreCheck> {
         let one = |level, title: String, detail: String| PreCheck { level, title, detail, tweak: Some(t.id) };
         // Needing administrator rights is never a blocker: those changes go to
         // the administrator helper, and Windows asks (A2).
+        if let Some((what, why)) = t.refused {
+            out.push(one(CheckLevel::Block, format!("{}: {what}", t.name), why.into()));
+            continue;
+        }
         if t.apply {
             if let Err(e) = &t.originals {
                 out.push(one(
@@ -167,17 +209,22 @@ pub fn evaluate(f: &PreflightFacts) -> Vec<PreCheck> {
                 continue;
             }
         }
+        // An undo works from Warden's own record: what the setting reads now
+        // doesn't block it, and a value changed since is kept.
         match t.status {
+            _ if !t.apply => {}
             Status::Unsupported => out.push(one(
                 CheckLevel::Block,
                 format!("{}: not supported on this PC", t.name),
-                "No hardware here offers this setting.".into(),
+                tweaks::unsupported_reason(t.id).into(),
             )),
             Status::Unknown => out.push(one(
                 CheckLevel::Block,
                 format!("{}: current state unreadable", t.name),
                 "Warden won't change a setting it can't verify afterwards.".into(),
             )),
+            // Set on another adapter: nobody changed it, and each has its record.
+            _ if t.elsewhere => {}
             s if t.warden_owned && s != Status::Applied => out.push(one(
                 CheckLevel::Warn,
                 format!("{}: changed outside Warden", t.name),
@@ -196,7 +243,7 @@ pub fn evaluate(f: &PreflightFacts) -> Vec<PreCheck> {
             out.push(one(
                 CheckLevel::Ok,
                 format!("{}: left as is", t.name),
-                "Warden didn't change it, so there is nothing of Warden's to restore.".into(),
+                "Warden has no record of changing it, so there is nothing of Warden's to restore.".into(),
             ));
         }
     }
@@ -208,6 +255,11 @@ pub fn evaluate(f: &PreflightFacts) -> Vec<PreCheck> {
 /// skip that tweak).
 pub fn can_proceed(checks: &[PreCheck]) -> bool {
     !checks.iter().any(|c| c.level == CheckLevel::Block && c.tweak.is_none())
+}
+
+/// Why a check blocks `id`, if one does.
+pub fn block_reason(checks: &[PreCheck], id: &str) -> Option<String> {
+    checks.iter().find(|c| c.level == CheckLevel::Block && c.tweak == Some(id)).map(|c| c.detail.clone())
 }
 
 /// Tweaks a check blocks.
@@ -239,7 +291,7 @@ pub fn create_restore_point(description: &str) -> Result<String, String> {
         .into()),
         Err(e) => Err(format!(
             "No restore point was created ({}). System Protection may be off for this drive.",
-            e.lines().next().unwrap_or("unknown error").trim()
+            util::command_error(&e).trim_end_matches('.')
         )),
     }
 }
@@ -249,7 +301,16 @@ mod tests {
     use super::*;
 
     fn tf(id: &'static str, apply: bool, status: Status, owned: bool) -> TweakFacts {
-        TweakFacts { id, name: id, apply, status, warden_owned: owned, originals: Ok(()) }
+        TweakFacts {
+            id,
+            name: id,
+            apply,
+            status,
+            warden_owned: owned,
+            elsewhere: false,
+            originals: Ok(()),
+            refused: None,
+        }
     }
 
     #[test]
@@ -299,6 +360,45 @@ mod tests {
         }
     }
 
+    /// The protected backup (machine-wide originals) counts too. One that was
+    /// never made isn't a problem: a new PC isn't blocked.
+    #[test]
+    fn an_unusable_protected_backup_blocks_everything() {
+        let b = Backup { machine_blocked: Some("machine-backup.json is damaged".into()), ..Default::default() };
+        let c = evaluate(&backup_facts(&b));
+        assert!(!can_proceed(&c), "{c:?}");
+        assert_eq!(c[0].detail, "machine-backup.json is damaged", "the reason Revert everything gives");
+        assert!(can_proceed(&evaluate(&backup_facts(&Backup::default()))));
+    }
+
+    /// One change that would be refused is skipped with the reason; the rest goes on.
+    fn assert_only_blocks(id: &'static str, refused: Option<Refusal>, why: &str) {
+        let t = TweakFacts { refused, ..tf(id, true, Status::NotApplied, false) };
+        let per_tweak = vec![t, tf("hags", true, Status::NotApplied, false)];
+        let c = evaluate(&PreflightFacts { per_tweak, ..Default::default() });
+        assert!(can_proceed(&c), "{c:?}");
+        assert_eq!(blocked_tweaks(&c), [id]);
+        assert_eq!(block_reason(&c, id).as_deref(), Some(why));
+    }
+
+    #[test]
+    fn another_accounts_settings_are_skipped_with_the_reason() {
+        let (b, mut io) = (Backup::default(), corrections::tests::active_plan(1));
+        assert_eq!(refusal(&mut io, "game_mode", false, &b), None);
+        assert_eq!(refusal(&mut io, "hags", true, &b), None, "machine-wide");
+        assert_only_blocks("game_mode", refusal(&mut io, "game_mode", true, &b), util::OTHER_ACCOUNT);
+    }
+
+    #[test]
+    fn a_correction_made_in_another_power_plan_is_skipped_with_the_reason() {
+        use corrections::{tests::active_plan, BOOST, EPP};
+        let mut b = Backup::default();
+        corrections::apply(&mut active_plan(1), &mut b, BOOST, |_| Ok(())).unwrap();
+        assert_eq!(refusal(&mut active_plan(1), BOOST, false, &b), None, "the plan it was made in");
+        assert_eq!(refusal(&mut active_plan(2), EPP, false, &b), None, "never changed by Warden");
+        assert_only_blocks(BOOST, refusal(&mut active_plan(2), BOOST, false, &b), corrections::OTHER_PLAN);
+    }
+
     #[test]
     fn per_tweak_blocks_and_warnings() {
         let mut unreadable = tf("nagle_off", true, Status::NotApplied, false);
@@ -308,7 +408,9 @@ mod tests {
                 unreadable,
                 tf("nic_eee_off", true, Status::Unsupported, false),
                 tf("game_dvr_off", true, Status::Unknown, false),
-                tf("game_mode", false, Status::NotApplied, true),
+                tf("game_mode", true, Status::NotApplied, true),
+                tf("hags", false, Status::Unsupported, true),
+                tf("windowed_opt", false, Status::Unknown, true),
                 tf("power_plan", false, Status::Applied, false),
             ],
             ..Default::default()
@@ -320,6 +422,12 @@ mod tests {
             assert!(blocked.contains(&id), "{id}");
         }
         assert!(c.iter().any(|x| x.tweak == Some("game_mode") && x.level == CheckLevel::Warn), "external change");
+        let other = TweakFacts { elsewhere: true, ..tf("nagle_off", true, Status::NotApplied, true) };
+        let on_other = evaluate(&PreflightFacts { per_tweak: vec![other], ..Default::default() });
+        assert!(on_other.iter().all(|x| x.level == CheckLevel::Ok), "set on another adapter: {on_other:?}");
+        for id in ["hags", "windowed_opt"] {
+            assert!(!blocked.contains(&id), "{id}: undoing works from Warden's record, whatever it reads now");
+        }
         assert!(c.iter().any(|x| x.tweak == Some("power_plan") && x.title.contains("left as is")));
     }
 }

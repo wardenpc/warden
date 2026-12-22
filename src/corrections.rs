@@ -139,6 +139,12 @@ fn same(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
 
+/// A correction stored in the active power plan: it has to be judged again
+/// once another plan is active.
+pub fn in_power_plan(id: &str) -> bool {
+    setting_of(id).is_some()
+}
+
 fn setting_of(id: &str) -> Option<(GUID, GUID)> {
     match id {
         BOOST => Some((SUB_PROCESSOR, BOOST_GUID)),
@@ -344,15 +350,49 @@ pub fn has_record(b: &Backup, id: &str) -> bool {
     b.extras.contains_key(&extra_key(id))
 }
 
+/// Why [`apply`] refuses a setting it changed in a plan that isn't active now.
+pub const OTHER_PLAN: &str = "Warden changed this setting in another power plan. Revert that first.";
+
+/// Would [`apply`] refuse `id` with [`OTHER_PLAN`]?
+pub fn recorded_in_other_plan(io: &mut impl PowerIo, b: &Backup, id: &str) -> bool {
+    record_of(b, id).is_some_and(|r| io.active().is_ok_and(|a| guid_to_string(&a) != r.scheme))
+}
+
 /// Status of a processor correction: Applied when the setting isn't wrong,
 /// NotApplied when it is and a default exists, Unsupported when it's wrong
 /// but there's no safe value, Unknown when it can't be read.
 pub fn status(io: &mut impl PowerIo, id: &str) -> crate::tweaks::Status {
+    match io.active() {
+        Ok(scheme) => status_in(io, id, &scheme),
+        Err(_) => crate::tweaks::Status::Unknown,
+    }
+}
+
+/// [`status`] in the plan Warden corrected, when that isn't the active one
+/// (None: it is, or Warden corrected nothing). A plan that no longer exists
+/// is `PlanGone`.
+pub fn recorded_status(
+    io: &mut impl PowerIo,
+    b: &Backup,
+    id: &str,
+) -> Option<(crate::tweaks::Status, Option<crate::tweaks::Elsewhere>)> {
+    use crate::tweaks::{Elsewhere, Status};
+    if !recorded_in_other_plan(io, b, id) {
+        return None;
+    }
+    let scheme = guid_from_str(&record_of(b, id)?.scheme)?;
+    Some(match status_in(io, id, &scheme) {
+        Status::Applied => (Status::Applied, Some(Elsewhere::OtherPlan)),
+        Status::Unknown if io.plan_exists(&scheme) == Ok(false) => (Status::Unsupported, Some(Elsewhere::PlanGone)),
+        s => (s, None),
+    })
+}
+
+fn status_in(io: &mut impl PowerIo, id: &str, scheme: &GUID) -> crate::tweaks::Status {
     use crate::tweaks::Status;
     let Some((sub, setting)) = setting_of(id) else { return Status::Unknown };
-    let Ok(scheme) = io.active() else { return Status::Unknown };
-    let Ok(current) = io.read(&scheme, &sub, &setting) else { return Status::Unknown };
-    let default = io.default_value(&personality(&scheme), &sub, &setting).ok();
+    let Ok(current) = io.read(scheme, &sub, &setting) else { return Status::Unknown };
+    let default = io.default_value(&personality(scheme), &sub, &setting).ok();
     match target(id, current, default) {
         Ok(None) => Status::Applied,
         Ok(Some(_)) => Status::NotApplied,
@@ -381,7 +421,7 @@ pub fn apply(
     let earlier = record_of(b, id);
     let original = match &earlier {
         Some(r) if r.scheme == scheme_s => r.original,
-        Some(_) => return Err("Warden changed this setting in another power plan. Revert that first.".into()),
+        Some(_) => return Err(OTHER_PLAN.into()),
         None => current,
     };
     let rec = PowerRecord { scheme: scheme_s, original, written: value };
@@ -760,26 +800,6 @@ pub fn tcp_from_rows(rows: &[serde_json::Map<String, serde_json::Value>]) -> Res
     Ok(out)
 }
 
-/// Pure: "Name|AutoTuning|Congestion|Ecn" lines, the output of the old
-/// PowerShell read (kept for the parity test and the parser tests).
-#[cfg(test)]
-pub fn parse_tcp(out: &str) -> Vec<TcpTemplate> {
-    out.lines()
-        .filter_map(|l| {
-            let p: Vec<&str> = l.trim().split('|').map(str::trim).collect();
-            match p.as_slice() {
-                [n, a, c, e] if p.iter().all(|s| !s.is_empty()) => Some(TcpTemplate {
-                    name: n.to_string(),
-                    autotuning: a.to_string(),
-                    congestion: c.to_string(),
-                    ecn: e.to_string(),
-                }),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
 /// Pure: the netsh keyword for a value, from a fixed list (None: not one
 /// Warden can set, so not one it can restore either).
 fn tcp_keyword(field: &TcpField, value: &str) -> Option<&'static str> {
@@ -1123,11 +1143,11 @@ pub struct OffloadRecord {
     pub changes: Vec<OffloadChange>,
 }
 
-/// Pure: does a registry value read as `n` (text "0" or the number 0)?
-fn reg_is(v: &RegValue, n: &str) -> bool {
+/// Pure: does a registry value read as 0 (the text or the number)?
+fn reads_zero(v: &RegValue) -> bool {
     match v {
-        RegValue::Sz(s) => s.trim() == n,
-        RegValue::Dword(d) => d.to_string() == n,
+        RegValue::Sz(s) => s.trim() == "0",
+        RegValue::Dword(d) => *d == 0,
     }
 }
 
@@ -1149,7 +1169,7 @@ pub fn offload_changes(plan: &[OffloadFix], originals: &[Option<RegValue>]) -> R
     plan.iter()
         .zip(originals)
         .map(|(f, o)| match o {
-            Some(v) if reg_is(v, "0") => Ok(OffloadChange {
+            Some(v) if reads_zero(v) => Ok(OffloadChange {
                 keyword: f.keyword.to_string(),
                 original: v.clone(),
                 written: reg_like(v, &f.default)?,
@@ -1184,7 +1204,7 @@ pub fn offload_record_ok(r: &OffloadRecord) -> Result<(), String> {
             RegValue::Sz(s) => offload_on_value(s.trim()),
             RegValue::Dword(d) => offload_on_value(&d.to_string()),
         };
-        if offload_keyword(&c.keyword).is_none() || !reg_is(&c.original, "0") || !same_type || !written_on {
+        if offload_keyword(&c.keyword).is_none() || !reads_zero(&c.original) || !same_type || !written_on {
             return Err(format!("The offload backup lists a value Warden never writes ({})", c.keyword));
         }
     }
@@ -1201,11 +1221,21 @@ pub trait OffloadIo {
     fn internet_adapter(&mut self) -> Result<Option<crate::hw::NicFacts>, String>;
     /// The adapter id (NetCfgInstanceId) in a driver key; None when the key is gone.
     fn instance_id(&mut self, class_path: &str) -> Result<Option<String>, String>;
+    /// The driver key the adapter with this id has now; None when it's gone.
+    fn driver_key(&mut self, guid: &str) -> Result<Option<String>, String>;
     fn read(&mut self, class_path: &str, keyword: &str) -> Result<Option<RegValue>, String>;
     /// Write into the existing driver key (never creates it).
     fn write(&mut self, class_path: &str, keyword: &str, value: &RegValue) -> Result<(), String>;
+    /// Whether the adapter is turned off in Windows now (by the user, say).
+    fn turned_off(&mut self, guid: &str) -> Result<bool, String>;
     /// Restart the adapter so its driver reads the values (a short disconnect).
+    /// An adapter that is turned off stays off.
     fn restart(&mut self, guid: &str) -> Result<(), String>;
+    /// After a restart that failed: turn the adapter on again if the restart
+    /// left it off (its driver reads the values then). One that is on is
+    /// restarted only when `restart` says so. Only for an adapter that was on
+    /// before Warden restarted it. Ok means that it is on.
+    fn bring_back(&mut self, guid: &str, restart: bool) -> Result<(), String>;
     /// A game that seems to be running now, named for the message.
     fn game_running(&mut self) -> Option<String>;
 }
@@ -1223,32 +1253,87 @@ impl OffloadIo for WinOffloads {
             _ => None,
         })
     }
+    fn driver_key(&mut self, guid: &str) -> Result<Option<String>, String> {
+        crate::tweaks::adapter_driver_key(guid)
+    }
     fn read(&mut self, class_path: &str, keyword: &str) -> Result<Option<RegValue>, String> {
         crate::backup::read_value_exact("HKLM", class_path, keyword)
     }
     fn write(&mut self, class_path: &str, keyword: &str, value: &RegValue) -> Result<(), String> {
         crate::backup::write_existing_value("HKLM", class_path, keyword, value)
     }
+    fn turned_off(&mut self, guid: &str) -> Result<bool, String> {
+        let out = crate::util::powershell_timeout(&turned_off_script(guid)?, std::time::Duration::from_secs(60))?;
+        match out.trim() {
+            "off" => Ok(true),
+            "on" => Ok(false),
+            _ => Err("Windows didn't say whether the network adapter is on".into()),
+        }
+    }
     fn restart(&mut self, guid: &str) -> Result<(), String> {
         crate::util::powershell_timeout(&restart_script(guid)?, std::time::Duration::from_secs(90)).map(drop)
+    }
+    fn bring_back(&mut self, guid: &str, restart: bool) -> Result<(), String> {
+        let script = bring_back_script(guid, restart)?;
+        crate::util::powershell_timeout(&script, std::time::Duration::from_secs(120)).map(drop)
     }
     fn game_running(&mut self) -> Option<String> {
         crate::util::game_running()
     }
 }
 
-/// Pure: the script that restarts one adapter, found by its id (checked to be
-/// a GUID, so nothing else reaches PowerShell). A disabled adapter is left
-/// disabled: its driver reads the values when it's turned on.
-fn restart_script(guid: &str) -> Result<String, String> {
+/// Pure: the start of every adapter script. `Get-One` finds one adapter by its
+/// id (checked to be a GUID, so nothing else reaches PowerShell); `Test-Off`
+/// says whether it is turned off (its administrative state, a number that is
+/// the same in every Windows language).
+fn adapter_script(guid: &str, body: &str) -> Result<String, String> {
     if !crate::tweaks::is_braced_guid(guid) {
         return Err("Not a network adapter id".into());
     }
     Ok(format!(
-        "$a = @(Get-NetAdapter -ErrorAction Stop | Where-Object {{ $_.InterfaceGuid -eq '{guid}' }}); \
-         if ($a.Count -ne 1) {{ throw 'Windows did not find the adapter' }}; \
-         if ($a[0].Status -ne 'Disabled') {{ Restart-NetAdapter -InputObject $a[0] -Confirm:$false -ErrorAction Stop }}"
+        "function Get-One {{ $a = @(Get-NetAdapter -ErrorAction Stop | Where-Object {{ $_.InterfaceGuid -eq '{guid}' }}); \
+         if ($a.Count -ne 1) {{ throw 'Windows did not find the adapter' }}; $a[0] }}; \
+         function Test-Off($a) {{ [int]$a.InterfaceAdminStatus -eq 2 }}; {body}"
     ))
+}
+
+/// Pure: prints "off" or "on". Changes nothing.
+fn turned_off_script(guid: &str) -> Result<String, String> {
+    adapter_script(guid, "if (Test-Off (Get-One)) { 'off' } else { 'on' }")
+}
+
+/// Pure: the script that restarts one adapter. A disabled adapter is left
+/// disabled: its driver reads the values when it's turned on. A restart that
+/// leaves the adapter off is a failure, whatever Windows reported.
+fn restart_script(guid: &str) -> Result<String, String> {
+    adapter_script(
+        guid,
+        "$a = Get-One; if (-not (Test-Off $a)) { \
+         Restart-NetAdapter -InputObject $a -Confirm:$false -ErrorAction Stop; \
+         for ($i = 0; (Test-Off (Get-One)); $i++) { \
+         if ($i -ge 5) { throw 'the adapter is still turned off' }; Start-Sleep -Seconds 1 } }",
+    )
+}
+
+/// Pure: the script behind [`OffloadIo::bring_back`]. It tries a few times,
+/// because Windows may still be finishing the restart that failed.
+fn bring_back_script(guid: &str, restart: bool) -> Result<String, String> {
+    let restart = if restart {
+        "elseif (-not $read) { Restart-NetAdapter -InputObject $a -Confirm:$false -ErrorAction Stop; $read = $true }"
+    } else {
+        "else { $read = $true }"
+    };
+    adapter_script(
+        guid,
+        &format!(
+            "$read = $false; $why = 'the adapter is still turned off'; \
+             for ($i = 0; $i -lt 5; $i++) {{ try {{ $a = Get-One; \
+             if (Test-Off $a) {{ Enable-NetAdapter -InputObject $a -Confirm:$false -ErrorAction Stop; $read = $true }} \
+             {restart}; \
+             Start-Sleep -Seconds 1; if ($read -and -not (Test-Off (Get-One))) {{ exit 0 }} }} \
+             catch {{ $why = \"$_\"; Start-Sleep -Seconds 2 }} }}; throw $why"
+        ),
+    )
 }
 
 /// What Warden says when a game seems to be running.
@@ -1273,16 +1358,29 @@ pub fn offloads_status(io: &mut impl OffloadIo, b: &Backup) -> crate::tweaks::St
     }
 }
 
+/// `r` with the driver key its adapter has now: Windows can give the key
+/// another number (a new driver, another slot). None: the adapter is gone.
+fn follow_adapter(io: &mut impl OffloadIo, mut r: OffloadRecord) -> Result<Option<OffloadRecord>, String> {
+    if !io.instance_id(&r.class_path)?.is_some_and(|id| id.eq_ignore_ascii_case(&r.guid)) {
+        match io.driver_key(&r.guid)? {
+            Some(key) => r.class_path = key,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(r))
+}
+
 /// Status from the driver key Warden changed: NotApplied when a recorded
 /// offload is "0" again. None without a record.
 fn record_status(io: &mut impl OffloadIo, b: &Backup) -> Option<crate::tweaks::Status> {
     use crate::tweaks::Status;
     let r = offload_record(b)?;
+    let r = follow_adapter(io, r.clone()).ok().flatten().unwrap_or(r);
     let mut off = false;
     for c in &r.changes {
         let Some(kw) = offload_keyword(&c.keyword) else { return Some(Status::Unknown) };
         match io.read(&r.class_path, kw) {
-            Ok(v) => off |= v.is_some_and(|v| reg_is(&v, "0")),
+            Ok(v) => off |= v.is_some_and(|v| reads_zero(&v)),
             Err(_) => return Some(Status::Unknown),
         }
     }
@@ -1312,15 +1410,26 @@ pub struct OffloadApplied {
     pub new_value: String,
 }
 
+/// What to do when the adapter may still be off.
+const ADAPTER_OFF_HELP: &str = "if the connection doesn't come back, turn the network adapter on in Settings > \
+                                Network & internet > Advanced network settings, or restart the PC";
+
 /// Restart the adapter, then check that its driver key still holds `expect`
-/// (the driver reads its values while it starts).
+/// (the driver reads its values while it starts). `recover`: the restart
+/// before this one failed and may have left the adapter off, although it was
+/// on before Warden's change.
 fn restart_and_check(
     io: &mut impl OffloadIo,
     guid: &str,
     class_path: &str,
     expect: &[(&str, &RegValue)],
+    recover: bool,
 ) -> Result<(), String> {
-    io.restart(guid)?;
+    if recover {
+        io.bring_back(guid, true)?;
+    } else {
+        io.restart(guid)?;
+    }
     for (kw, v) in expect {
         let now = io.read(class_path, kw)?;
         if now.as_ref() != Some(*v) {
@@ -1331,6 +1440,16 @@ fn restart_and_check(
         }
     }
     Ok(())
+}
+
+/// The values couldn't be put back after a failed restart: at least the
+/// adapter must not stay off (never restarted here). What to add to the
+/// message when it may be.
+fn stay_online(io: &mut impl OffloadIo, guid: &str) -> String {
+    match io.bring_back(guid, false) {
+        Ok(()) => String::new(),
+        Err(e) => format!(" The adapter may be turned off ({e}); {ADAPTER_OFF_HELP}."),
+    }
 }
 
 /// Write each value and read it back; the failures (none when all of them
@@ -1373,18 +1492,10 @@ pub fn offloads_apply(
 
     // First write wins: an earlier record keeps its originals.
     let mut earlier = offload_record(b);
-    if let Some(r) = &earlier {
-        let same = r.guid.eq_ignore_ascii_case(&nic.guid) && r.class_path.eq_ignore_ascii_case(&nic.class_path);
-        // A stale record: its driver key is gone or now belongs to another
-        // adapter (a driver reinstall gives the adapter a new key). Revert
-        // would only forget it, so it's dropped and this starts fresh. An
-        // edited record, or one whose key still belongs to its adapter, stays.
-        if !same
-            && offload_record_ok(r).is_ok()
-            && !io.instance_id(&r.class_path)?.is_some_and(|id| id.eq_ignore_ascii_case(&r.guid))
-        {
-            earlier = None;
-        }
+    // A stale record: its adapter is gone. Revert would only forget it, so
+    // it's dropped and this starts fresh. An edited record stays.
+    if let Some(r) = earlier.clone().filter(|r| offload_record_ok(r).is_ok()) {
+        earlier = follow_adapter(io, r)?;
     }
     let mut rec = match &earlier {
         Some(r) if r.guid.eq_ignore_ascii_case(&nic.guid) && r.class_path.eq_ignore_ascii_case(&nic.class_path) => {
@@ -1463,7 +1574,8 @@ pub fn offloads_apply(
     // the values found just now are written back and the adapter restarted
     // again; if they can't be written back, the record stays for Revert.
     let written: Vec<(&str, &RegValue)> = plan.iter().zip(&changes).map(|(f, c)| (f.keyword, &c.written)).collect();
-    if let Err(e) = restart_and_check(io, &nic.guid, &nic.class_path, &written) {
+    // The adapter carries the internet connection, so it is on.
+    if let Err(e) = restart_and_check(io, &nic.guid, &nic.class_path, &written, false) {
         let originals: Vec<(&str, &RegValue)> =
             plan.iter().zip(&changes).map(|(f, c)| (f.keyword, &c.original)).collect();
         let errors = write_checked(io, &nic.class_path, &originals);
@@ -1471,8 +1583,9 @@ pub fn offloads_apply(
             // The record (saved before the first write) stays: Revert retries.
             return Err(format!(
                 "The adapter didn't restart properly ({e}), and putting the previous values back also failed \
-                 ({}). Warden kept its backup, so Revert can try again.",
-                errors.join("; ")
+                 ({}). Warden kept its backup, so Revert can try again.{}",
+                errors.join("; "),
+                stay_online(io, &nic.guid)
             ));
         }
         // Back as they were: the record goes back to what it was before this call.
@@ -1488,14 +1601,14 @@ pub fn offloads_apply(
             }
         }
         let _ = save(b);
-        return Err(match restart_and_check(io, &nic.guid, &nic.class_path, &originals) {
+        return Err(match restart_and_check(io, &nic.guid, &nic.class_path, &originals, true) {
             Ok(()) => format!(
                 "The adapter didn't restart properly ({e}), so Warden put the previous values back. Nothing was \
                  changed."
             ),
             Err(e2) => format!(
                 "The adapter didn't restart properly ({e}), so Warden put the previous values back. Restarting \
-                 the adapter again also failed ({e2}); if the connection doesn't come back, restart the PC."
+                 the adapter again also failed ({e2}); {ADAPTER_OFF_HELP}."
             ),
         });
     }
@@ -1508,14 +1621,15 @@ pub fn offloads_apply(
 /// Put back the exact values Warden recorded, then restart the adapter (if it
 /// doesn't, Warden's values go back and the record stays, so nothing is left
 /// half done). A value changed after Warden's change is kept (audit C3); an
-/// adapter that is gone, or whose driver key now belongs to another adapter,
+/// adapter whose driver key got another number is followed; one that is gone
 /// has nothing left to restore.
 pub fn offloads_revert(
     io: &mut impl OffloadIo,
     b: &mut Backup,
     mut save: impl FnMut(&Backup) -> Result<(), String>,
 ) -> Result<(), String> {
-    let rec = offload_record(b).ok_or("No Warden backup for the network offloads (they weren't changed by Warden)")?;
+    let mut rec =
+        offload_record(b).ok_or("No Warden backup for the network offloads (they weren't changed by Warden)")?;
     offload_record_ok(&rec)
         .map_err(|e| format!("{e}. The backup file may have been edited, so Warden didn't restore the offloads."))?;
     if let Some(g) = io.game_running() {
@@ -1525,14 +1639,19 @@ pub fn offloads_revert(
         b.extras.remove(&extra_key(OFFLOADS));
         b.tweaks.remove(OFFLOADS);
     };
-    match io.instance_id(&rec.class_path)? {
-        Some(id) if id.eq_ignore_ascii_case(&rec.guid) => {}
-        _ => {
-            // The adapter was removed (or its key reused): its settings went with it.
+    rec = match follow_adapter(io, rec)? {
+        Some(rec) => rec,
+        None => {
+            // The adapter was removed: its settings went with it.
             forget(b);
-            return save(b);
+            save(b)?;
+            return Err(
+                "The network adapter this was changed on is no longer on this PC, so there was nothing to put \
+                        back."
+                    .into(),
+            );
         }
-    }
+    };
     let mut todo = Vec::new();
     let mut kept = Vec::new();
     for c in &rec.changes {
@@ -1543,6 +1662,14 @@ pub fn offloads_revert(
             v => kept.push(format!("{kw} ({})", crate::backup::describe_value(v.as_ref()))),
         }
     }
+    // Read before anything is written: an adapter the user turned off stays
+    // off, one that was on must be on again whatever happens below.
+    let was_off = if todo.is_empty() {
+        false
+    } else {
+        io.turned_off(&rec.guid)
+            .map_err(|e| format!("Warden couldn't check the network adapter ({e}), so nothing was changed"))?
+    };
     let errors: Vec<String> = todo
         .iter()
         .filter_map(|(kw, c)| io.write(&rec.class_path, kw, &c.original).err().map(|e| format!("{kw}: {e}")))
@@ -1564,26 +1691,26 @@ pub fn offloads_revert(
     // still describes the PC) and the adapter restarted again: Revert retries.
     if !todo.is_empty() {
         let originals: Vec<(&str, &RegValue)> = todo.iter().map(|(kw, c)| (*kw, &c.original)).collect();
-        if let Err(e) = restart_and_check(io, &rec.guid, &rec.class_path, &originals) {
+        if let Err(e) = restart_and_check(io, &rec.guid, &rec.class_path, &originals, false) {
             let ours: Vec<(&str, &RegValue)> = todo.iter().map(|(kw, c)| (*kw, &c.written)).collect();
             let errors = write_checked(io, &rec.class_path, &ours);
             if !errors.is_empty() {
                 return Err(format!(
                     "The adapter didn't restart properly ({e}), and putting Warden's values back also failed ({}), \
                      so some offloads may be restored and others not. Warden kept its backup, so Revert can try \
-                     again.",
-                    errors.join("; ")
+                     again.{}",
+                    errors.join("; "),
+                    if was_off { String::new() } else { stay_online(io, &rec.guid) }
                 ));
             }
-            return Err(match restart_and_check(io, &rec.guid, &rec.class_path, &ours) {
+            return Err(match restart_and_check(io, &rec.guid, &rec.class_path, &ours, !was_off) {
                 Ok(()) => format!(
                     "The adapter didn't restart properly ({e}), so Warden put its values back and kept its backup. \
                      Nothing was changed; Revert can try again."
                 ),
                 Err(e2) => format!(
                     "The adapter didn't restart properly ({e}), so Warden put its values back and kept its backup. \
-                     Restarting the adapter again also failed ({e2}); if the connection doesn't come back, restart \
-                     the PC. Revert can try again."
+                     Restarting the adapter again also failed ({e2}); {ADAPTER_OFF_HELP}. Revert can try again."
                 ),
             });
         }
@@ -1602,9 +1729,14 @@ pub fn offloads_revert(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// A PC whose active plan is number `n`, with processor boost turned off.
+    pub(crate) fn active_plan(n: u32) -> impl PowerIo {
+        Mock::plan(guid(n, 0, 0, [0; 8]), 0, 100, 33)
+    }
 
     /// A power store in memory, with failure switches.
     #[derive(Default)]
@@ -1829,6 +1961,30 @@ mod tests {
         revert(&mut m2, &mut b, BOOST, no_save).unwrap();
         assert_eq!(m2.get(&CUSTOM, &BOOST_GUID), Some(0));
         assert_eq!(m2.activations, 0, "an inactive plan isn't activated");
+    }
+
+    /// A correction made in one plan is judged there while another plan with
+    /// the same problem is active: it wasn't undone.
+    #[test]
+    fn a_correction_is_judged_in_the_plan_it_was_made_in() {
+        use crate::tweaks::{Elsewhere, Status};
+        let mut m = Mock::plan(CUSTOM, 0, 100, 33);
+        let mut b = Backup::default();
+        assert_eq!(recorded_status(&mut m, &b, BOOST), None, "nothing corrected");
+        apply(&mut m, &mut b, BOOST, no_save).unwrap();
+        assert_eq!(recorded_status(&mut m, &b, BOOST), None, "the same plan is active");
+
+        m.values.extend(Mock::plan(HIGH_PERF, 0, 100, 33).values);
+        m.active = Some(HIGH_PERF);
+        assert_eq!(status(&mut m, BOOST), Status::NotApplied, "the active plan has its own value");
+        assert_eq!(recorded_status(&mut m, &b, BOOST), Some((Status::Applied, Some(Elsewhere::OtherPlan))));
+        // Really put back in the plan Warden corrected.
+        m.values.insert((guid_to_string(&CUSTOM), BOOST_GUID.data1), 0);
+        assert_eq!(recorded_status(&mut m, &b, BOOST), Some((Status::NotApplied, None)));
+        // That plan was deleted.
+        m.values.remove(&(guid_to_string(&CUSTOM), BOOST_GUID.data1));
+        m.values.retain(|(s, _), _| *s != guid_to_string(&CUSTOM));
+        assert_eq!(recorded_status(&mut m, &b, BOOST), Some((Status::Unsupported, Some(Elsewhere::PlanGone))));
     }
 
     #[test]
@@ -2123,40 +2279,6 @@ mod network_tests {
         assert!(tcp_from_rows(&[]).unwrap().is_empty());
     }
 
-    /// Read-only parity check on this PC: the old Get-NetTCPSetting read
-    /// (copied here; Warden itself no longer runs it) and the WMI read must
-    /// give the same templates. Order may differ, so both are sorted.
-    /// Run: cargo test tcp_read_parity -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn tcp_read_parity_with_old_powershell() {
-        const OLD: &str =
-            "Get-NetTCPSetting -SettingName Internet,InternetCustom -ErrorAction SilentlyContinue | ForEach-Object { \
-             '{0}|{1}|{2}|{3}' -f $_.SettingName, $_.AutoTuningLevelLocal, $_.CongestionProvider, $_.EcnCapability }";
-        let out = crate::util::powershell_timeout(OLD, std::time::Duration::from_secs(30)).expect("old read");
-        let mut old = parse_tcp(&out);
-        let mut new = WinTcp.read().expect("new read");
-        old.sort_by(|a, b| a.name.cmp(&b.name));
-        new.sort_by(|a, b| a.name.cmp(&b.name));
-        println!("old (PowerShell): {old:?}");
-        println!("new (WMI):        {new:?}");
-        assert!(!new.is_empty(), "no templates read");
-        assert_eq!(old, new);
-    }
-
-    #[test]
-    fn parses_the_read_script_output() {
-        let out = "InternetCustom|Normal|CUBIC|Disabled\r\nInternet|Restricted|BBR2|Enabled\r\n\r\nnoise\n|a|b|c\n";
-        let t = parse_tcp(out);
-        assert_eq!(
-            t,
-            vec![
-                tpl("InternetCustom", "Normal", "CUBIC", "Disabled"),
-                tpl("Internet", "Restricted", "BBR2", "Enabled")
-            ]
-        );
-    }
-
     #[test]
     fn detects_only_non_default_values() {
         assert_eq!(tcp_plan(&defaults()), Ok(vec![]));
@@ -2368,6 +2490,10 @@ mod offload_tests {
         restart_sets: Vec<(&'static str, RegValue)>,
         restarts: usize,
         writes: usize,
+        /// The adapter is turned off in Windows.
+        off: bool,
+        /// A failed restart leaves the adapter off.
+        failure_leaves_off: bool,
     }
 
     impl FakeNic {
@@ -2397,6 +2523,8 @@ mod offload_tests {
                 restart_sets: Vec::new(),
                 restarts: 0,
                 writes: 0,
+                off: false,
+                failure_leaves_off: false,
             }
         }
         fn get(&self, k: &str) -> Option<RegValue> {
@@ -2429,6 +2557,12 @@ mod offload_tests {
             }
             Ok(self.other_keys.get(path).cloned())
         }
+        fn driver_key(&mut self, guid: &str) -> Result<Option<String>, String> {
+            if self.instance.as_deref() == Some(guid) {
+                return Ok(Some(key()));
+            }
+            Ok(self.other_keys.iter().find(|(_, id)| *id == guid).map(|(k, _)| k.clone()))
+        }
         fn read(&mut self, path: &str, k: &str) -> Result<Option<RegValue>, String> {
             assert_eq!(path, key(), "only the adapter's own driver key");
             Ok(self.get(k))
@@ -2436,8 +2570,8 @@ mod offload_tests {
         fn write(&mut self, path: &str, k: &str, v: &RegValue) -> Result<(), String> {
             assert_eq!(path, key(), "only the adapter's own driver key");
             assert!(STATIC_OFFLOADS.contains(&k), "only offload keywords: {k}");
-            if (self.fail_write_of == Some(k) && !reg_is(v, "0"))
-                || (self.fail_zero_write_of == Some(k) && reg_is(v, "0"))
+            if (self.fail_write_of == Some(k) && !reads_zero(v))
+                || (self.fail_zero_write_of == Some(k) && reads_zero(v))
             {
                 return Err("access denied".into());
             }
@@ -2447,11 +2581,31 @@ mod offload_tests {
             }
             Ok(())
         }
+        fn turned_off(&mut self, guid: &str) -> Result<bool, String> {
+            assert_eq!(guid, GUID);
+            Ok(self.off)
+        }
+        fn bring_back(&mut self, guid: &str, restart: bool) -> Result<(), String> {
+            assert_eq!(guid, GUID);
+            if restart {
+                self.restarts += 1;
+                if self.fail_restarts > 0 {
+                    self.fail_restarts -= 1;
+                    return Err("the adapter didn't respond".into());
+                }
+            }
+            self.off = false;
+            Ok(())
+        }
         fn restart(&mut self, guid: &str) -> Result<(), String> {
             assert_eq!(guid, GUID);
             self.restarts += 1;
+            if self.off {
+                return Ok(()); // like the real one: it stays off
+            }
             if self.fail_restarts > 0 {
                 self.fail_restarts -= 1;
+                self.off = self.failure_leaves_off;
                 return Err("the adapter didn't respond".into());
             }
             for (k, v) in std::mem::take(&mut self.restart_sets) {
@@ -2667,8 +2821,29 @@ mod offload_tests {
             offloads_apply(&mut io, &mut b, no_save).unwrap();
             io.instance = instance.clone();
             let writes = io.writes;
-            offloads_revert(&mut io, &mut b, no_save).unwrap();
+            let e = offloads_revert(&mut io, &mut b, no_save).unwrap_err();
+            assert!(e.contains("no longer on this PC"), "{e}");
             assert_eq!(io.writes, writes, "{instance:?}: another adapter's key is never written");
+            assert!(offload_record(&b).is_none());
+        }
+    }
+
+    /// Windows gave the adapter's driver key another number since: the undo
+    /// follows the adapter, also when another one has the old number now.
+    #[test]
+    fn an_offload_undo_follows_its_adapter_to_another_number() {
+        for old_key_owner in [None, Some("{0A1B2C3D-0000-4000-8000-000000000002}".to_string())] {
+            let mut io = FakeNic::typical();
+            let mut b = Backup::default();
+            offloads_apply(&mut io, &mut b, no_save).unwrap();
+            let mut rec = offload_record(&b).unwrap();
+            rec.class_path = format!(r"{}\0003", crate::hw::NET_CLASS);
+            if let Some(id) = old_key_owner {
+                io.other_keys.insert(rec.class_path.clone(), id);
+            }
+            b.extras.insert(extra_key(OFFLOADS), serde_json::to_string(&rec).unwrap());
+            offloads_revert(&mut io, &mut b, no_save).unwrap();
+            assert_eq!((io.get(TCP4), io.get(LSO4)), (Some(RegValue::Sz("0".into())), Some(RegValue::Dword(0))));
             assert!(offload_record(&b).is_none());
         }
     }
@@ -2716,6 +2891,49 @@ mod offload_tests {
             offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
             assert!(offload_record(&b).is_some());
         }
+    }
+
+    /// The restart turned the adapter off and never turned it on again: it's
+    /// on again before Warden says that nothing was changed.
+    #[test]
+    fn an_adapter_a_failed_restart_left_off_is_turned_on_again() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        (io.fail_restarts, io.failure_leaves_off) = (1, true);
+        let mut b = Backup::default();
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(e.contains("Nothing was changed"), "{e}");
+        assert!(!io.off, "the PC is online again");
+        assert_eq!(io.values, start);
+        // It can't be turned on: the message says so and never "nothing changed".
+        (io.fail_restarts, io.failure_leaves_off) = (2, true);
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(io.off && !e.contains("Nothing was changed") && e.contains("turn the network adapter on"), "{e}");
+        // Even when the values can't be put back.
+        io.off = false;
+        (io.fail_restarts, io.fail_zero_write_of) = (1, Some(LSO4));
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        assert!(!io.off && e.contains("kept its backup") && !e.contains("turned off"), "{e}");
+        // The same for Revert.
+        io.fail_zero_write_of = None;
+        io.fail_restarts = 1;
+        let e = offloads_revert(&mut io, &mut b, no_save).unwrap_err();
+        assert!(!io.off && e.contains("Nothing was changed"), "{e}");
+        (io.fail_restarts, io.fail_write_of) = (1, Some(LSO4));
+        offloads_revert(&mut io, &mut b, no_save).unwrap_err();
+        assert!(!io.off);
+    }
+
+    #[test]
+    fn an_adapter_the_user_turned_off_stays_off() {
+        let mut io = FakeNic::typical();
+        let start = io.values.clone();
+        let mut b = Backup::default();
+        offloads_apply(&mut io, &mut b, no_save).unwrap().unwrap();
+        io.off = true;
+        offloads_revert(&mut io, &mut b, no_save).unwrap();
+        assert!(io.off, "Revert restores the values, never the adapter's state");
+        assert_eq!(io.values, start);
     }
 
     #[test]
@@ -2862,14 +3080,14 @@ mod offload_tests {
     }
 
     #[test]
-    fn a_stale_record_after_a_driver_reinstall_is_dropped() {
+    fn applying_again_after_a_driver_reinstall_uses_the_new_key() {
         // Same adapter id, but Warden's record names its old driver key.
         let mut old = good_record();
         old.class_path = format!(r"{}\0003", crate::hw::NET_CLASS);
         old.adapter = "Realtek PCIe GbE Family Controller".into();
         let another = "{0A1B2C3D-0000-4000-8000-000000000002}".to_string();
-        // The old key is gone, or now belongs to another adapter: Revert would
-        // only forget it, so Apply starts fresh on the new key.
+        // The old key is gone, or now belongs to another adapter: the record
+        // goes along to the new key.
         for old_key_owner in [None, Some(another.clone())] {
             let mut io = FakeNic::typical();
             if let Some(id) = &old_key_owner {
@@ -2906,9 +3124,16 @@ mod offload_tests {
     fn only_an_adapter_id_reaches_powershell() {
         let s = restart_script(GUID).unwrap();
         assert!(s.contains(&format!("'{GUID}'")) && s.contains("Restart-NetAdapter"), "{s}");
-        assert!(s.contains("-ne 'Disabled'"), "a disabled adapter is never turned on");
+        assert!(s.contains("if (-not (Test-Off $a))"), "a disabled adapter is left alone");
+        assert!(!s.contains("Enable-NetAdapter"), "a disabled adapter is never turned on");
+        let check = turned_off_script(GUID).unwrap();
+        assert!(!check.contains("Restart-") && !check.contains("Enable-"), "only reads: {check}");
+        assert!(bring_back_script(GUID, true).unwrap().contains("Restart-NetAdapter"));
+        let on = bring_back_script(GUID, false).unwrap();
+        assert!(on.contains("Enable-NetAdapter") && !on.contains("Restart-NetAdapter"), "{on}");
         for bad in ["{x'; Restart-Computer; '}", "Ethernet", "", "0A1B2C3D-0000-4000-8000-00000000ABCD"] {
-            assert!(restart_script(bad).is_err(), "{bad}");
+            assert!(restart_script(bad).is_err() && turned_off_script(bad).is_err(), "{bad}");
+            assert!(bring_back_script(bad, true).is_err() && bring_back_script(bad, false).is_err(), "{bad}");
         }
     }
 
@@ -3005,6 +3230,8 @@ mod offload_tests {
     /// doesn't come back).
     struct FailingRestart {
         fail: usize,
+        /// The failed restart really turns the adapter off first.
+        leave_off: bool,
     }
 
     impl OffloadIo for FailingRestart {
@@ -3014,18 +3241,36 @@ mod offload_tests {
         fn instance_id(&mut self, class_path: &str) -> Result<Option<String>, String> {
             WinOffloads.instance_id(class_path)
         }
+        fn driver_key(&mut self, guid: &str) -> Result<Option<String>, String> {
+            WinOffloads.driver_key(guid)
+        }
         fn read(&mut self, class_path: &str, keyword: &str) -> Result<Option<RegValue>, String> {
             WinOffloads.read(class_path, keyword)
         }
         fn write(&mut self, class_path: &str, keyword: &str, value: &RegValue) -> Result<(), String> {
             WinOffloads.write(class_path, keyword, value)
         }
+        fn turned_off(&mut self, guid: &str) -> Result<bool, String> {
+            WinOffloads.turned_off(guid)
+        }
         fn restart(&mut self, guid: &str) -> Result<(), String> {
             if self.fail > 0 {
                 self.fail -= 1;
+                if self.leave_off {
+                    let off = adapter_script(
+                        guid,
+                        "Disable-NetAdapter -InputObject (Get-One) -Confirm:$false -ErrorAction Stop",
+                    )?;
+                    crate::util::powershell_timeout(&off, std::time::Duration::from_secs(90))?;
+                    assert!(WinOffloads.turned_off(guid)?, "the adapter is really off now");
+                    println!("ADAPTER LEFT OFF");
+                }
                 return Err("forced test failure".into());
             }
             WinOffloads.restart(guid)
+        }
+        fn bring_back(&mut self, guid: &str, restart: bool) -> Result<(), String> {
+            WinOffloads.bring_back(guid, restart)
         }
         fn game_running(&mut self) -> Option<String> {
             None
@@ -3052,7 +3297,7 @@ mod offload_tests {
         // A backup in memory only: nothing reaches a backup file.
         let mut b = Backup::default();
 
-        let e = offloads_apply(&mut FailingRestart { fail: 1 }, &mut b, no_save).unwrap_err();
+        let e = offloads_apply(&mut FailingRestart { fail: 1, leave_off: false }, &mut b, no_save).unwrap_err();
         println!("RBAPPLY {e}");
         assert!(e.contains("forced test failure") && e.contains("put the previous values back"), "{e}");
         assert!(e.contains("Nothing was changed"), "the second, real restart worked: {e}");
@@ -3062,7 +3307,7 @@ mod offload_tests {
         offloads_apply(&mut WinOffloads, &mut b, no_save).unwrap().unwrap();
         let applied = read_all();
         assert_ne!(applied, before);
-        let e = offloads_revert(&mut FailingRestart { fail: 1 }, &mut b, no_save).unwrap_err();
+        let e = offloads_revert(&mut FailingRestart { fail: 1, leave_off: false }, &mut b, no_save).unwrap_err();
         println!("RBREVERT {e}");
         assert!(e.contains("forced test failure") && e.contains("kept its backup"), "{e}");
         assert_eq!(read_all(), applied, "revert rolled back to Warden's values");
@@ -3070,6 +3315,46 @@ mod offload_tests {
         offloads_revert(&mut WinOffloads, &mut b, no_save).unwrap();
         assert_eq!(read_all(), before, "the retried revert restores everything");
         assert!(offload_record(&b).is_none());
+
+        // The restart turns the adapter off and fails: Warden turns it on
+        // again, and the link is as fast as before.
+        let speed = || crate::probe::net::wired_link_speed(&nic.guid).unwrap();
+        let wait_link = || {
+            let start = std::time::Instant::now();
+            while speed().is_none() && start.elapsed().as_secs() < 60 {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            speed()
+        };
+        let link = wait_link();
+        println!("RBLINK before {link:?}");
+        assert!(link.is_some(), "the link speed can be read");
+        let mut io = FailingRestart { fail: 1, leave_off: true };
+        let e = offloads_apply(&mut io, &mut b, no_save).unwrap_err();
+        println!("RBOFFAPPLY {e}");
+        assert!(e.contains("Nothing was changed"), "{e}");
+        assert!(!WinOffloads.turned_off(&nic.guid).unwrap(), "the adapter is on again");
+        assert_eq!(read_all(), before);
+        assert_eq!(wait_link(), link);
+        // Revert the same way.
+        let mut found = None;
+        for _ in 0..60 {
+            found = WinOffloads.internet_adapter().unwrap();
+            if found.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        assert!(found.is_some(), "online again after the recovery");
+        offloads_apply(&mut WinOffloads, &mut b, no_save).unwrap().unwrap();
+        let mut io = FailingRestart { fail: 1, leave_off: true };
+        let e = offloads_revert(&mut io, &mut b, no_save).unwrap_err();
+        println!("RBOFFREVERT {e}");
+        assert!(e.contains("Nothing was changed"), "{e}");
+        assert!(!WinOffloads.turned_off(&nic.guid).unwrap(), "the adapter is on again");
+        offloads_revert(&mut WinOffloads, &mut b, no_save).unwrap();
+        assert_eq!(read_all(), before);
+        assert_eq!(wait_link(), link);
         println!("E2E OFFLOADS ROLLBACK PASS");
     }
 }

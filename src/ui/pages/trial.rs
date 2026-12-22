@@ -27,13 +27,12 @@ pub(in crate::ui) struct TrialState {
     open: Option<Uuid>,
     new_change: String,
     new_test: String,
-    result: Option<Receiver<Result<Comparison, String>>>,
+    /// The running comparison and the trial (as it was) it was started for.
+    result: Option<(Trial, Receiver<Result<Comparison, String>>)>,
     comparison: Option<(Uuid, Arc<Comparison>)>,
-    show_past: bool,
-}
-
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    /// Runs on each side the last verdict asked for, and its trial. Kept
+    /// while runs are added; after a restart the verdict says it again.
+    asked: Option<(Uuid, usize)>,
 }
 
 fn tone(o: Outcome) -> Tone {
@@ -103,29 +102,45 @@ impl WardenApp {
             let _ = tx.send(r);
             ctx.request_repaint();
         });
-        self.trialp.result = Some(rx);
+        self.trialp.result = Some((t.clone(), rx));
         self.trialp.comparison = None;
     }
 
     fn trial_poll(&mut self) {
-        let Some(rx) = &self.trialp.result else { return };
+        let Some((_, rx)) = &self.trialp.result else { return };
         let Ok(r) = rx.try_recv() else { return };
-        self.trialp.result = None;
+        let Some((asked, _)) = self.trialp.result.take() else { return };
         match r {
             Ok(c) => {
-                let stated = self.trialp.open.and_then(|id| self.trial_mut(id).map(|t| t.change.clone()));
-                let v = verdict::judge_stated(&c, 0, stated.as_deref());
-                if let Some(id) = self.trialp.open {
-                    if let Some(t) = self.trial_mut(id) {
-                        t.result =
-                            Some(SavedResult { outcome: v.outcome.label().into(), headline: v.headline.clone() });
-                    }
-                    self.trials_save();
-                    self.trialp.comparison = Some((id, Arc::new(c)));
-                }
+                // The verdict belongs to the test it was asked for, whichever
+                // one is open now, and only while its runs are the same.
+                let v = verdict::judge_stated(&c, 0, Some(&asked.change));
+                let Some(t) = self.trial_mut(asked.id).filter(|t| t.before == asked.before && t.after == asked.after)
+                else {
+                    self.toast(false, "That test changed while its verdict was worked out. Ask for it again.");
+                    return;
+                };
+                t.result = Some(SavedResult { outcome: v.outcome.label().into(), headline: v.headline.clone() });
+                self.trials_save();
+                self.trialp.asked = v.runs_needed.map(|n| (asked.id, n));
+                self.trialp.comparison = Some((asked.id, Arc::new(c)));
             }
             Err(e) => self.toast(false, e),
         }
+    }
+
+    /// Open a saved test, as its row in the list does.
+    #[cfg(test)]
+    pub(in crate::ui) fn trial_open(&mut self, id: Uuid) {
+        self.trialp.open = Some(id);
+    }
+
+    /// A comparison that has just finished for `t`, without the worker thread.
+    #[cfg(test)]
+    pub(in crate::ui) fn trial_compared(&mut self, t: &Trial, c: Comparison) {
+        let (tx, rx) = channel();
+        tx.send(Ok(c)).unwrap();
+        self.trialp.result = Some((t.clone(), rx));
     }
 
     pub(super) fn trial_card(&mut self, ui: &mut Ui) {
@@ -172,13 +187,12 @@ impl WardenApp {
                     RichText::new(format!("Earlier tests ({})", past.len())).size(13.0).color(t.text_muted),
                 )
                 .id_salt("trial_past")
-                .default_open(self.trialp.show_past)
                 .show(ui, |ui| {
                     for p in past {
-                        widgets::header_row(
+                        widgets::list_row(
                             ui,
                             |ui| {
-                                ui.label(RichText::new(&p.change).color(t.text));
+                                widgets::user_name(ui, RichText::new(&p.change).color(t.text), 0.6);
                                 match &p.result {
                                     Some(r) => {
                                         status_badge(ui, &t, &r.outcome, tone_of_label(&r.outcome));
@@ -223,7 +237,8 @@ impl WardenApp {
             &t,
             "Find out whether one change made a measurable difference. Record the same test a few times before the \
              change and a few times after; Warden compares the two sides and only reports an improvement when the \
-             difference is bigger than the run-to-run variation and nothing else changed.",
+             difference is bigger than the run-to-run variation and nothing else changed. Warden doesn't record \
+             games: make the recordings with PresentMon or CapFrameX, then import them below.",
         );
         egui::Grid::new("trial_new").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(RichText::new("What you're changing").color(t.text_muted));
@@ -245,7 +260,7 @@ impl WardenApp {
         });
         let ok = writable && !self.trialp.new_change.trim().is_empty();
         if ui.add_enabled(ok, primary_button(&t, "Start")).clicked() {
-            match Trial::new(&self.trialp.new_change, &self.trialp.new_test, now()) {
+            match Trial::new(&self.trialp.new_change, &self.trialp.new_test, crate::util::now()) {
                 Ok(tr) => {
                     self.trialp.open = Some(tr.id);
                     if let Some(ts) = &mut self.trialp.trials {
@@ -262,7 +277,8 @@ impl WardenApp {
 
     fn trial_view(&mut self, ui: &mut Ui, tr: &Trial, sessions: &[SessionMeta]) {
         let t = self.theme;
-        let g = trial::guide(tr, sessions);
+        let asked = self.trialp.asked.filter(|(id, _)| *id == tr.id).map(|(_, n)| n);
+        let g = trial::guide(tr, sessions, asked);
         let writable = self.trialp.trials.as_ref().is_some_and(|ts| ts.read_only.is_none());
         ui.label(RichText::new(&tr.change).font(super::super::theme::semibold(15.0)).color(t.text));
         if !tr.test.is_empty() {
@@ -288,6 +304,7 @@ impl WardenApp {
             .chain(&tr.after)
             .find_map(|id| sessions.iter().find(|m| m.id == *id))
             .and_then(scenario::key);
+        let sessions_read = self.bench_sessions().is_some();
         let label_of = |id: &Uuid| -> String {
             sessions
                 .iter()
@@ -296,7 +313,7 @@ impl WardenApp {
                     let fps = trial::avg_fps(m).map(|f| format!("{f:.1} FPS avg")).unwrap_or_else(|| "n/a".into());
                     format!("{} · {fps}", m.title)
                 })
-                .unwrap_or_else(|| "(deleted run)".into())
+                .unwrap_or_else(|| if sessions_read { "(deleted run)" } else { "(run not read)" }.into())
         };
         let mut remove: Option<Uuid> = None;
         for (side, ids, s) in [("Before", &tr.before, &g.before), ("After", &tr.after, &g.after)] {
@@ -306,7 +323,7 @@ impl WardenApp {
             let var = s.cv_pct.map(|c| format!(", varies {c:.1}%")).unwrap_or_default();
             widgets::muted(ui, &t, format!("{side}: {} of {} runs{var}", s.runs, s.needed));
             for id in ids {
-                widgets::header_row(
+                widgets::list_row(
                     ui,
                     |ui| {
                         let odd =
@@ -329,25 +346,51 @@ impl WardenApp {
             }
         }
 
-        let mut add: Option<Uuid> = None;
-        if writable && !g.candidates.is_empty() {
+        // The run and whether it goes on the before side.
+        let mut add: Option<(Uuid, bool)> = None;
+        let more_before = !g.before_candidates.is_empty();
+        let offered = if more_before { &g.before_candidates } else { &g.candidates };
+        if writable && !offered.is_empty() {
             let side = if g.stage == Stage::Before { "before" } else { "after" };
-            widgets::muted(ui, &t, format!("Imported since this step started, not yet used (add as {side}):"));
-            for id in &g.candidates {
-                widgets::header_row(
+            widgets::muted(
+                ui,
+                &t,
+                if more_before {
+                    "Not yet used. Add as before only what was recorded without the change:".to_string()
+                } else {
+                    format!("Imported since this step started, not yet used (add as {side}):")
+                },
+            );
+            for id in offered {
+                widgets::list_row(
                     ui,
                     |ui| {
-                        ui.label(RichText::new(label_of(id)).color(t.text));
+                        widgets::user_name(ui, RichText::new(label_of(id)).color(t.text), 1.0);
                     },
                     |ui| {
-                        if ui.add(small_button(&t, &format!("Add as {side}"), t.accent)).clicked() {
-                            add = Some(*id);
+                        if g.candidates.contains(id)
+                            && ui.add(small_button(&t, &format!("Add as {side}"), t.accent)).clicked()
+                        {
+                            add = Some((*id, g.stage == Stage::Before));
+                        }
+                        if more_before && ui.add(small_button(&t, "Add as before", t.accent)).clicked() {
+                            add = Some((*id, true));
                         }
                     },
                 );
             }
-        } else if writable && g.stage != Stage::Finished && !g.can_advance {
+        } else if writable && g.stage != Stage::Finished && !(g.can_advance && g.before.enough()) {
             widgets::note(ui, &t, "Import each capture with Import below; it then shows up here to add.");
+        }
+        if g.recorded_before_change > 0 {
+            widgets::note(
+                ui,
+                &t,
+                format!(
+                    "Not offered as after: {} recorded before you pressed \"I've made the change\".",
+                    crate::util::count(g.recorded_before_change, "run", "runs")
+                ),
+            );
         }
         if !g.other_game.is_empty() && g.stage != Stage::Finished {
             let mut games: Vec<&str> = g.other_game.iter().map(|(_, k)| k.as_str()).collect();
@@ -356,9 +399,9 @@ impl WardenApp {
                 ui,
                 &t,
                 format!(
-                    "Not offered: {} newer run(s) from another game ({}). A test compares the same game with itself; \
+                    "Not offered: {} from another game ({}). A test compares the same game with itself; \
                      set a run's game name in its details if it's wrong.",
-                    g.other_game.len(),
+                    crate::util::count(g.other_game.len(), "newer run", "newer runs"),
                     games.join(", ")
                 ),
             );
@@ -391,7 +434,11 @@ impl WardenApp {
                 if ui.add_enabled(writable, secondary_button(&t, "Add more runs")).clicked() {
                     reopen = true;
                 }
-                if ui.add(secondary_button(&t, "Show the comparison")).clicked() {
+                // Judging what is left would replace the saved result.
+                let all_there = tr.before.iter().chain(&tr.after).all(|id| sessions.iter().any(|m| m.id == *id));
+                let why = "Some of its runs were deleted or can't be read. The saved result stays as it is.";
+                let show = ui.add_enabled(all_there, secondary_button(&t, "Show the comparison"));
+                if show.on_disabled_hover_text(why).clicked() {
                     verdict_now = true;
                 }
             }
@@ -420,7 +467,7 @@ impl WardenApp {
             }
             egui::CollapsingHeader::new(RichText::new("Full comparison").size(13.0).color(t.text_muted))
                 .id_salt(("trial_cmp", tr.id.to_string()))
-                .show(ui, |ui| comparison_view(ui, &t, c));
+                .show(ui, |ui| comparison_view(ui, &t, c, Some(&tr.change)));
         } else if let Some(r) = &tr.result {
             ui.horizontal_wrapped(|ui| {
                 status_badge(ui, &t, &r.outcome, tone_of_label(&r.outcome));
@@ -435,28 +482,32 @@ impl WardenApp {
                 x.after.retain(|i| *i != r);
                 x.result = None;
             }
+            // The verdict shown was for the runs before this.
+            self.trialp.comparison = None;
+            self.trialp.asked = None;
             self.trials_save();
         }
-        if let Some(a) = add {
+        if let Some((a, before)) = add {
             if let Some(x) = self.trial_mut(id) {
-                if x.change_at.is_none() {
+                if before {
                     x.before.push(a);
                 } else {
                     x.after.push(a);
                 }
                 x.result = None;
             }
+            self.trialp.comparison = None;
             self.trials_save();
         }
         if advance {
             if let Some(x) = self.trial_mut(id) {
-                x.change_at = Some(now());
+                x.change_at = Some(crate::util::now());
             }
             self.trials_save();
         }
         if finish {
             if let Some(x) = self.trial_mut(id) {
-                x.finished_at = Some(now());
+                x.finished_at = Some(crate::util::now());
             }
             self.trials_save();
         }

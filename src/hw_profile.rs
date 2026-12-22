@@ -51,17 +51,6 @@ pub enum Certainty {
     Unknown,
 }
 
-impl Certainty {
-    #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
-        match self {
-            Certainty::Exact => "Exact",
-            Certainty::Inferred => "Inferred",
-            Certainty::Unknown => "Unknown",
-        }
-    }
-}
-
 /// One identified value, its certainty and its source.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -262,11 +251,16 @@ impl HardwareProfile {
             }
         }
 
+        // The same rule as every page (`HwFacts::is_laptop`): a desktop type
+        // with a battery is a laptop unless the board says desktop too.
+        let laptop = facts.is_laptop();
         let form_factor = match info.pc_system_type {
             Some(2) => Field::exact(Some("Laptop".to_string()), "Win32_ComputerSystem.PCSystemType"),
-            Some(1 | 3) => Field::exact(Some("Desktop".to_string()), "Win32_ComputerSystem.PCSystemType"),
+            Some(1 | 3) if laptop != Some(true) => {
+                Field::exact(Some("Desktop".to_string()), "Win32_ComputerSystem.PCSystemType")
+            }
             _ => Field::inferred(
-                facts.power.battery_present.map(|b| if b { "Laptop" } else { "Desktop" }.to_string()),
+                laptop.map(|b| if b { "Laptop" } else { "Desktop" }.to_string()),
                 "system battery (GetSystemPowerStatus)",
                 "Windows didn't say whether this is a laptop",
             ),
@@ -555,7 +549,6 @@ impl ChangeReport {
     }
 
     /// Did anything in `category` change since the last start?
-    #[allow(dead_code)]
     pub fn affects(&self, category: Category) -> bool {
         self.changes.iter().any(|c| c.category == category)
     }

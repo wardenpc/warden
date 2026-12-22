@@ -35,12 +35,13 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::net_busy::{summarize, PreCheck, Rate, Sampler, TrafficSummary};
 use crate::net_ping::{resolve_v4, send_echo, IcmpHandle};
 use crate::net_trace::{Hop, TraceProgress};
+use crate::util::{capitalise, lock};
 
 /// The ISP's first router is pinged once a second (lighter on a router's
 /// control plane than the 2 per second of the two main targets).
@@ -52,14 +53,6 @@ pub const IPV6_TARGET: &str = "2606:4700:4700::1111";
 /// IPv6 echoes, one a second at the start of the check.
 pub const IPV6_ECHOES: usize = 10;
 
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
-    }
-}
-
 /// One echo per target every this many milliseconds (as the latency monitor).
 pub const INTERVAL_MS: u64 = 500;
 /// Lengths offered (s). Five minutes is the research procedure's idle run.
@@ -69,6 +62,8 @@ pub const DEFAULT_PUBLIC: &str = "1.1.1.1";
 
 /// Fewest echoes per target before anything is judged (30 s).
 pub const MIN_JUDGE: usize = 60;
+/// Echoes per target in about five minutes, the longest check.
+const LONG_CHECK: usize = 580;
 /// A reply counts as a spike above 2 x the median plus this (ms).
 pub const SPIKE_ADD_MS: f64 = 20.0;
 /// Spikes per target that make it unsteady.
@@ -96,8 +91,23 @@ pub struct TargetStats {
     pub min_ms: Option<f64>,
     /// Mean absolute change between consecutive replies.
     pub jitter_ms: Option<f64>,
+    /// The same with spikes left out: what the verdict uses, so one slow reply
+    /// alone (a mean moves with it) never makes a target unsteady.
+    pub calm_jitter_ms: Option<f64>,
     /// Replies above 2 x median + SPIKE_ADD_MS.
     pub spikes: usize,
+}
+
+impl TargetStats {
+    fn lost(&self) -> usize {
+        self.sent - self.replies
+    }
+
+    /// Fewer than MIN_JUDGE places on the schedule. A lost echo takes up to
+    /// two (it waits 1 s) and is recorded once.
+    fn too_short(&self) -> bool {
+        self.sent + self.lost() < MIN_JUDGE
+    }
 }
 
 /// Nearest-rank percentile of ascending values.
@@ -145,10 +155,13 @@ pub fn stats(samples: &[Option<f64>]) -> TargetStats {
     s.median_ms = Some(median);
     s.p95_ms = Some(pct(&sorted, 95.0));
     s.min_ms = sorted.first().copied();
-    if ok.len() >= 2 {
-        s.jitter_ms = Some(ok.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>() / (ok.len() - 1) as f64);
-    }
-    s.spikes = ok.iter().filter(|v| **v > 2.0 * median + SPIKE_ADD_MS).count();
+    let jitter = |v: &[f64]| {
+        (v.len() >= 2).then(|| v.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>() / (v.len() - 1) as f64)
+    };
+    let calm: Vec<f64> = ok.iter().copied().filter(|v| *v <= 2.0 * median + SPIKE_ADD_MS).collect();
+    s.jitter_ms = jitter(&ok);
+    s.calm_jitter_ms = jitter(&calm);
+    s.spikes = ok.len() - calm.len();
     s
 }
 
@@ -163,8 +176,12 @@ pub enum Pointer {
     TooShort,
     /// No public replies and no router replies: offline, or ICMP blocked.
     NoReplies,
-    /// The router didn't answer (some don't), so the home network can't be separated.
+    /// Nothing unsteady, but the router didn't answer (some don't), so the
+    /// home network can't be separated.
     RouterSilent,
+    /// Nothing unsteady, but no router on the route (some VPNs), so nothing
+    /// before the endpoint was pinged.
+    NoRouter,
     /// Unsteady at the router: the home network (Wi-Fi, cable, adapter).
     HomeNetwork,
     /// Steady at the router, unsteady beyond it, and the ISP's first router
@@ -178,7 +195,8 @@ pub enum Pointer {
     Route,
     /// Unsteady while this PC was downloading or uploading: most likely that traffic.
     Busy,
-    /// Unsteady, but the first hop isn't confirmed as the home router (VPN, unknown adapter).
+    /// Unsteady, but the first hop isn't confirmed as the home router (VPN,
+    /// unknown adapter), didn't answer or wasn't found.
     Unclassified,
     /// Nothing unsteady during the check.
     Steady,
@@ -192,25 +210,67 @@ pub struct Reading {
     pub points: Vec<String>,
     /// What to try next.
     pub next: Vec<String>,
+    /// This PC's own traffic during a small part of the check could account
+    /// for what was seen, so the verdict isn't sure.
+    pub maybe_traffic: bool,
+}
+
+/// The kind of trouble a target shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Symptom {
+    /// Jitter or spikes.
+    Delay,
+    /// Echoes without a reply.
+    Loss,
 }
 
 /// Why a target is unsteady (empty: steady). None of these is judged with
 /// fewer than MIN_JUDGE echoes.
-pub fn unsteady(s: &TargetStats, jitter_limit: f64) -> Vec<String> {
+pub fn unsteady(s: &TargetStats, jitter_limit: f64) -> Vec<(Symptom, String)> {
     let mut why = Vec::new();
-    if s.jitter_ms.is_some_and(|j| j > jitter_limit) {
-        why.push(format!("jitter {:.1} ms (above {jitter_limit:.0} ms)", s.jitter_ms.unwrap_or(0.0)));
+    if let Some(j) = s.calm_jitter_ms.filter(|j| *j > jitter_limit) {
+        let without = if s.spikes > 0 { " with spikes left out" } else { "" };
+        why.push((Symptom::Delay, format!("jitter {j:.1} ms{without} (above {jitter_limit:.0} ms)")));
     }
     if s.spikes >= UNSTEADY_SPIKES {
-        why.push(format!("{} spikes (replies above twice the median plus {SPIKE_ADD_MS:.0} ms)", s.spikes));
+        let text = format!("{} spikes (replies above twice the median plus {SPIKE_ADD_MS:.0} ms)", s.spikes);
+        why.push((Symptom::Delay, text));
     }
     if s.loss_ci.0 > LOSS_FLOOR_PCT {
-        why.push(format!(
-            "{:.1}% without a reply (95% interval {:.1} to {:.1}%)",
-            s.loss_pct, s.loss_ci.0, s.loss_ci.1
-        ));
+        let text =
+            format!("{:.1}% without a reply (95% interval {:.1} to {:.1}%)", s.loss_pct, s.loss_ci.0, s.loss_ci.1);
+        why.push((Symptom::Loss, text));
     }
     why
+}
+
+fn reasons(why: &[(Symptom, String)]) -> String {
+    why.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("; ")
+}
+
+type Reasons = Vec<(Symptom, String)>;
+
+/// Pure: what makes a router on the way unsteady, split into (carried through
+/// to the public endpoint, only in that router's own replies). Everything sent
+/// to the endpoint passes the router too, so real trouble there shows up at
+/// the endpoint as the same kind of trouble (`public_why`), and as no less loss.
+fn split_carried(hop: Reasons, loss_low: f64, public_why: &Reasons, public: &TargetStats) -> (Reasons, Reasons) {
+    hop.into_iter().partition(|(kind, _)| {
+        public_why.iter().any(|(k, _)| k == kind) && (*kind != Symptom::Loss || public.loss_ci.1 >= loss_low)
+    })
+}
+
+/// Lost echoes that aren't enough to count as a fault are still named.
+fn loss_note(public: &TargetStats) -> Option<String> {
+    let lost = public.lost();
+    let long = public.sent + lost >= LONG_CHECK;
+    (lost > 0).then(|| {
+        format!(
+            "{lost} of {} echoes to the public endpoint got no reply: too few to tell whether that is a fault. {}",
+            public.sent,
+            if long { "Run the check again at another time of day." } else { "Run the 5-minute check to find out." }
+        )
+    })
 }
 
 fn fmt_ms(v: f64) -> String {
@@ -273,10 +333,50 @@ fn isp_usable(s: &TargetStats) -> bool {
 /// not the home router (VPN); home network; ISP; route (or "ISP or route"
 /// when the ISP's router can't be judged); healthy.
 pub fn judge(e: &Evidence) -> Reading {
+    let mut r = verdict(e);
+    note_short_traffic(&mut r, e);
+    r
+}
+
+/// Traffic too short to call the whole check busy is still named next to
+/// trouble. When there are no more slow or lost echoes than fit in those
+/// seconds, it could be all there is to it, so the headline says so.
+fn note_short_traffic(r: &mut Reading, e: &Evidence) {
+    let Some(t) = e.traffic.filter(|t| t.busy_secs > 0 && !t.busy()) else { return };
+    match r.pointer {
+        Pointer::HomeNetwork | Pointer::BeyondRouter | Pointer::Isp | Pointer::Route | Pointer::Unclassified => {}
+        _ => return,
+    }
+    let bad = e.public.spikes + e.public.lost();
+    // Jitter through the whole check doesn't come from a few busy seconds.
+    let jittery = |s: &TargetStats, limit: f64| s.calm_jitter_ms.is_some_and(|j| j > limit);
+    let throughout = jittery(e.public, PUBLIC_JITTER_MS)
+        || (r.pointer == Pointer::HomeNetwork && e.router.is_some_and(|g| jittery(g, ROUTER_JITTER_MS)));
+    r.maybe_traffic = !throughout && bad > 0 && bad <= (t.busy_secs + 1) * (1000 / INTERVAL_MS) as usize;
+    let mut text = format!("This PC was downloading or uploading for {} of the {} s.", t.busy_secs, t.secs);
+    if r.maybe_traffic {
+        text.push_str(" That alone could explain it: pause downloads and run the check again.");
+        if r.headline.contains("most likely") {
+            r.headline = format!(
+                "{}, or this PC's own traffic at the time.",
+                r.headline.trim_end_matches('.').replace("most likely", "possibly")
+            );
+        }
+    }
+    r.points.push(text);
+}
+
+fn verdict(e: &Evidence) -> Reading {
     let (router, public, wifi, home) = (e.router, e.public, e.wifi, e.home);
     let hop = if home { "your router" } else { "the first hop" };
-    let mut r = Reading { pointer: Pointer::Steady, headline: String::new(), points: Vec::new(), next: Vec::new() };
-    let short = public.sent < MIN_JUDGE || router.is_some_and(|g| g.sent < MIN_JUDGE);
+    let mut r = Reading {
+        pointer: Pointer::Steady,
+        headline: String::new(),
+        points: Vec::new(),
+        next: Vec::new(),
+        maybe_traffic: false,
+    };
+    let short = public.too_short() || router.is_some_and(|g| g.too_short());
     if short {
         r.pointer = Pointer::TooShort;
         r.headline = format!(
@@ -288,7 +388,10 @@ pub fn judge(e: &Evidence) -> Reading {
     let router_ok = router.filter(|g| g.replies > 0);
     if public.replies == 0 && router_ok.is_none() {
         r.pointer = Pointer::NoReplies;
-        r.headline = "Neither the router nor the public endpoint answered.".into();
+        r.headline = match router {
+            Some(_) => "Neither the router nor the public endpoint answered.".into(),
+            None => "The public endpoint didn't answer, and no router was found on the route.".into(),
+        };
         r.next.push(
             "Check that the PC is online. Some networks block ping (ICMP); then this check can't measure anything."
                 .into(),
@@ -306,17 +409,36 @@ pub fn judge(e: &Evidence) -> Reading {
         ));
     }
     let public_why = unsteady(public, PUBLIC_JITTER_MS);
-    let router_why = router_ok.map(|g| unsteady(g, ROUTER_JITTER_MS)).unwrap_or_default();
+    if public.replies == 0 {
+        r.pointer = Pointer::NoReplies;
+        r.headline = format!("The public endpoint never answered, so only the way to {hop} was checked.");
+        let router_why = router_ok.map(|g| unsteady(g, ROUTER_JITTER_MS)).unwrap_or_default();
+        r.points.push(if router_why.is_empty() {
+            format!("{} answered steadily.", capitalise(hop))
+        } else {
+            format!("{}: {}.", capitalise(hop), reasons(&router_why))
+        });
+        r.next.push(
+            "It may block ping, or the internet connection was down. Try another public endpoint, such as 1.1.1.1 or \
+             8.8.8.8."
+                .into(),
+        );
+        return r;
+    }
+    // For what came from the router, the endpoint is held to the router's tighter limit.
+    let seen = unsteady(public, ROUTER_JITTER_MS);
+    let (router_why, router_only) =
+        router_ok.map(|g| split_carried(unsteady(g, ROUTER_JITTER_MS), g.loss_ci.0, &seen, public)).unwrap_or_default();
     let busy = e.traffic.filter(|t| t.busy());
     if let Some(t) = busy.filter(|_| !(router_why.is_empty() && public_why.is_empty())) {
         r.pointer = Pointer::Busy;
         r.headline = "Unsteady while this PC was downloading or uploading: most likely that traffic.".into();
         r.points.push(format!("This PC's own traffic: {}.", t.text()));
         if !router_why.is_empty() {
-            r.points.push(format!("{}: {}.", capital(hop), router_why.join("; ")));
+            r.points.push(format!("{}: {}.", capitalise(hop), reasons(&router_why)));
         }
         if !public_why.is_empty() {
-            r.points.push(format!("Public endpoint: {}.", public_why.join("; ")));
+            r.points.push(format!("Public endpoint: {}.", reasons(&public_why)));
         }
         r.points.push(
             "A download or upload fills the queue in your router (or on Wi-Fi), so every ping waits behind it \
@@ -336,40 +458,59 @@ pub fn judge(e: &Evidence) -> Reading {
         return r;
     }
     if router_ok.is_none() {
-        r.pointer = Pointer::RouterSilent;
-        let who = if home { "Your router" } else { "The first hop" };
-        r.headline = format!("{who} didn't answer ping, so the home network can't be told apart from the rest.");
-        r.points.push(
-            "Some routers don't reply to ping. That is normal and not a fault. Without the router's replies, Warden \
-             can only judge the whole path."
+        r.pointer = if router.is_some() { Pointer::RouterSilent } else { Pointer::NoRouter };
+        let what = match router {
+            Some(_) => format!("{hop} didn't answer ping"),
+            None => "no router was found on the route".into(),
+        };
+        r.points.push(match router {
+            Some(_) => "Some routers don't reply to ping. That is normal and not a fault. Without the router's \
+                        replies, Warden can only judge the whole path."
                 .into(),
-        );
-        if !public_why.is_empty() {
-            r.points.push(format!("The public endpoint was unsteady: {}.", public_why.join("; ")));
+            None => "That is normal with some VPNs. Only the whole path to the public endpoint was measured.".into(),
+        });
+        if public_why.is_empty() {
+            r.headline = format!(
+                "The connection was steady. {}, so your home network can't be judged on its own.",
+                capitalise(&what)
+            );
+            r.points.push("The whole path was steady during the check.".into());
+            r.points.extend(loss_note(public));
+            return r;
         }
+        r.pointer = Pointer::Unclassified;
+        r.headline = format!("Unsteady, but {what}, so Warden can't tell where.");
+        r.points.push(format!("Public endpoint: {}.", reasons(&public_why)));
+        r.next.push(match (home, wifi) {
+            (false, _) => VPN_OFF.into(),
+            (true, Some(true)) => "Run the check again over an Ethernet cable. If it is steady then, the trouble is \
+                                   on your Wi-Fi."
+                .into(),
+            (true, _) => KEEP_REPORTS.into(),
+        });
         return r;
     }
     if !home && !(router_why.is_empty() && public_why.is_empty()) {
         r.pointer = Pointer::Unclassified;
         r.headline = "Unsteady during the check, but Warden can't tell where.".into();
         if !router_why.is_empty() {
-            r.points.push(format!("First hop: {}.", router_why.join("; ")));
+            r.points.push(format!("First hop: {}.", reasons(&router_why)));
         }
         if !public_why.is_empty() {
-            r.points.push(format!("Public endpoint: {}.", public_why.join("; ")));
+            r.points.push(format!("Public endpoint: {}.", reasons(&public_why)));
         }
         r.points.push(
             "The first hop could not be confirmed as your home router (a VPN or a second router can come first), so \
              the home network can't be told apart from the rest."
                 .into(),
         );
-        r.next.push("If you use a VPN, turn it off and run the check again to test your own connection.".into());
+        r.next.push(VPN_OFF.into());
         return r;
     }
     if !router_why.is_empty() {
         r.pointer = Pointer::HomeNetwork;
         r.headline = "Unsteady at your router: most likely your home network.".into();
-        r.points.push(format!("Router: {}.", router_why.join("; ")));
+        r.points.push(format!("Router: {}.", reasons(&router_why)));
         r.points.push("Trouble at the first hop carries through to everything after it, so start here.".into());
         match wifi {
             Some(true) => r.next.push(
@@ -391,25 +532,39 @@ pub fn judge(e: &Evidence) -> Reading {
         return r;
     }
     let isp = e.isp.filter(|s| isp_usable(s));
-    let isp_why = isp.map(|s| unsteady(s, PUBLIC_JITTER_MS)).unwrap_or_default();
-    let isp_name =
-        e.isp_label.map(|l| format!("your ISP's first router ({l})")).unwrap_or("your ISP's first router".into());
-    let keep_reports = "Run the check again at another time of day and keep each report (Generate report, then Keep \
-                        in history). If it persists, the saved reports are evidence for your ISP.";
+    let (isp_why, isp_only) =
+        isp.map(|s| split_carried(unsteady(s, PUBLIC_JITTER_MS), s.loss_ci.0, &public_why, public)).unwrap_or_default();
+    let isp_name = outside_router(home);
+    let isp_name = e.isp_label.map(|l| format!("{isp_name} ({l})")).unwrap_or(isp_name.into());
+    let own_replies: Vec<String> = [(hop, &router_only), (isp_name.as_str(), &isp_only)]
+        .into_iter()
+        .filter(|(_, why)| !why.is_empty())
+        .map(|(name, why)| {
+            format!(
+                "{} answered unsteadily ({}), but that didn't carry through to the public endpoint: routers often \
+                 answer ping at low priority, so this isn't a fault.",
+                capitalise(name),
+                reasons(why)
+            )
+        })
+        .collect();
     if !public_why.is_empty() {
-        r.points.push(format!("Public endpoint: {}.", public_why.join("; ")));
+        r.points.push(format!("Public endpoint: {}.", reasons(&public_why)));
         match isp {
             Some(_) if !isp_why.is_empty() => {
                 r.pointer = Pointer::Isp;
-                r.headline =
-                    "Steady to your router, unsteady from your ISP's first router on: most likely your ISP.".into();
-                r.points.push(format!("{}: {}.", capital(&isp_name), isp_why.join("; ")));
+                r.headline = if router_only.is_empty() {
+                    "Steady to your router, unsteady from your ISP's first router on: most likely your ISP.".into()
+                } else {
+                    "Unsteady from your ISP's first router on: most likely your ISP.".into()
+                };
+                r.points.push(format!("{}: {}.", capitalise(&isp_name), reasons(&isp_why)));
                 r.points.push(
                     "The trouble starts at the first router outside your home and carries through to the public \
                      endpoint, so it isn't just one router answering ping slowly. Your home network looked fine."
                         .into(),
                 );
-                r.next.push(keep_reports.into());
+                r.next.push(KEEP_REPORTS.into());
                 r.next.push(
                     "Restarting your modem or router is a harmless first step. If it keeps happening, contact your \
                      ISP with the saved reports."
@@ -418,9 +573,13 @@ pub fn judge(e: &Evidence) -> Reading {
             }
             Some(_) => {
                 r.pointer = Pointer::Route;
-                r.headline = format!(
-                    "Steady to your router and {isp_name}, unsteady further along: most likely the route beyond it."
-                );
+                r.headline = if own_replies.is_empty() {
+                    format!(
+                        "Steady to your router and {isp_name}, unsteady further along: most likely the route beyond it."
+                    )
+                } else {
+                    format!("Unsteady beyond {isp_name}: most likely the route after it.")
+                };
                 r.points.push(
                     "Further along are your ISP's wider network, the links between networks and the endpoint itself. \
                      Busy evening links are common there, and no PC setting changes them. Public endpoints can also \
@@ -432,11 +591,15 @@ pub fn judge(e: &Evidence) -> Reading {
                      the trouble is on the way to it, not on your connection."
                         .into(),
                 );
-                r.next.push(keep_reports.into());
+                r.next.push(KEEP_REPORTS.into());
             }
             None => {
                 r.pointer = Pointer::BeyondRouter;
-                r.headline = "Steady to your router, unsteady beyond it: most likely your ISP or the route.".into();
+                r.headline = if router_only.is_empty() {
+                    "Steady to your router, unsteady beyond it: most likely your ISP or the route.".into()
+                } else {
+                    "Unsteady beyond your router: most likely your ISP or the route.".into()
+                };
                 r.points.push(
                     "Your home network looked fine during the check. Public endpoints can also deprioritise ping, so \
                      try another endpoint before concluding."
@@ -449,21 +612,16 @@ pub fn judge(e: &Evidence) -> Reading {
                             .into(),
                     );
                 }
-                r.next.push(keep_reports.into());
+                r.next.push(KEEP_REPORTS.into());
             }
         }
+        r.points.extend(own_replies);
         return r;
     }
     r.pointer = Pointer::Steady;
     r.headline = format!("Looks healthy: steady to {hop} and beyond it during the check.");
-    if !isp_why.is_empty() {
-        r.points.push(format!(
-            "{} answered unsteadily ({}), but that didn't carry through to the public endpoint: routers often answer \
-             ping at low priority, so this isn't a fault.",
-            capital(&isp_name),
-            isp_why.join("; ")
-        ));
-    }
+    r.points.extend(loss_note(public));
+    r.points.extend(own_replies);
     if let Some(t) = busy {
         r.points.push(format!(
             "This PC was busy during part of the check ({}) and the connection stayed steady.",
@@ -476,6 +634,20 @@ pub fn judge(e: &Evidence) -> Reading {
             .into(),
     );
     r
+}
+
+const VPN_OFF: &str = "If you use a VPN, turn it off and run the check again to test your own connection.";
+const KEEP_REPORTS: &str = "Run the check again at another time of day and keep each report (Generate report, then \
+                            Keep in history). If it persists, the saved reports are evidence for your ISP.";
+
+/// What to call the first router outside the local network. Behind a VPN it
+/// is the VPN provider's, so it is your ISP's only after the home router.
+pub fn outside_router(home: bool) -> &'static str {
+    if home {
+        "your ISP's first router"
+    } else {
+        "the first router outside the local network"
+    }
 }
 
 /// How to test whether a change helped the connection (research section 5),
@@ -790,6 +962,11 @@ impl CheckProgress {
         self.isp_hop.as_ref().map(|_| stats(&self.isp_samples))
     }
 
+    /// What to call the router in `isp_hop`.
+    pub fn outside_router(&self) -> &'static str {
+        outside_router(self.home_router == Some(true))
+    }
+
     /// "hop 2, 100.64.0.1": hop number and address only. This reaches the
     /// verdict, the shareable report and saved history, so it never carries
     /// the router's reverse-DNS name (it can name the ISP, the town or the
@@ -852,10 +1029,6 @@ impl CheckHandle {
     }
 }
 
-fn lock(m: &Mutex<CheckProgress>) -> MutexGuard<'_, CheckProgress> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 /// The next hop Windows would use toward `dest` (the router), if any.
 fn router_for(dest: Ipv4Addr) -> Option<Ipv4Addr> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestRoute, MIB_IPFORWARDROW};
@@ -886,22 +1059,7 @@ fn adapter_for(router: Ipv4Addr) -> (Option<bool>, Option<String>, Option<bool>)
 /// names. VPN and tunnel adapters are not physical.
 fn classify(media: Option<&str>, name: &str, description: &str) -> (bool, bool) {
     let media = media.unwrap_or("").to_ascii_lowercase();
-    let names = format!("{name} {description}").to_ascii_lowercase();
-    let virt = [
-        "vpn",
-        "tap-",
-        "tap ",
-        "tun",
-        "wireguard",
-        "virtual",
-        "tunnel",
-        "hyper-v",
-        "vethernet",
-        "zerotier",
-        "tailscale",
-    ]
-    .iter()
-    .any(|k| names.contains(k));
+    let virt = crate::net_adapters::is_virtual(name, description);
     // net_adapters reports "Ethernet" and "Wi-Fi"; raw media types are accepted too.
     let wifi = media == "wi-fi" || media.contains("802.11") || media.contains("wireless");
     let wired = media == "ethernet" || media.contains("802.3");
@@ -945,6 +1103,34 @@ pub fn start(
         p.error = Some(format!("Could not start the connection check: {e}"));
     }
     CheckHandle { cancel }
+}
+
+pub const INTERRUPTED: &str = "The check was interrupted: the PC slept or stopped responding for several seconds. \
+                           Run it again.";
+
+/// Pure: how many places on the schedule echo `k` takes, `elapsed` after the
+/// start. An answered echo takes one. A lost one also takes those that passed
+/// while waiting for it: they aren't sent late in a burst once the connection
+/// is back, which would make an outage look shorter than it was. None: far
+/// behind the schedule (the PC slept), so the rest can't be measured.
+fn slots_taken(k: usize, planned: usize, answered: bool, elapsed: Duration) -> Option<usize> {
+    let late = elapsed.saturating_sub(Duration::from_millis(k as u64 * INTERVAL_MS));
+    if late > Duration::from_secs(5) {
+        return None;
+    }
+    if answered {
+        return Some(1);
+    }
+    let passed = (late.as_millis() as u64 / INTERVAL_MS).max(1) as usize;
+    Some(passed.min(planned - k))
+}
+
+/// Pure: how many lost echoes to record for one that took `slots` places on
+/// the schedule. The places that passed while waiting count as lost only when
+/// the next echo is lost too (an outage). After a single lost echo nothing was
+/// sent in them, so they aren't counted at all. `held` carries them over.
+fn lost_echoes(held: &mut usize, slots: usize) -> usize {
+    1 + std::mem::replace(held, slots - 1)
 }
 
 fn run(
@@ -1027,7 +1213,17 @@ fn run(
                 }
             };
             let mut reply = IcmpHandle::reply_buffer();
-            for k in 0..planned {
+            let push = |rtt: Option<f64>| {
+                let mut p = lock(&s);
+                if is_router {
+                    p.router_samples.push(rtt);
+                } else {
+                    p.public_samples.push(rtt);
+                }
+            };
+            let mut k = 0;
+            let mut held = 0;
+            while k < planned {
                 // Both targets on the same schedule; never more than one echo in flight per target.
                 let due = t0 + Duration::from_millis(k as u64 * INTERVAL_MS);
                 while Instant::now() < due {
@@ -1040,14 +1236,21 @@ fn run(
                     return;
                 }
                 let rtt = send_echo(&handle, ip, &mut reply);
-                {
-                    let mut p = lock(&s);
-                    if is_router {
-                        p.router_samples.push(rtt);
-                    } else {
-                        p.public_samples.push(rtt);
+                let Some(slots) = slots_taken(k, planned, rtt.is_some(), t0.elapsed()) else {
+                    lock(&s).error = Some(INTERRUPTED.into());
+                    // The other target and the traffic reading stop too.
+                    c.store(true, Ordering::SeqCst);
+                    return;
+                };
+                if rtt.is_some() {
+                    held = 0;
+                    push(rtt);
+                } else {
+                    for _ in 0..lost_echoes(&mut held, slots) {
+                        push(None);
                     }
                 }
+                k += slots;
                 rp();
             }
         }));
@@ -1148,6 +1351,215 @@ pub fn fixture(n: usize, router_ms: Option<f64>, public_ms: f64, lost: usize) ->
 mod tests {
     use super::*;
 
+    /// A lost echo waits 1 s, two places on the schedule: a 10 s outage counts
+    /// as 10 s of loss, and a check the PC slept through ends.
+    #[test]
+    fn a_lost_echo_takes_the_time_it_waited() {
+        let ms = Duration::from_millis;
+        assert_eq!(slots_taken(4, 120, true, ms(2020)), Some(1));
+        assert_eq!(slots_taken(4, 120, false, ms(2003)), Some(1), "failed at once");
+        assert_eq!(slots_taken(4, 120, false, ms(3010)), Some(2));
+        assert_eq!(slots_taken(119, 120, false, ms(60_510)), Some(1), "never past the end");
+        assert_eq!(slots_taken(4, 120, false, ms(600_000)), None);
+        assert_eq!(slots_taken(4, 120, true, ms(600_000)), None);
+    }
+
+    #[test]
+    fn one_lost_echo_counts_once_and_an_outage_in_full() {
+        let count = |answers: &[bool]| {
+            let (mut held, mut lost) = (0, 0);
+            for ok in answers {
+                if *ok {
+                    held = 0;
+                } else {
+                    lost += lost_echoes(&mut held, 2);
+                }
+            }
+            lost
+        };
+        assert_eq!(count(&[true, false, true, true, false, true]), 2, "two single losses");
+        assert_eq!(count(&[true, false, false, false, false, false, true]), 9, "5 s of outage, a place each 0.5 s");
+    }
+
+    #[test]
+    fn a_router_that_only_answers_ping_poorly_isnt_blamed() {
+        let g = stats(&series(120, 2.0, 0, 4, 80.0));
+        let p = stats(&series(120, 14.0, 0, 0, 0.0));
+        for home in [true, false] {
+            let r = interpret(Some(&g), &p, Some(true), home);
+            assert_eq!(r.pointer, Pointer::Steady, "{r:?}");
+            assert!(r.points.iter().any(|x| x.contains("didn't carry through")), "{r:?}");
+        }
+        // Jitter that the public endpoint shows too, though under its own limit.
+        let shaky =
+            |base: f64| stats(&(0..120).map(|i| Some(base + if i % 2 == 0 { 0.0 } else { 4.0 })).collect::<Vec<_>>());
+        assert_eq!(interpret(Some(&shaky(2.0)), &shaky(14.0), Some(true), true).pointer, Pointer::HomeNetwork);
+    }
+
+    #[test]
+    fn an_endpoint_that_never_answers_isnt_the_isps_fault() {
+        let g = stats(&series(120, 1.0, 0, 0, 0.0));
+        let r = interpret(Some(&g), &stats(&vec![None; 120]), Some(false), true);
+        assert_eq!(r.pointer, Pointer::NoReplies);
+        assert!(r.headline.contains("never answered") && r.next[0].contains("may block ping"), "{r:?}");
+        assert!(!format!("{r:?}").contains("ISP"), "{r:?}");
+    }
+
+    /// A router that answers ping late but loses nothing isn't why echoes are
+    /// lost further on, and the same goes for the ISP's first router.
+    #[test]
+    fn a_different_kind_of_trouble_didnt_come_from_the_hop_before() {
+        let slow_router = stats(&series(120, 2.0, 0, 4, 80.0));
+        let lossy = stats(&series(120, 14.0, 12, 0, 0.0));
+        let r = interpret(Some(&slow_router), &lossy, Some(true), true);
+        assert_eq!(r.pointer, Pointer::BeyondRouter, "{r:?}");
+        assert_eq!(r.headline, "Unsteady beyond your router: most likely your ISP or the route.");
+        assert!(r.points.iter().any(|x| x.starts_with("Your router answered unsteadily")), "{r:?}");
+        // Heavy loss in the router's own replies, a little at the endpoint.
+        let limited = stats(&series(120, 2.0, 60, 0, 0.0));
+        assert_eq!(interpret(Some(&limited), &lossy, None, true).pointer, Pointer::BeyondRouter);
+        // Router jitter that reaches the endpoint (4 ms there: under its own
+        // limit) stays the home network's when the endpoint also loses pings.
+        let wavy = |ms: f64, lost: usize| -> Vec<Option<f64>> {
+            (0..240).map(|i| (lost == 0 || i % (240 / lost) != 0).then_some(ms + (i % 2) as f64 * 4.0)).collect()
+        };
+        let r = interpret(Some(&stats(&wavy(2.0, 0))), &stats(&wavy(14.0, 24)), Some(true), true);
+        assert_eq!(r.pointer, Pointer::HomeNetwork, "{r:?}");
+        // The same loss at both is the home network's.
+        let same = stats(&series(120, 2.0, 12, 0, 0.0));
+        assert_eq!(interpret(Some(&same), &lossy, None, true).pointer, Pointer::HomeNetwork);
+        // An ISP router that skips pings, and spikes further on.
+        let g = stats(&series(120, 1.0, 0, 0, 0.0));
+        let skips = stats(&series(60, 9.0, 24, 0, 0.0));
+        let spiky = stats(&series(120, 14.0, 0, 4, 120.0));
+        let r = judge(&ev(&g, Some(&skips), &spiky, None));
+        assert_eq!(r.pointer, Pointer::Route, "{r:?}");
+        assert!(r.points.iter().any(|x| x.contains("didn't carry through")), "{r:?}");
+        assert_calm(&r);
+    }
+
+    /// What a run of `planned` echoes records when those in `lost` time out.
+    fn recorded(planned: usize, lost: impl Fn(usize) -> bool, ms: f64) -> Vec<Option<f64>> {
+        let (mut k, mut held, mut out) = (0, 0, Vec::new());
+        while k < planned {
+            if lost(k) {
+                let waited = Duration::from_millis(k as u64 * INTERVAL_MS + 1005);
+                let slots = slots_taken(k, planned, false, waited).unwrap();
+                out.extend(vec![None; lost_echoes(&mut held, slots)]);
+                k += slots;
+            } else {
+                held = 0;
+                out.push(Some(ms + (k % 3) as f64 * 0.1));
+                k += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_full_30_s_check_is_judged_even_with_lost_echoes() {
+        let planned = (DURATIONS[0] as u64 * 1000 / INTERVAL_MS) as usize;
+        let g = stats(&recorded(planned, |_| false, 1.0));
+        let one = stats(&recorded(planned, |k| k == 20, 14.0));
+        assert_eq!(one.sent, planned - 1);
+        assert_eq!(interpret(Some(&g), &one, None, true).pointer, Pointer::Steady);
+        let silent = stats(&recorded(planned, |_| true, 1.0));
+        assert_eq!(interpret(Some(&silent), &one, None, true).pointer, Pointer::RouterSilent);
+        // Stopped halfway is still too short.
+        let half = stats(&recorded(planned / 2, |k| k == 20, 14.0));
+        assert_eq!(interpret(Some(&g), &half, None, true).pointer, Pointer::TooShort);
+    }
+
+    #[test]
+    fn one_slow_reply_alone_isnt_unsteady() {
+        let blip = |base: f64| stats(&series(60, base, 0, 1, base + 95.0));
+        let (g, p) = (blip(2.0), blip(14.0));
+        assert!(g.jitter_ms.unwrap() > ROUTER_JITTER_MS && g.spikes == 1, "the shown jitter keeps it: {g:?}");
+        let r = interpret(Some(&g), &p, Some(true), true);
+        assert_eq!(r.pointer, Pointer::Steady, "{r:?}");
+    }
+
+    #[test]
+    fn a_few_lost_echoes_are_named_next_to_healthy() {
+        let g = stats(&series(120, 1.0, 0, 0, 0.0));
+        let r = interpret(Some(&g), &stats(&series(120, 14.0, 3, 0, 0.0)), None, true);
+        assert_eq!(r.pointer, Pointer::Steady);
+        let want = "3 of 120 echoes to the public endpoint got no reply: too few to tell whether that is a fault. \
+                    Run the 5-minute check to find out.";
+        assert!(r.points.iter().any(|x| x == want), "{r:?}");
+        let r = interpret(Some(&g), &stats(&series(590, 14.0, 5, 0, 0.0)), None, true);
+        assert!(r.points.iter().any(|x| x.contains("5 of 590") && x.contains("another time of day")), "{r:?}");
+        let none = interpret(Some(&g), &stats(&series(120, 14.0, 0, 0, 0.0)), None, true);
+        assert!(!none.points.iter().any(|x| x.contains("got no reply")));
+    }
+
+    /// A short download during a long check: the spikes that fit in it aren't
+    /// put down to the router or the ISP alone.
+    #[test]
+    fn a_short_burst_of_own_traffic_softens_the_verdict() {
+        let g = stats(&series(600, 1.0, 0, 0, 0.0));
+        let i = stats(&series(300, 9.0, 0, 16, 90.0));
+        let p = stats(&series(600, 14.0, 0, 30, 120.0));
+        let burst = traffic(16, 300);
+        assert!(!burst.busy());
+        let r = judge(&ev(&g, Some(&i), &p, Some(&burst)));
+        assert_eq!((r.pointer, r.maybe_traffic), (Pointer::Isp, true), "{r:?}");
+        assert_eq!(
+            r.headline,
+            "Steady to your router, unsteady from your ISP's first router on: possibly your ISP, or this PC's own \
+             traffic at the time."
+        );
+        assert!(r.points.iter().any(|x| x.starts_with("This PC was downloading or uploading for 16 of the 300 s.")));
+        assert_calm(&r);
+        // Far more trouble than fits in the busy seconds: named, not blamed.
+        let r = judge(&ev(&g, Some(&i), &p, Some(&traffic(2, 300))));
+        assert!(!r.maybe_traffic && r.headline.contains("most likely your ISP"), "{r:?}");
+        assert!(r.points.iter().any(|x| x.contains("for 2 of the 300 s.")), "{r:?}");
+        // Jitter through the whole check, one stray spike and one busy second.
+        let wavy =
+            |ms: f64, by: f64| -> Vec<Option<f64>> { (0..600).map(|i| Some(ms + (i % 2) as f64 * by)).collect() };
+        let (g2, mut far) = (stats(&wavy(2.0, 8.0)), wavy(14.0, 8.0));
+        far[100] = Some(300.0);
+        let r = judge(&ev(&g2, None, &stats(&far), Some(&traffic(1, 300))));
+        assert_eq!((r.pointer, r.maybe_traffic), (Pointer::HomeNetwork, false), "{r:?}");
+        assert!(r.headline.contains("most likely your home network"), "{r:?}");
+        // A quiet PC adds nothing.
+        let r = judge(&ev(&g, Some(&i), &p, Some(&traffic(0, 300))));
+        assert!(!r.points.iter().any(|x| x.contains("downloading or uploading for")), "{r:?}");
+    }
+
+    #[test]
+    fn no_router_on_the_route_isnt_a_silent_router() {
+        let steady = stats(&series(120, 14.0, 0, 0, 0.0));
+        let r = interpret(None, &steady, None, false);
+        assert_eq!(r.pointer, Pointer::NoRouter);
+        assert!(r.headline.contains("No router was found on the route"), "{r:?}");
+        let lossy = stats(&series(120, 14.0, 12, 0, 0.0));
+        let r = interpret(None, &lossy, None, false);
+        assert!(r.headline.starts_with("Unsteady, but no router was found") && r.next[0].contains("VPN"), "{r:?}");
+        assert!(!format!("{r:?}").contains("didn't answer"), "{r:?}");
+        // A silent router with trouble further on says so first.
+        let silent = stats(&vec![None; 120]);
+        let r = interpret(Some(&silent), &lossy, Some(true), true);
+        assert_eq!(r.pointer, Pointer::Unclassified);
+        assert_eq!(r.headline, "Unsteady, but your router didn't answer ping, so Warden can't tell where.");
+        assert!(r.next[0].contains("Ethernet cable"), "{r:?}");
+        // Neither answered, and none was pinged.
+        assert!(interpret(None, &silent, None, false).headline.contains("no router was found"));
+    }
+
+    /// Behind a VPN the first public hop is the VPN provider's router.
+    #[test]
+    fn the_outside_router_is_the_isps_only_after_the_home_router() {
+        let mut p = fixture(120, Some(20.0), 40.0, 0);
+        p.isp_hop = Some((2, "185.0.0.1".into()));
+        p.isp_samples = series(60, 30.0, 0, 6, 300.0);
+        assert_eq!(p.outside_router(), "your ISP's first router");
+        p.home_router = Some(false);
+        assert_eq!(p.outside_router(), "the first router outside the local network");
+        assert!(!format!("{:?}", p.reading()).contains("ISP"), "{:?}", p.reading());
+    }
+
     /// `n` replies of `ms`, with `lost` timeouts spread through them and
     /// `spikes` replies of `spike_ms`.
     fn series(n: usize, ms: f64, lost: usize, spikes: usize, spike_ms: f64) -> Vec<Option<f64>> {
@@ -1217,7 +1629,7 @@ mod tests {
         let p = stats(&series(120, 14.0, 0, 0, 0.0));
         let silent = stats(&vec![None; 120]);
         assert_eq!(interpret(Some(&silent), &p, None, true).pointer, Pointer::RouterSilent);
-        assert_eq!(interpret(None, &p, None, true).pointer, Pointer::RouterSilent);
+        assert_eq!(interpret(None, &p, None, true).pointer, Pointer::NoRouter);
         let g = stats(&series(120, 1.0, 0, 0, 0.0));
         let r = interpret(Some(&g), &p, None, true);
         assert_eq!(r.pointer, Pointer::Steady);
@@ -1250,6 +1662,7 @@ mod tests {
         assert!(steady.headline.contains("the first hop") && steady.points[0].contains("to the first hop"));
         let mut prog = fixture(120, Some(20.0), 40.0, 0);
         prog.router_samples = series(120, 20.0, 0, 4, 120.0);
+        prog.public_samples = series(120, 40.0, 0, 4, 200.0);
         prog.home_router = None;
         assert_eq!(prog.reading().pointer, Pointer::Unclassified, "unknown adapter: not confirmed");
         prog.home_router = Some(true);

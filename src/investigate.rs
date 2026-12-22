@@ -55,8 +55,12 @@ pub struct Context {
     pub ram_mb: Option<f32>,
     /// Video memory of the only discrete graphics card, MB. None with several or unknown.
     pub vram_mb: Option<f32>,
-    /// The active power plan's maximum processor state, percent.
+    /// The active power plan's maximum processor state, percent (of the
+    /// performance cores on a hybrid processor), while plugged in.
     pub plan_max_state: Option<u32>,
+    /// The PC ran on battery when the recording started.
+    #[serde(default)]
+    pub on_battery: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -117,23 +121,7 @@ fn secs(n: u32) -> String {
 }
 
 fn base(key: &str, area: Area, title: &str, severity: Severity) -> Finding {
-    Finding {
-        key: format!("inv:{key}"),
-        origin: Origin::Investigation,
-        area,
-        title: title.into(),
-        severity,
-        confidence: None,
-        found: String::new(),
-        evidence: Vec::new(),
-        why: String::new(),
-        todo: None,
-        fix: None,
-        link: None,
-        tradeoffs: None,
-        reversibility: None,
-        validation: None,
-    }
+    Finding::new(format!("inv:{key}"), Origin::Investigation, area, title.into(), severity)
 }
 
 const MEASURED: &str = "Measured during the investigation; it can differ in other conditions.";
@@ -148,25 +136,48 @@ fn cpu_limit(r: &Report) -> Finding {
     let s = &r.samples;
     let (busy, _) = spans(s, |x| x.cpu.is_some_and(|c| c >= BUSY) && x.cpu_cap.is_some());
     let (held, longest) = spans(s, |x| x.cpu.is_some_and(|c| c >= BUSY) && x.cpu_cap.is_some_and(|c| c < HELD));
+    if !s.iter().any(|x| x.cpu.is_some() && x.cpu_cap.is_some()) {
+        let mut f = base("cpu_limit", Area::Processor, "Processor speed under load", Severity::UnableToVerify);
+        f.found = "The processor speed counters weren't available.".into();
+        f.why = "Without them Warden can't tell whether anything holds the processor back.".into();
+        return f;
+    }
     if busy < 30 {
         let mut f = base("cpu_limit", Area::Processor, "Processor speed under load", Severity::Informational);
         f.found = if busy == 0 {
-            "The processor wasn't busy during the investigation, so it can't tell whether anything holds it \
-             back under load."
+            "Total processor use stayed under 50% during the investigation, so it can't tell whether anything \
+             holds the processor back under load."
                 .into()
         } else {
             format!(
-                "The processor was busy for only {} during the investigation, too little to tell whether \
-                 anything holds it back under load.",
+                "Total processor use was 50% or more for only {} during the investigation, too little to tell \
+                 whether anything holds the processor back under load.",
                 secs(busy)
             )
         };
-        f.why = "Limits from power plans, power or temperature only show when the processor works hard.".into();
-        f.todo = Some("Run the investigation while gaming or doing something demanding.".into());
+        f.why = "Limits from power plans, power or temperature show when the processor works hard. Many games use \
+                 only some of its cores, so total use can stay under 50% in a game too."
+            .into();
+        f.todo = Some(
+            "To check this, run the investigation during something that uses most of the processor, such as \
+             exporting a video."
+                .into(),
+        );
         return f;
     }
     let lowest = s.iter().filter(|x| x.cpu.is_some_and(|c| c >= BUSY)).filter_map(|x| x.cpu_cap).fold(100.0, f32::min);
-    if held * 10 < busy || held < 10 {
+    if held > 0 && (held * 10 < busy || held < 10) {
+        let mut f = base("cpu_limit", Area::Processor, "Processor speed under load", Severity::Informational);
+        f.confidence = Some((Confidence::Likely, MEASURED));
+        f.found = format!(
+            "While busy, the processor ran below its full capacity for {} of {} (down to {lowest:.0}%).",
+            secs(held),
+            secs(busy)
+        );
+        f.why = "That was too little of the time to say that something holds the processor back.".into();
+        return f;
+    }
+    if held == 0 {
         let mut f = base("cpu_limit", Area::Processor, "Processor speed under load", Severity::Healthy);
         f.confidence = Some((Confidence::Likely, MEASURED));
         f.found = format!("The processor ran at its full capacity while busy ({} busy).", secs(busy));
@@ -181,17 +192,25 @@ fn cpu_limit(r: &Report) -> Finding {
         secs(busy)
     );
     f.evidence = vec![format!("Longest stretch: {}.", secs(longest))];
-    if let Some(m) = r.context.plan_max_state.filter(|m| *m < 100) {
+    if r.context.on_battery {
+        f.why =
+            "The PC ran on battery when the recording started. Laptops limit the processor there on purpose.".into();
+        f.todo = Some("Plug the charger in and record again.".into());
+    } else if let Some(m) = r.context.plan_max_state.filter(|m| *m < 100) {
         f.evidence.push(format!("The active power plan sets the maximum processor state to {m}%."));
         f.why = "The power plan caps the processor, which lowers frame rates in processor-heavy games.".into();
         f.todo = Some(
             "Set the maximum processor state to 100% (Hardware checks in Diagnostics point to the setting).".into(),
         );
     } else {
-        f.why = "With the power plan at full speed, this usually means a power or temperature limit: the cooler \
-                 can't keep up, the board limits power, or a laptop is on a quiet power mode. Warden can't read \
-                 temperatures without a kernel driver, so it can't say which."
-            .into();
+        let plan = match r.context.plan_max_state {
+            Some(_) => "With the power plan at full speed, this usually means",
+            None => "Warden couldn't read the power plan's own limit. If that is 100%, this usually means",
+        };
+        f.why = format!(
+            "{plan} a power or temperature limit: the cooler can't keep up, the board limits power, or a laptop is \
+             on a quiet power mode. Warden can't read temperatures without a kernel driver, so it can't say which."
+        );
         f.todo = Some(
             "Check processor temperature under load with a monitoring tool (HWiNFO can log it, and Warden can import \
              the log next to a benchmark). Clean dust filters and check the cooler is seated and its fan runs."
@@ -252,7 +271,10 @@ fn driver_time(r: &Report) -> Finding {
 fn memory_pressure(r: &Report) -> Finding {
     let s = &r.samples;
     let floor = r.context.ram_mb.map_or(1024.0, |t| (t * 0.05).max(1024.0));
-    let (low, longest) = spans(s, |x| x.avail_mb.is_some_and(|a| a < floor) || x.commit_pct.is_some_and(|c| c >= 90.0));
+    let (low, longest) = spans(s, |x| x.avail_mb.is_some_and(|a| a < floor));
+    // Separate from RAM: how much Windows has promised to programs, against
+    // its limit (RAM and page file together).
+    let (commit, commit_longest) = spans(s, |x| x.commit_pct.is_some_and(|c| c >= 90.0));
     let (paging, _) = spans(s, |x| x.pages_in.is_some_and(|p| p >= 1000.0));
     let min_avail = s.iter().filter_map(|x| x.avail_mb).fold(f32::MAX, f32::min);
     if s.iter().all(|x| x.avail_mb.is_none()) {
@@ -279,6 +301,42 @@ fn memory_pressure(r: &Report) -> Finding {
                 .into(),
         );
         f.validation = Some(RERUN.into());
+        return f;
+    }
+    if let Some(peak) = max(s.iter().filter_map(|x| x.commit_pct)).filter(|p| *p >= 90.0) {
+        ev.push(format!("Most memory promised to programs: {peak:.0}% of Windows' limit."));
+    }
+    if commit >= 10 {
+        let mut f = base("memory", Area::Memory, "Close to Windows' memory limit", Severity::NeedsAttention);
+        f.confidence = Some((Confidence::Likely, MEASURED));
+        f.found = format!(
+            "Windows had promised programs 90% or more of the memory it can give out for {} (longest {}).",
+            secs(commit),
+            secs(commit_longest)
+        );
+        f.evidence = ev;
+        f.why = "That limit is the RAM and the page file together, so it can be reached with RAM still free. Past \
+                 it, programs get out-of-memory errors or crash. A page file that is off or has a small fixed size \
+                 lowers the limit."
+            .into();
+        f.todo = Some(
+            "Look at the page file in Diagnostics. If Windows manages its size, close large programs before gaming \
+             and keep some space free on the Windows drive."
+                .into(),
+        );
+        f.validation = Some(RERUN.into());
+        return f;
+    }
+    if low > 0 || commit > 0 {
+        let mut f = base("memory", Area::Memory, "Memory during the investigation", Severity::Informational);
+        f.confidence = Some((Confidence::Likely, MEASURED));
+        f.found = if low > 0 {
+            format!("Available memory was low for {}.", secs(low))
+        } else {
+            format!("Windows had promised programs 90% or more of the memory it can give out for {}.", secs(commit))
+        };
+        f.evidence = ev;
+        f.why = "That was brief. If you noticed stutter, close large programs and run another investigation.".into();
         return f;
     }
     let mut f = base("memory", Area::Memory, "Memory during the investigation", Severity::Healthy);
@@ -316,6 +374,14 @@ fn storage_stalls(r: &Report) -> Finding {
         f.validation = Some(RERUN.into());
         return f;
     }
+    if slow > 0 {
+        let mut f = base("disk", Area::Storage, "Storage response time", Severity::Informational);
+        f.confidence = Some((Confidence::Likely, MEASURED));
+        f.found = format!("Storage took 50 ms or more per request for {}.", secs(slow));
+        f.evidence = ev;
+        f.why = "That was brief. It can cause a hitch if a game is loading at that moment.".into();
+        return f;
+    }
     let mut f = base("disk", Area::Storage, "Storage response time", Severity::Healthy);
     f.confidence = Some((Confidence::Likely, MEASURED));
     f.found = "Storage responded quickly throughout.".into();
@@ -341,6 +407,14 @@ fn video_memory(r: &Report) -> Option<Finding> {
             .into();
         f.todo = Some("If games stutter, lower texture quality one step and compare.".into());
         f.validation = Some(RERUN.into());
+        return Some(f);
+    }
+    if full > 0 {
+        let mut f = base("vram", Area::Gaming, "Video memory", Severity::Informational);
+        f.confidence = Some((Confidence::Likely, MEASURED));
+        f.found = format!("Video memory was 95% full or more for {}.", secs(full));
+        f.evidence = ev;
+        f.why = "That was brief. Stutter from full video memory is more likely when it stays full.".into();
         return Some(f);
     }
     let mut f = base("vram", Area::Gaming, "Video memory", Severity::Healthy);
@@ -482,7 +556,7 @@ pub fn analyse(r: &Report) -> Vec<Finding> {
 pub fn summary_text(r: &Report, findings: &[Finding]) -> String {
     let mut s = format!(
         "Warden investigation, {} ({}{})\n\n",
-        crate::history::format_local_unix(r.started),
+        crate::civil::local_stamp(r.started),
         secs(r.duration_s()),
         if r.stopped_early { ", stopped early" } else { "" }
     );
@@ -528,6 +602,42 @@ const COUNTERS: [&str; 14] = [
     CORE_INTERRUPT,
 ];
 
+/// Every instance of a wildcard counter with its name. Instances PDH marks invalid are left out.
+pub(crate) fn pdh_array(h: isize) -> Vec<(String, f32)> {
+    use windows_sys::Win32::System::Performance::{
+        PdhGetFormattedCounterArrayW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
+    };
+    let (mut size, mut count) = (0u32, 0u32);
+    // SAFETY: size query with a null buffer.
+    let st = unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) };
+    if st as u32 != PDH_MORE_DATA || size == 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; size as usize];
+    let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+    // SAFETY: buffer of `size` bytes as PDH asked.
+    if unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, items) } != 0 {
+        return Vec::new();
+    }
+    let name = |p: *const u16| -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        // SAFETY: PDH points szName at a NUL-terminated string inside `buf`, which is alive here.
+        let units: Vec<u16> =
+            (0..).map(|i| unsafe { std::ptr::read_unaligned(p.add(i)) }).take_while(|&u| u != 0).collect();
+        String::from_utf16_lossy(&units)
+    };
+    // SAFETY: PDH wrote `count` items at the start of the buffer; read unaligned to be safe.
+    (0..count as usize)
+        .map(|i| unsafe { std::ptr::read_unaligned(items.add(i)) })
+        // Valid, or valid and new since the last collection.
+        .filter(|it| it.FmtValue.CStatus <= 1)
+        .map(|it| (name(it.szName), unsafe { it.FmtValue.Anonymous.doubleValue } as f32))
+        .filter(|(_, v)| v.is_finite())
+        .collect()
+}
+
 impl Pdh {
     fn open() -> Option<Pdh> {
         use windows_sys::Win32::System::Performance::{PdhAddEnglishCounterW, PdhCollectQueryData, PdhOpenQueryW};
@@ -538,7 +648,7 @@ impl Pdh {
         }
         let mut counters = Vec::new();
         for c in COUNTERS {
-            let w: Vec<u16> = c.encode_utf16().chain([0]).collect();
+            let w = crate::util::wide(c);
             let mut h = 0isize;
             // SAFETY: valid query and counter path.
             if unsafe { PdhAddEnglishCounterW(query, w.as_ptr(), 0, &mut h) } == 0 {
@@ -563,43 +673,7 @@ impl Pdh {
 
     /// Highest value across the instances of a wildcard counter.
     fn max_of_array(h: isize) -> Option<f32> {
-        max(Self::array(h).into_iter().map(|(_, v)| v))
-    }
-
-    /// Every instance of a wildcard counter with its name. Instances PDH marks invalid are left out.
-    fn array(h: isize) -> Vec<(String, f32)> {
-        use windows_sys::Win32::System::Performance::{
-            PdhGetFormattedCounterArrayW, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_MORE_DATA,
-        };
-        let (mut size, mut count) = (0u32, 0u32);
-        // SAFETY: size query with a null buffer.
-        let st =
-            unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, std::ptr::null_mut()) };
-        if st as u32 != PDH_MORE_DATA || size == 0 {
-            return Vec::new();
-        }
-        let mut buf = vec![0u8; size as usize];
-        let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-        // SAFETY: buffer of `size` bytes as PDH asked.
-        if unsafe { PdhGetFormattedCounterArrayW(h, PDH_FMT_DOUBLE, &mut size, &mut count, items) } != 0 {
-            return Vec::new();
-        }
-        let name = |p: *const u16| -> String {
-            if p.is_null() {
-                return String::new();
-            }
-            // SAFETY: PDH points szName at a NUL-terminated string inside `buf`, which is alive here.
-            let units: Vec<u16> =
-                (0..).map(|i| unsafe { std::ptr::read_unaligned(p.add(i)) }).take_while(|&u| u != 0).collect();
-            String::from_utf16_lossy(&units)
-        };
-        // SAFETY: PDH wrote `count` items at the start of the buffer; read unaligned to be safe.
-        (0..count as usize)
-            .map(|i| unsafe { std::ptr::read_unaligned(items.add(i)) })
-            .filter(|it| it.FmtValue.CStatus == 0)
-            .map(|it| (name(it.szName), unsafe { it.FmtValue.Anonymous.doubleValue } as f32))
-            .filter(|(_, v)| v.is_finite())
-            .collect()
+        max(pdh_array(h).into_iter().map(|(_, v)| v))
     }
 
     fn sample(&self, t: u32) -> Sample {
@@ -609,7 +683,7 @@ impl Pdh {
         let get = |name: &str| self.counters.iter().find(|(c, _)| c.ends_with(name)).map(|(_, h)| *h);
         let v = |name: &str| get(name).and_then(Self::value);
         let exact = |path: &str| -> Vec<(String, f32)> {
-            self.counters.iter().find(|(c, _)| *c == path).map(|(_, h)| Self::array(*h)).unwrap_or_default()
+            self.counters.iter().find(|(c, _)| *c == path).map(|(_, h)| pdh_array(*h)).unwrap_or_default()
         };
         let core = busiest_core(&exact(CORE_DPC), &exact(CORE_INTERRUPT));
         let cap = match (v(r"\% of Maximum Frequency"), v(r"\% Performance Limit")) {
@@ -662,15 +736,8 @@ impl Recorder {
         let inner = Arc::clone(&r.inner);
         inner.running.store(true, Ordering::SeqCst);
         let planned = minutes.clamp(1, 60) * 60;
-        *inner.report.lock().unwrap_or_else(|p| p.into_inner()) = Some(Report {
-            started: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-            planned_s: planned,
-            context,
-            ..Default::default()
-        });
+        *inner.report.lock().unwrap_or_else(|p| p.into_inner()) =
+            Some(Report { started: crate::util::now(), planned_s: planned, context, ..Default::default() });
         let spawned = std::thread::Builder::new().name("warden-investigate".into()).spawn(move || {
             // Ends the run however the thread ends, a panic included (audit I2).
             struct Ended<'a>(&'a AtomicBool);
@@ -689,7 +756,9 @@ impl Recorder {
                 while t0.elapsed() < next && !inner.stop.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
-                if inner.stop.load(Ordering::SeqCst) {
+                // Far behind: the PC slept. The missed seconds weren't
+                // measured, so the recording ends here ("stopped early").
+                if inner.stop.load(Ordering::SeqCst) || t0.elapsed() > next + Duration::from_secs(5) {
                     break;
                 }
                 let s = pdh.as_ref().map(|p| p.sample(t)).unwrap_or(Sample { t, ..Default::default() });
@@ -731,12 +800,12 @@ impl Recorder {
 
 const KEEP: usize = 5;
 
-fn path() -> Option<std::path::PathBuf> {
-    Some(crate::util::data_dir().join("investigations.json"))
+fn path() -> std::path::PathBuf {
+    crate::util::data_dir().join("investigations.json")
 }
 
 pub fn load() -> Vec<Report> {
-    path().and_then(|p| load_from(&p).ok()).unwrap_or_default()
+    load_from(&path()).unwrap_or_default()
 }
 
 /// The saved reports in `p`. Missing: none. Err: the file exists but can't
@@ -755,13 +824,15 @@ fn load_from(p: &std::path::Path) -> Result<Vec<Report>, String> {
 /// be read are copied aside first (`investigations.corrupt-*.json`); one
 /// that exists but can't be opened (locked) is never replaced.
 pub fn save(r: &Report) -> Result<(), String> {
-    let p = path().ok_or("no data folder")?;
+    let p = path();
     let mut all = match load_from(&p) {
         Ok(all) => all,
         Err(_) if p.is_file() => match crate::safe_fs::read_data_file(&p) {
-            Ok(bytes) => {
-                crate::backup::preserve_damaged_once(&p, &bytes);
-                Vec::new()
+            Ok(bytes) if crate::backup::preserve_damaged_once(&p, &bytes) => Vec::new(),
+            Ok(_) => {
+                return Err(
+                    "The saved investigations are damaged and a copy couldn't be kept, so they weren't replaced".into(),
+                )
             }
             Err(e) => return Err(format!("The saved investigations couldn't be read ({e}), so they weren't replaced")),
         },
@@ -806,7 +877,12 @@ mod tests {
         Report {
             started: 1_797_000_000,
             planned_s: 600,
-            context: Context { ram_mb: Some(32768.0), vram_mb: Some(16304.0), plan_max_state: Some(100) },
+            context: Context {
+                ram_mb: Some(32768.0),
+                vram_mb: Some(16304.0),
+                plan_max_state: Some(100),
+                on_battery: false,
+            },
             samples,
             ..Default::default()
         }
@@ -819,7 +895,11 @@ mod tests {
     #[test]
     fn quiet_session_is_healthy_but_says_it_couldnt_test_load() {
         let f = analyse(&report(quiet(300)));
-        assert_eq!(find(&f, "inv:cpu_limit").severity, Severity::Informational, "too little load to judge");
+        let c = find(&f, "inv:cpu_limit");
+        assert_eq!(c.severity, Severity::Informational, "too little load to judge");
+        // Only the total is measured: a game on a few cores can stay under 50%.
+        assert!(c.found.starts_with("Total processor use stayed under 50%"), "{}", c.found);
+        assert!(c.why.contains("some of its cores") && !c.todo.as_ref().unwrap().contains("gaming"));
         for k in ["inv:driver_time", "inv:core_driver_time", "inv:memory", "inv:disk", "inv:vram"] {
             assert_eq!(find(&f, k).severity, Severity::Healthy, "{k}");
         }
@@ -843,7 +923,14 @@ mod tests {
         // Same limit with the plan at 100%: the cause is described as unknown power or temperature.
         r.context.plan_max_state = Some(100);
         let c = analyse(&r).into_iter().find(|f| f.key == "inv:cpu_limit").unwrap();
-        assert!(c.why.contains("can't say which"));
+        assert!(c.why.contains("can't say which") && c.why.starts_with("With the power plan at full speed"));
+        // Never claims a plan it couldn't read, or judges the plugged-in value on battery.
+        r.context.plan_max_state = None;
+        let c = analyse(&r).into_iter().find(|f| f.key == "inv:cpu_limit").unwrap();
+        assert!(c.why.starts_with("Warden couldn't read"));
+        r.context = Context { plan_max_state: Some(50), on_battery: true, ..r.context };
+        let c = analyse(&r).into_iter().find(|f| f.key == "inv:cpu_limit").unwrap();
+        assert!(c.why.contains("on battery") && !c.evidence.iter().any(|e| e.contains("50%.")), "{c:?}");
     }
 
     #[test]
@@ -855,7 +942,56 @@ mod tests {
         for x in &mut s[10..15] {
             x.cpu_cap = Some(70.0);
         }
+        let f = analyse(&report(s.clone()));
+        let c = find(&f, "inv:cpu_limit");
+        assert_eq!(c.severity, Severity::Informational, "not a problem, and not \"full capacity\" either");
+        assert!(c.found.contains("for 5 s of 3 min (down to 70%)"), "{}", c.found);
+        for x in &mut s {
+            x.cpu_cap = Some(100.0);
+        }
         assert_eq!(find(&analyse(&report(s)), "inv:cpu_limit").severity, Severity::Healthy);
+    }
+
+    #[test]
+    fn brief_shortages_are_not_called_always_fine() {
+        let mut s = quiet(300);
+        for x in &mut s[100..104] {
+            x.avail_mb = Some(300.0);
+            x.disk_ms = Some(400.0);
+            x.gpu_mb = Some(16300.0);
+        }
+        let f = analyse(&report(s));
+        for (k, text) in [
+            ("inv:memory", "Available memory was low for 4 s."),
+            ("inv:disk", "Storage took 50 ms or more per request for 4 s."),
+            ("inv:vram", "Video memory was 95% full or more for 4 s."),
+        ] {
+            let x = find(&f, k);
+            assert_eq!((x.severity, x.found.as_str()), (Severity::Informational, text));
+        }
+        let mut s = quiet(300);
+        for x in &mut s[100..104] {
+            x.commit_pct = Some(95.0);
+        }
+        let f = analyse(&report(s));
+        let m = find(&f, "inv:memory");
+        assert_eq!(m.severity, Severity::Informational);
+        assert!(m.found.contains("promised programs 90% or more") && m.found.ends_with("for 4 s."), "{}", m.found);
+    }
+
+    #[test]
+    fn a_full_commit_limit_is_not_called_low_memory() {
+        // 11.7 GB of RAM available the whole time.
+        let mut s = quiet(300);
+        for x in &mut s[100..160] {
+            x.commit_pct = Some(93.0);
+        }
+        let f = analyse(&report(s));
+        let m = find(&f, "inv:memory");
+        assert_eq!(m.severity, Severity::NeedsAttention);
+        assert!(m.found.contains("promised programs 90% or more") && !m.found.contains("ran low"), "{}", m.found);
+        assert!(m.why.contains("page file") && !m.todo.as_ref().unwrap().contains("more memory would help"));
+        assert!(m.evidence.iter().any(|e| e.contains("93% of Windows' limit")), "{:?}", m.evidence);
     }
 
     #[test]
@@ -884,6 +1020,7 @@ mod tests {
         let s: Vec<Sample> = (0..60).map(|t| Sample { t, ..Default::default() }).collect();
         let f = analyse(&report(s));
         assert_eq!(find(&f, "inv:driver_time").severity, Severity::UnableToVerify);
+        assert_eq!(find(&f, "inv:cpu_limit").severity, Severity::UnableToVerify, "not \"stayed under 50%\"");
         assert_eq!(find(&f, "inv:memory").severity, Severity::UnableToVerify);
         assert!(f.iter().all(|x| x.key != "inv:vram"), "no GPU reading, no claim");
         assert_eq!(analyse(&report(quiet(10)))[0].severity, Severity::UnableToVerify);

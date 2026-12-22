@@ -142,17 +142,9 @@ fn tcp_power_lost_after_any_number_of_sets_is_reverted_exactly() {
     }
 }
 
-/// Garbled or partial PowerShell output: lines that don't have all four
-/// fields are ignored, values outside netsh's fixed lists stop the change.
+/// Values outside netsh's fixed lists stop the change.
 #[test]
-fn tcp_output_in_odd_shapes() {
-    assert!(parse_tcp("").is_empty());
-    assert!(parse_tcp("Internet|Normal|CUBIC").is_empty(), "a field missing");
-    assert!(parse_tcp("Internet|Normal|CUBIC|Disabled|extra").is_empty(), "a field too many");
-    assert!(parse_tcp("Internet||CUBIC|Disabled").is_empty(), "an empty field");
-    assert!(parse_tcp("Der Begriff \"Get-NetTCPSetting\" wurde nicht erkannt").is_empty(), "German error text");
-    let t = parse_tcp("\u{FEFF}\r\n  Internet | Normal | CUBIC | Disabled  \r\n\r\n");
-    assert_eq!(t.len(), 1, "{t:?}");
+fn tcp_values_netsh_cant_take_are_refused() {
     // A value Warden couldn't give back to netsh: refused before anything.
     let odd = vec![tpl("Internet", "Normal", "CUBIC", "Disabled"), tpl("InternetCustom", "Normal", "BBR3", "Disabled")];
     assert!(tcp_plan(&odd).unwrap_err().contains("BBR3"));
@@ -246,6 +238,9 @@ impl OffloadIo for Nic {
     fn instance_id(&mut self, _: &str) -> Result<Option<String>, String> {
         Ok(self.instance.clone())
     }
+    fn driver_key(&mut self, guid: &str) -> Result<Option<String>, String> {
+        Ok((self.instance.as_deref() == Some(guid)).then(class_path))
+    }
     fn read(&mut self, _: &str, keyword: &str) -> Result<Option<RegValue>, String> {
         if self.odd_type == Some(keyword) {
             return Err(format!("{keyword}: unexpected value type REG_BINARY; not modifying"));
@@ -263,7 +258,13 @@ impl OffloadIo for Nic {
         self.values.insert(keyword.into(), value.clone());
         Ok(())
     }
+    fn turned_off(&mut self, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     fn restart(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn bring_back(&mut self, _: &str, _: bool) -> Result<(), String> {
         Ok(())
     }
     fn game_running(&mut self) -> Option<String> {
@@ -342,7 +343,7 @@ fn offloads_revert_never_writes_into_another_adapters_key() {
     offloads_apply(&mut io, &mut b, |_| Ok(())).unwrap();
     let writes = io.writes;
     io.instance = Some("{FFFFFFFF-0000-4000-8000-00000000FFFF}".into());
-    offloads_revert(&mut io, &mut b, |_| Ok(())).unwrap();
+    assert!(offloads_revert(&mut io, &mut b, |_| Ok(())).unwrap_err().contains("no longer on this PC"));
     assert_eq!(io.writes, writes, "nothing written into the other adapter's key");
     assert!(offload_record(&b).is_none());
 }

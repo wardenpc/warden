@@ -5,9 +5,8 @@
 //! `Arc<Mutex<..>>` progress struct; the UI only takes short snapshots per frame.
 //! None of these hold the global one-action busy lock while running.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Align, Color32, Layout, Margin, RichText, Sense, Ui};
@@ -21,7 +20,9 @@ use super::super::widgets::{
 };
 use super::super::{fmt_ms, After, GenericConfirm, WardenApp};
 use super::display::{kv_sheet, list_block, list_header, list_header_with, Kv};
+use super::export::{self, ExportSlot};
 use crate::net_adapters::{self, AdapterInfo};
+use crate::util::{lock, mmss};
 
 /// Under the Adapters list. Accurate about what Warden can change (0.8.1 hunt D1).
 pub(super) const ADAPTERS_NOTE: &str = "This page only reads. The adapter switches on Optimize > Tweaks (RSS, \
@@ -116,6 +117,8 @@ struct ReportUi {
     snapshot: Option<crate::net_history::SavedReport>,
     /// The current report was kept in History.
     kept: bool,
+    /// Generate was pressed; waiting for the adapters to be read.
+    pending: bool,
     /// Local time of generation, for display ("2026-12-12 14:03").
     generated_at: String,
     /// Same time, safe for a file name ("2026-12-12 1403").
@@ -123,12 +126,11 @@ struct ReportUi {
     export: Arc<Mutex<ExportSlot>>,
 }
 
-/// Save dialog + write, on a worker thread.
-#[derive(Default)]
-struct ExportSlot {
-    running: bool,
-    /// Outcome waiting to be shown (None after a cancelled dialog).
-    done: Option<Result<PathBuf, String>>,
+impl ReportUi {
+    /// The exported text: like the copy kept in History, it names no local addresses.
+    fn export_text(&self) -> Option<String> {
+        self.markdown.as_deref().map(crate::net_history::mask_local_addresses)
+    }
 }
 
 impl Default for NetDiagState {
@@ -172,10 +174,6 @@ impl NetDiagState {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
 impl WardenApp {
     /// Network > Connection diagnostics.
     pub(in crate::ui) fn connection_section(&mut self, ui: &mut Ui) {
@@ -200,6 +198,13 @@ impl WardenApp {
             self.diag.adapters_requested = true;
             self.refresh_adapters();
         }
+    }
+
+    /// Left Connection diagnostics: a pre-check still pending is dropped, so
+    /// its test doesn't start by itself on the way back.
+    pub(in crate::ui) fn netdiag_leave(&mut self) {
+        self.diag.pre_cancel.store(true, Ordering::SeqCst);
+        self.diag.pre_for = None;
     }
 
     /// App is closing: cancel traceroute / bufferbloat (the bufferbloat worker kills
@@ -280,7 +285,7 @@ impl WardenApp {
         if !p.finished {
             return;
         }
-        if p.cancelled {
+        if p.cancelled || p.stale() {
             self.diag.pre_for = None;
         } else if !p.busy() {
             self.pre_proceed(test, p);
@@ -291,7 +296,7 @@ impl WardenApp {
         self.diag.pre_for = None;
         match test {
             PreFor::Conn => self.start_conn_now(Some(p)),
-            PreFor::Bloat => self.open_bloat_confirm(),
+            PreFor::Bloat => self.open_bloat_confirm(p.busy()),
         }
     }
 
@@ -367,6 +372,7 @@ impl WardenApp {
         let mut cancel = false;
         let reading = (p.finished && p.error.is_none() && !p.public_samples.is_empty()).then(|| p.reading());
         let pre_active = self.diag.pre_for.is_some();
+        let bloat_running = lock(&self.diag.bloat).running;
 
         card(ui, &t, |ui| {
             header_row(
@@ -375,6 +381,8 @@ impl WardenApp {
                     card_title(ui, &t, "Connection check");
                     if let Some(r) = &reading {
                         let (label, tone) = match r.pointer {
+                            // The badge doesn't name a place the headline isn't sure of.
+                            _ if r.maybe_traffic => ("Unsteady", Tone::Warning),
                             Pointer::Steady => ("Looks healthy", Tone::Success),
                             Pointer::HomeNetwork => ("Home network", Tone::Warning),
                             Pointer::Busy => ("Busy connection", Tone::Warning),
@@ -383,6 +391,7 @@ impl WardenApp {
                             Pointer::BeyondRouter => ("Beyond your router", Tone::Warning),
                             Pointer::Unclassified => ("Unsteady", Tone::Warning),
                             Pointer::RouterSilent => ("Router silent", Tone::Muted),
+                            Pointer::NoRouter => ("No router found", Tone::Muted),
                             Pointer::NoReplies => ("No replies", Tone::Warning),
                             Pointer::TooShort => ("Too short", Tone::Muted),
                         };
@@ -397,9 +406,15 @@ impl WardenApp {
                     } else {
                         "Run"
                     };
-                    let r = ui.add_enabled(!running && !pre_active, primary_button(&t, label)).on_disabled_hover_text(
-                        if running { "The check is running" } else { "Another test is starting" },
-                    );
+                    let r = ui
+                        .add_enabled(!running && !pre_active && !bloat_running, primary_button(&t, label))
+                        .on_disabled_hover_text(if running {
+                            "The check is running"
+                        } else if bloat_running {
+                            "Wait for the bufferbloat test: it fills the connection, which would disturb this check"
+                        } else {
+                            "Another test is starting"
+                        });
                     if r.clicked() {
                         start = true;
                     }
@@ -411,10 +426,8 @@ impl WardenApp {
             widgets::note(
                 ui,
                 &t,
-                "Pings your router and a public endpoint at the same time (ICMP echo, one each every 0.5 s), and \
-                 your ISP's first router once a second, found with a short traceroute. Also checks IPv6 and this \
-                 PC's own traffic. Then gives one verdict: home network, busy connection, ISP, route, or healthy. \
-                 It only reads, and does not measure game servers.",
+                "Lag spikes? Start here. Press Run and wait for the result: it shows whether the trouble is in your \
+                 home network, at your provider or further away. It changes nothing and doesn't measure game servers.",
             );
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Length").color(t.text_muted));
@@ -440,16 +453,18 @@ impl WardenApp {
                 progress_strip(ui, &t);
                 let elapsed = p.elapsed_s().floor() as u32;
                 let route = if !p.route_done {
-                    " · finding the route"
+                    " · finding the route".to_string()
                 } else if p.isp_hop.is_some() {
-                    ""
+                    String::new()
                 } else {
-                    " · ISP's first router not found"
+                    format!(" · {} not found", p.outside_router())
                 };
                 widgets::note(ui, &t, format!("{} of {}{route}", mmss(elapsed), mmss(p.secs)));
             }
             if let Some(e) = &p.error {
-                widgets::error_line(ui, &t, e, "Check the endpoint name, then run again.");
+                // The interrupted error says what to do itself.
+                let hint = if e == net_check::INTERRUPTED { "" } else { "Check the endpoint name, then run again." };
+                widgets::error_line(ui, &t, e, hint);
             }
             if !p.public_samples.is_empty() {
                 let row = |ui: &mut Ui, name: String, s: &net_check::TargetStats| {
@@ -483,7 +498,7 @@ impl WardenApp {
                 }
                 if let (Some(label), Some(s)) = (p.isp_label_on_screen(), p.isp_stats()) {
                     if s.sent > 0 {
-                        row(ui, format!("ISP's first router ({label})"), &s);
+                        row(ui, format!("{} ({label})", crate::util::capitalise(p.outside_router())), &s);
                     }
                 }
                 let name = match &p.public_ip {
@@ -513,8 +528,8 @@ impl WardenApp {
                 widgets::muted(
                     ui,
                     &t,
-                    "Warden's heuristics: jitter above 3 ms at the router or 5 ms beyond it, two or more spikes, or a \
-                     no-reply rate clearly above 1%. Some endpoints and routers limit ping, which can look like loss. \
+                    "Warden's heuristics: jitter above 3 ms at the router or 5 ms beyond it (spikes left out), two \
+                     or more spikes, or a no-reply rate clearly above 1%. Some endpoints and routers limit ping, which can look like loss. \
                      Busy: this PC above 2 Mb/s down or 1 Mb/s up for at least a quarter of the check.",
                 );
             }
@@ -534,7 +549,7 @@ impl WardenApp {
                                 _ => "no answer (normal: many routers ignore ping)".to_string(),
                             };
                             if p.isp_hop.as_ref().is_some_and(|(ttl, _)| *ttl == h.ttl) {
-                                text.push_str(" · ISP's first router");
+                                text.push_str(&format!(" · {}", p.outside_router()));
                             } else if h.ttl == 1 && h.addr.is_some() && h.addr == p.router {
                                 text.push_str(" · your router");
                             } else if h.reached {
@@ -551,6 +566,13 @@ impl WardenApp {
                 .id_salt("conn_layers")
                 .default_open(false)
                 .show(ui, |ui| {
+                    widgets::note(
+                        ui,
+                        &t,
+                        "The check pings your router and a public endpoint at the same time (ICMP echo, one each every \
+                         0.5 s), and your ISP's first router once a second, found with a short traceroute. It also \
+                         checks IPv6 and this PC's own traffic.",
+                    );
                     for (name, what, test) in net_check::LAYERS {
                         widgets::labelled_line(ui, &t, name, &format!("{what} {test}"));
                     }
@@ -701,11 +723,12 @@ impl WardenApp {
     // Bufferbloat
     // -----------------------------------------------------------------------
 
-    fn open_bloat_confirm(&mut self) {
+    /// `started_busy`: the pre-check found this PC downloading or uploading.
+    fn open_bloat_confirm(&mut self, started_busy: bool) {
         if lock(&self.diag.bloat).running {
             return;
         }
-        let cfg = self.diag.bloat_config();
+        let cfg = BloatConfig { started_busy, ..self.diag.bloat_config() };
         let (down, up) = net_bloat::max_data_bytes(&cfg);
         let secs = cfg.phase_secs;
         let lines = vec![
@@ -755,6 +778,7 @@ impl WardenApp {
         let p = lock(&self.diag.bloat).clone();
         let running = p.running;
         let busy = self.busy.is_some() || self.diag.pre_for.is_some();
+        let conn_running = lock(&self.diag.conn).running;
         let run_cfg = self.diag.bloat_cfg.clone();
         let mut run = false;
         let mut cancel = false;
@@ -771,9 +795,15 @@ impl WardenApp {
                     } else {
                         "Run test"
                     };
-                    let r = ui.add_enabled(!running && !busy, primary_button(&t, label)).on_disabled_hover_text(
-                        if running { "A test is running" } else { "Another action is running" },
-                    );
+                    let r = ui
+                        .add_enabled(!running && !busy && !conn_running, primary_button(&t, label))
+                        .on_disabled_hover_text(if running {
+                            "A test is running"
+                        } else if conn_running {
+                            "Wait for the connection check: this test fills the connection, which would disturb it"
+                        } else {
+                            "Another action is running"
+                        });
                     if r.clicked() {
                         run = true;
                     }
@@ -898,6 +928,9 @@ impl WardenApp {
             }
             s.loading = true;
         }
+        if crate::ui::READS_OFF {
+            return; // a UI test delivers the result (test_adapters)
+        }
         let slot = Arc::clone(&self.diag.adapters);
         let ctx = self.ctx.clone();
         let spawned = std::thread::Builder::new().name("warden-adapters".into()).spawn(move || {
@@ -1008,7 +1041,7 @@ impl WardenApp {
             let ping_target = self.diag.bloat_cfg.as_ref().map(|c| c.ping_target.clone()).unwrap_or_else(|| {
                 BloatConfig::default().ping_target // the test's fixed default endpoint
             });
-            Source::Done(BloatInput { progress: bp, ping_target })
+            Source::Done(BloatInput { progress: bp, ping_target, settings: self.diag.bloat_cfg.clone() })
         } else if let Some(e) = bp.error.clone().filter(|_| bp.finished) {
             Source::Failed(e)
         } else if bp.finished && bp.cancelled {
@@ -1043,7 +1076,15 @@ impl WardenApp {
         ReportInput { generated_at, ping, dns, trace, bloat, adapters, conn }
     }
 
+    /// Read the adapters again (they can have changed since the Adapters page
+    /// read them), then build the report when that is done.
     fn generate_report(&mut self) {
+        self.refresh_adapters();
+        self.diag.report.pending = true;
+    }
+
+    fn build_report(&mut self) {
+        self.diag.report.pending = false;
         let (shown, file) = local_time_stamps();
         let input = self.report_input(shown.clone());
         let md = netreport::build(&input);
@@ -1058,41 +1099,13 @@ impl WardenApp {
 
     /// Save dialog and write on a worker thread (the dialog blocks).
     fn export_report(&mut self) {
-        let Some(md) = self.diag.report.markdown.clone() else { return };
-        let slot = Arc::clone(&self.diag.report.export);
-        {
-            let mut s = lock(&slot);
-            if s.running {
-                return;
-            }
-            s.running = true;
-            s.done = None;
-        }
+        let Some(md) = self.diag.report.export_text() else { return };
         let name = format!("Warden network report {}", self.diag.report.file_stamp);
-        let ctx = self.ctx.clone();
-        let worker_slot = Arc::clone(&slot);
-        let spawned = std::thread::Builder::new().name("warden-report-export".into()).spawn(move || {
-            let r = std::panic::catch_unwind(move || {
-                let path =
-                    crate::util::pick_save_file("Export network report", &name, &[("Markdown (*.md)", "*.md")], "md")?;
-                Some(
-                    std::fs::write(&path, md.as_bytes())
-                        .map(|_| path)
-                        .map_err(|e| format!("Could not save the report: {e}")),
-                )
-            })
-            .unwrap_or_else(|_| Some(Err("The export failed unexpectedly".into())));
-            {
-                let mut s = lock(&worker_slot);
-                s.running = false;
-                s.done = r;
-            }
-            ctx.request_repaint();
-        });
-        if let Err(e) = spawned {
-            let mut s = lock(&slot);
-            s.running = false;
-            s.done = Some(Err(format!("Could not open the save dialog: {e}")));
+        let pick =
+            move || crate::util::pick_save_file("Export network report", &name, &[("Markdown (*.md)", "*.md")], "md");
+        let slot = &self.diag.report.export;
+        if let Err(e) = export::start(slot, &self.ctx, "warden-report-export", "report", md.into_bytes(), pick) {
+            lock(slot).done = Some(Err(format!("Could not open the save dialog: {e}")));
         }
     }
 
@@ -1107,7 +1120,11 @@ impl WardenApp {
             Some(Err(e)) => self.toast(false, e),
             None => {}
         }
+        if self.diag.report.pending && !lock(&self.diag.adapters).loading {
+            self.build_report();
+        }
         let has = self.diag.report.markdown.is_some();
+        let pending = self.diag.report.pending;
         let mut generate = false;
         let mut keep = false;
         let mut export = false;
@@ -1134,7 +1151,8 @@ impl WardenApp {
                     if r.clicked() {
                         export = true;
                     }
-                    if ui.add(primary_button(&t, if has { "Regenerate" } else { "Generate report" })).clicked() {
+                    let label = if has { "Regenerate" } else { "Generate report" };
+                    if ui.add_enabled(!pending, primary_button(&t, label)).clicked() {
                         generate = true;
                     }
                 },
@@ -1142,9 +1160,13 @@ impl WardenApp {
             widgets::note(
                 ui,
                 &t,
-                "Summarises the network measurements you ran in this session (DNS, latency, traceroute, bufferbloat). Generating it sends no \
-                 traffic and changes nothing. Latency is ICMP to public endpoints, not to a game server.",
+                "Summarises the network measurements you ran in this session (DNS, latency, traceroute, bufferbloat). Generating it reads \
+                 your network adapters again, sends no traffic and changes nothing. Latency is ICMP to public endpoints, not to a game server. \
+                 An export leaves out local addresses but keeps public ones, such as your provider's routers.",
             );
+            if pending {
+                widgets::loading_line(ui, &t, "Reading network adapters…");
+            }
             if let Some(md) = &self.diag.report.markdown {
                 widgets::muted(
                     ui,
@@ -1182,13 +1204,7 @@ impl WardenApp {
 
 /// Local time as ("2026-12-12 14:03", "2026-12-12 1403").
 fn local_time_stamps() -> (String, String) {
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: GetLocalTime only writes the SYSTEMTIME we pass.
-    let st = unsafe {
-        let mut st = std::mem::zeroed();
-        GetLocalTime(&mut st);
-        st
-    };
+    let st = crate::civil::local_now();
     let date = format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay);
     (format!("{date} {:02}:{:02}", st.wHour, st.wMinute), format!("{date} {:02}{:02}", st.wHour, st.wMinute))
 }
@@ -1229,11 +1245,6 @@ fn bloat_start_confirmed(app: &mut WardenApp) {
 // ---------------------------------------------------------------------------
 // Rendering helpers
 // ---------------------------------------------------------------------------
-
-/// "1:05".
-fn mmss(s: u32) -> String {
-    format!("{}:{:02}", s / 60, s % 60)
-}
 
 /// Thin animated bar for work of unknown length.
 fn progress_strip(ui: &mut Ui, t: &Theme) {
@@ -1537,8 +1548,8 @@ fn grade_block(ui: &mut Ui, t: &Theme, p: &BloatProgress) {
 }
 
 /// Under the grade when the line may not have been full in a graded phase.
-const UNDERSTATE_NOTE: &str = "The line may not have been fully loaded, so this grade may understate bufferbloat. \
-     Real bufferbloat can be the same or worse; the notes below say why.";
+const UNDERSTATE_NOTE: &str =
+    "This grade may understate bufferbloat. Real bufferbloat can be the same or worse; the notes below say why.";
 
 /// `WARDEN_DEV_DEMO=bloat`: a finished run with every phase, a p95 rise and the
 /// "may understate" caveat (display only; nothing is measured or saved).
@@ -1584,11 +1595,11 @@ fn demo_bloat() -> BloatProgress {
 /// the left, addresses on the right when there is room).
 fn adapter_block(ui: &mut Ui, t: &Theme, i: usize, a: &AdapterInfo) {
     let up = a.status.eq_ignore_ascii_case("up");
-    header_row(
+    widgets::list_row(
         ui,
         |ui| {
             let title = if a.description.is_empty() { a.name.as_str() } else { a.description.as_str() };
-            ui.add(egui::Label::new(widgets::title_text(t, title)).truncate());
+            widgets::user_name(ui, widgets::title_text(t, title), if a.is_primary { 0.85 } else { 1.0 });
             if a.is_primary {
                 widgets::accent_pill(ui, t, "Primary");
             }
@@ -1648,23 +1659,16 @@ fn trace_summary(p: &TraceProgress) -> Option<String> {
     if p.running || !p.finished {
         return None;
     }
+    let hops = |n| crate::util::count(n, "hop", "hops");
     if p.cancelled {
-        return Some(format!("Cancelled after {} hop{}", p.hops.len(), plural(p.hops.len())));
+        return Some(format!("Cancelled after {}", hops(p.hops.len())));
     }
     if p.error.is_some() && p.hops.is_empty() {
         return None;
     }
     match p.hops.iter().find(|h| h.reached) {
-        Some(h) => Some(format!("Reached in {} hop{}", h.ttl, plural(h.ttl as usize))),
-        None => Some(format!("Did not reach destination within {} hop{}", p.hops.len(), plural(p.hops.len()))),
-    }
-}
-
-fn plural(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
+        Some(h) => Some(format!("Reached in {}", hops(h.ttl as usize))),
+        None => Some(format!("Did not reach destination within {}", hops(p.hops.len()))),
     }
 }
 
@@ -1745,6 +1749,46 @@ impl NetDiagState {
     }
 }
 
+/// Injected states for the headless UI tests (ui/smoke.rs): no test runs.
+#[cfg(test)]
+impl NetDiagState {
+    /// A pre-check that just finished in front of the bufferbloat test.
+    pub(in crate::ui) fn test_precheck(&mut self, down_mbps: f64) {
+        self.pre_for = Some(PreFor::Bloat);
+        *lock(&self.pre) =
+            PreCheck { finished: true, rate: Some(net_busy::Rate { down_mbps, up_mbps: 0.0 }), ..Default::default() };
+    }
+
+    /// The pre-check finished this long ago.
+    pub(in crate::ui) fn test_precheck_age(&mut self, age: Duration) {
+        lock(&self.pre).finished_at = Instant::now().checked_sub(age);
+    }
+
+    /// Which tests are shown as running.
+    pub(in crate::ui) fn test_running(&mut self, conn: bool, bloat: bool) {
+        lock(&self.conn).running = conn;
+        lock(&self.bloat).running = bloat;
+    }
+
+    pub(in crate::ui) fn test_conn(&mut self, p: CheckProgress) {
+        *lock(&self.conn) = p;
+    }
+
+    /// Deliver an adapter read.
+    pub(in crate::ui) fn test_adapters(&mut self, list: Vec<AdapterInfo>) {
+        *lock(&self.adapters) = AdapterSlot { loading: false, result: Some(Ok(list)) };
+    }
+
+    pub(in crate::ui) fn test_report(&self) -> Option<&str> {
+        self.report.markdown.as_deref()
+    }
+
+    /// The bufferbloat test waiting for its confirmation: started while busy?
+    pub(in crate::ui) fn test_pending_busy(&self) -> Option<bool> {
+        self.bloat_pending.as_ref().map(|c| c.started_busy)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1769,6 +1813,16 @@ mod tests {
             assert!(t.description.contains("keyword"), "{id}");
         }
     }
+    #[test]
+    fn exported_report_names_no_local_addresses() {
+        assert!(ReportUi::default().export_text().is_none());
+        let md = "Latency to your router 192.168.1.1 (ICMP). Hop 2: 10.0.0.1. Latency to 1.1.1.1 (ICMP).";
+        let r = ReportUi { markdown: Some(md.into()), ..Default::default() };
+        let text = r.export_text().unwrap();
+        assert!(!text.contains("192.168.1.1") && !text.contains("10.0.0.1"), "{text}");
+        assert!(text.contains("router (local address) (ICMP)") && text.contains("Latency to 1.1.1.1"), "{text}");
+    }
+
     #[test]
     fn rtt_formatting() {
         assert_eq!(fmt_rtt(None), "*");

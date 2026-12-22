@@ -21,7 +21,8 @@
 #   - nothing in effect: as before (no box, exit 0, data kept);
 #   - interactive: the undo prompt is unchanged.
 # Cases: E (Warden open), F (interactive), A (/VERYSILENT /SUPPRESSMSGBOXES),
-# B (/SILENT), C (reinstall, then undo all), D (nothing in effect).
+# B (/SILENT), C (reinstall, then undo all), D (nothing in effect), G (run as
+# another administrator), H (warden.exe replaced since the install).
 
 $sbxUser = Get-LocalUser -Name 'WDAGUtilityAccount' -ErrorAction SilentlyContinue
 if (-not ($env:USERNAME -eq 'WDAGUtilityAccount' -and $sbxUser -and (Test-Path -LiteralPath 'C:\Users\WDAGUtilityAccount' -PathType Container))) {
@@ -188,7 +189,8 @@ function RunUninstall($tag, $switches, [scriptblock]$answer, [scriptblock]$fallb
     Log "- command: ``unins000.exe $switches /LOG=...``; uninstall-check before: $(UninstallCheck)"
     $script:baseline = @{}; foreach ($x in Get-Process) { $script:baseline[$x.Id] = 1 }
     $t0 = Get-Date
-    $p = Start-Process "$App\unins000.exe" -ArgumentList "$switches /LOG=`"$logFile`"" -PassThru
+    $as = if ($script:cred) { @{ Credential = $script:cred; LoadUserProfile = $true; WorkingDirectory = 'C:\' } } else { @{} }
+    $p = Start-Process "$App\unins000.exe" -ArgumentList "$switches /LOG=`"$logFile`"" -PassThru @as
     $null = $p.Handle   # keeps the exit code readable after exit
     $seen = @{}; $boxes = @(); $named = @{}; $fallbackUsed = $false
     $deadline = $t0.AddMinutes(6)
@@ -410,6 +412,61 @@ Check 'Warden uninstalled' (-not (Test-Path $Exe) -and @(UninstallEntries).Count
 $d = HashesDiff $h0 (Hashes)
 Check "data kept, unchanged ($($h0.Count) files)" ($h0.Count -gt 0 -and $d.Missing.Count + $d.Changed.Count + $d.Added.Count -eq 0) "missing: $($d.Missing -join ', '); changed: $($d.Changed -join ', '); added: $($d.Added -join ', ')"
 Check 'no notice and no "changes kept" log line (nothing was in effect)' (-not (Test-Path -LiteralPath $Notice) -and $script:run.Log -notmatch [regex]::Escape($KeptLine))
-Check 'data prompt answered by its suppressed default (keep), as before' ($script:run.Log -match 'Defaulting to No for suppressed message box')
+Check 'the log says the data was kept' ($script:run.Log -match 'Warden''s data was kept\. No changes were in effect')
+
+# ---------------------------------------------------------------------------
+Section 'G' 'Case G: changes in effect, uninstaller run as another administrator (interactive, then /SILENT)'
+$c = Install
+$seeded = Seed
+$applied = Values
+Check 'installed again, changes made again' ($c -eq 0 -and $seeded -and (UninstallCheck) -eq 'exit 10')
+Move-Item -LiteralPath $Notice "$Pub\notice-from-D.txt" -Force -ErrorAction SilentlyContinue
+$pw = ConvertTo-SecureString ('Wt!' + [guid]::NewGuid().ToString('N').Substring(0, 12)) -AsPlainText -Force
+New-LocalUser -Name 'wtest' -Password $pw -PasswordNeverExpires | Out-Null
+Add-LocalGroupMember -Group 'Administrators' -Member 'wtest'
+$script:cred = New-Object System.Management.Automation.PSCredential ('wtest', $pw)
+$p = Start-Process $Exe -ArgumentList '--uninstall-check' -Credential $script:cred -LoadUserProfile -WorkingDirectory 'C:\' -Wait -PassThru -WindowStyle Hidden
+Check 'uninstall-check as the other administrator answers 13' ($p.ExitCode -eq 13) "exit $($p.ExitCode)"
+$h0 = Hashes
+RunUninstall 'g1' '/NORESTART' { param($b) if ($b -match 'different administrator account') { $IDNO } elseif ($b -match '(?i)are you sure') { $IDYES } else { $null } } $cancel 60
+$other = @($script:run.Boxes | Where-Object { $_.Body -match 'different administrator account' })
+Check 'it says the signed-in account has changes it can''t undo' ($other.Count -eq 1) $(if ($other.Count) { "``$($other[0].Body)``" })
+Check 'No stopped it, Warden still installed' ($script:run.Code -ne 0 -and (Installed)) "exit $($script:run.Code)"
+$d = HashesDiff $h0 (Hashes)
+Check 'data folders unchanged' ($d.Missing.Count + $d.Changed.Count + $d.Added.Count -eq 0) "changed: $($d.Changed -join ', '); added: $($d.Added -join ', ')"
+RunUninstall 'g2' '/SILENT /NORESTART' $none $cancel 60
+CheckKept $applied $h0
+$script:cred = $null
+
+# ---------------------------------------------------------------------------
+Section 'H' 'Case H: warden.exe is not the one setup installed (/SILENT)'
+$c = Install
+Check 'installed again' ($c -eq 0 -and (Installed)) "exit $c"
+Move-Item -LiteralPath $Notice "$Pub\notice-from-G.txt" -Force -ErrorAction SilentlyContinue
+Write-ExeBytes $Exe ($rel + [byte[]](0))
+$h0 = Hashes
+RunUninstall 'h' '/SILENT /NORESTART' $none $cancel 60
+Check 'finished on its own (no box) within 6 min' ($script:run.Finished -and $script:run.Boxes.Count -eq 0) "exit $($script:run.Code), $($script:run.Seconds) s"
+Check 'Warden uninstalled' ($script:run.Code -eq 0 -and @(UninstallEntries).Count -eq 0) "exit $($script:run.Code)"
+$d = HashesDiff $h0 (Hashes)
+Check 'data kept, unchanged' ($h0.Count -gt 0 -and $d.Missing.Count + $d.Changed.Count + $d.Added.Count -eq 0) "changed: $($d.Changed -join ', '); added: $($d.Added -join ', ')"
+Check 'the log says nothing was undone' ($script:run.Log -match 'isn''t the one setup installed')
+
+# ---------------------------------------------------------------------------
+Section 'I' 'Case I: warden.exe is missing (interactive, then /SILENT)'
+$c = Install
+Check 'installed again' ($c -eq 0 -and (Installed)) "exit $c"
+Remove-Item -LiteralPath $Exe -Force
+$h0 = Hashes
+RunUninstall 'i1' '/NORESTART' { param($b) if ($b -match 'is missing') { $IDNO } elseif ($b -match '(?i)are you sure') { $IDYES } else { $null } } $cancel 60
+$miss = @($script:run.Boxes | Where-Object { $_.Body -match 'is missing' })
+Check 'it says nothing can be checked, and where the records stay' ($miss.Count -eq 1 -and $miss[0].Body -match 'ProgramData') $(if ($miss.Count) { "``$($miss[0].Body)``" })
+Check 'No stopped it, still installed' ($script:run.Code -ne 0 -and @(UninstallEntries).Count -eq 1) "exit $($script:run.Code)"
+RunUninstall 'i2' '/SILENT /NORESTART' $none $cancel 60
+Check 'finished on its own (no box) within 6 min' ($script:run.Finished -and $script:run.Boxes.Count -eq 0) "exit $($script:run.Code), $($script:run.Seconds) s"
+Check 'Warden uninstalled' ($script:run.Code -eq 0 -and @(UninstallEntries).Count -eq 0) "exit $($script:run.Code)"
+$d = HashesDiff $h0 (Hashes)
+Check 'data kept, unchanged' ($h0.Count -gt 0 -and $d.Missing.Count + $d.Changed.Count + $d.Added.Count -eq 0) "changed: $($d.Changed -join ', '); added: $($d.Added -join ', ')"
+Check 'the log says nothing was checked or undone' ($script:run.Log -match 'warden\.exe is missing')
 
 Finish-All

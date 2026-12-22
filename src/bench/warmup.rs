@@ -92,31 +92,20 @@ pub fn tag_of(library: &[SessionMeta], id: &Uuid) -> Option<WarmupReason> {
 mod tests {
     use super::*;
     use crate::bench::context::RunContext;
+    use crate::bench::store::tests::run_meta;
 
     fn meta(n: u8, game: &str, at: u64, driver: Option<&str>) -> SessionMeta {
-        let mut id = [0u8; 16];
-        id[0] = n;
         SessionMeta {
-            version: 1,
-            id: Uuid::from_random_bytes(id),
-            title: format!("run {n}"),
             game: game.into(),
-            notes: String::new(),
             application: Some("game.exe".into()),
-            format: crate::bench::model::SourceFormat::PresentMon2,
-            tool_version: None,
-            file_name: String::new(),
-            file_size: 0,
-            file_sha256: String::new(),
-            imported_at: at + 60,
             captured_at: Some(at),
-            dropped: Default::default(),
             series: vec![],
             context: driver.map(|d| RunContext {
                 recorded_at: at + 60,
                 graphics_drivers: vec![d.into()],
                 ..Default::default()
             }),
+            ..run_meta(n, at + 60, 0.0)
         }
     }
 

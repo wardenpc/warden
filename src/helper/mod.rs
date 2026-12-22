@@ -281,15 +281,20 @@ fn legacy_op_fields(op: &crate::legacy::LegacyOp) -> Result<(), String> {
     Ok(())
 }
 
-fn now_unix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
+/// How long a change waits for another account's Warden to finish its own.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Run one request (in the helper; tests call it directly).
 pub fn dispatch(req: Request, state: &mut State, runner: &mut dyn crate::repair::Runner) -> Reply {
     take_sink();
     let mut repair = None;
     let result = (|| -> Result<String, String> {
+        // Held to the end of the change. Not for these, which can take long
+        // and don't touch the backup.
+        let _lock = match &req {
+            Request::Repair { .. } | Request::CreateRestorePoint { .. } | Request::StagePresentMon { .. } => None,
+            _ => crate::protected::lock_changes(LOCK_WAIT)?,
+        };
         match req {
             Request::ApplyTweak { id } => {
                 let id = field(&id)?;
@@ -303,7 +308,7 @@ pub fn dispatch(req: Request, state: &mut State, runner: &mut dyn crate::repair:
             }
             Request::RevertTweak { id } => {
                 let id = field(&id)?;
-                if crate::tweaks::revert_authorization(id).is_none() || crate::tweaks::touches_user_hive(id) {
+                if crate::tweaks::revert_authorization(id).is_none() || crate::tweaks::revert_touches_user_hive(id) {
                     return Err(format!("The helper doesn't revert '{id}'."));
                 }
                 crate::tweaks::revert(id).map(|()| String::new())
@@ -349,7 +354,7 @@ pub fn dispatch(req: Request, state: &mut State, runner: &mut dyn crate::repair:
             }
             Request::Repair { job } => {
                 let approval = job.changes_windows().then(|| crate::repair::Approval::confirmed_by_user(job));
-                let r = crate::repair::run(runner, job, approval, true, &mut state.repair, now_unix());
+                let r = crate::repair::run(runner, job, approval, true, &mut state.repair, crate::util::now());
                 repair = Some((r.as_ref().ok().cloned(), state.repair.clone()));
                 r.map(|_| String::new())
             }
@@ -421,7 +426,11 @@ struct Gate {
 }
 
 fn idle_exit_due(g: &Gate) -> bool {
-    !g.busy && (g.last.elapsed() > IDLE_EXIT || g.started.elapsed() > MAX_LIFETIME)
+    !g.busy && (g.last.elapsed() > IDLE_EXIT || too_old(g))
+}
+
+fn too_old(g: &Gate) -> bool {
+    g.started.elapsed() > MAX_LIFETIME
 }
 
 /// Open the window's pipe `name`, but only if the process that created it is
@@ -555,12 +564,12 @@ pub fn run(args: &[String]) -> i32 {
         let reply = handle_raw(&msg, &mut state, &mut runner);
         let out = serde_json::to_vec(&reply).unwrap_or_default();
         let sent = conn.write(&out);
-        {
-            let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
-            g.last = std::time::Instant::now();
-            g.busy = false;
-        }
-        if sent.is_err() {
+        let mut g = gate.lock().unwrap_or_else(|e| e.into_inner());
+        g.last = std::time::Instant::now();
+        g.busy = false;
+        // Checked after every answer too: requests sent back to back would
+        // otherwise never leave the timer above a moment between two of them.
+        if sent.is_err() || too_old(&g) {
             return 0;
         }
     }

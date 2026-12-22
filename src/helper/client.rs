@@ -26,6 +26,8 @@ static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 /// Whether a session existed when the lock was last released; what `active`
 /// reports while a request holds the lock.
 static HAD_SESSION: AtomicBool = AtomicBool::new(false);
+/// How many helpers this window has started; tells one from the next.
+static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Warden's window, so Windows' prompt (or its "blocked" message) opens in
 /// front of it rather than behind. 0 = none known.
 static OWNER: AtomicIsize = AtomicIsize::new(0);
@@ -48,6 +50,11 @@ pub fn active() -> bool {
         Err(TryLockError::Poisoned(e)) => e.into_inner().as_ref().is_some_and(|s| alive(&s.process)),
         Err(TryLockError::WouldBlock) => HAD_SESSION.load(Ordering::Relaxed),
     }
+}
+
+/// Which helper the latest request went to (0 = none started yet).
+pub fn session() -> u64 {
+    STARTED.load(Ordering::Relaxed)
 }
 
 /// End the helper now (it also ends on its own when the window closes). Does
@@ -92,10 +99,9 @@ fn launch() -> Result<Session, String> {
     let exe = helper_exe()?;
     // Only from a folder no other account can change (A3).
     crate::protected::install_dir::helper_location_ok(&exe)?;
-    let w = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let verb = w("runas");
-    let file = w(&exe.to_string_lossy());
-    let params = w(&format!("{} {token} {}", super::FLAG, std::process::id()));
+    let verb = crate::util::wide("runas");
+    let file = crate::util::wide(&exe.to_string_lossy());
+    let params = crate::util::wide(&format!("{} {token} {}", super::FLAG, std::process::id()));
     // SAFETY: SHELLEXECUTEINFOW is a plain C struct (integers, nullable
     // pointers and handles, a union of handles); all-zero bytes is a valid
     // value and means "not set" for every optional field.
@@ -167,6 +173,7 @@ fn request_locked(guard: &mut Option<Session>, msg: &[u8]) -> Result<Reply, Stri
         if guard.as_ref().is_none_or(|s| !alive(&s.process)) {
             *guard = None;
             *guard = Some(launch()?);
+            STARTED.fetch_add(1, Ordering::Relaxed);
         }
         let s = guard.as_ref().expect("session set above");
         match s.server.send(msg, s.process.0) {

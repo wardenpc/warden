@@ -1,8 +1,9 @@
 use eframe::egui::{Grid, RichText, Ui};
 
 use super::super::theme::semibold;
-use super::super::widgets::{self, card, card_title, chip, header_row, primary_button, secondary_button};
+use super::super::widgets::{self, card, card_title, chip, primary_button, secondary_button};
 use super::super::WardenApp;
+use crate::gpu_pref::Now;
 use crate::priority::{GamePriority, State};
 
 enum RowAction {
@@ -25,10 +26,13 @@ impl WardenApp {
             widgets::muted(
                 ui,
                 &t,
-                "Sets CPU priority through a per-program registry value (Image File Execution Options, \
-                 PerfOptions\\CpuPriorityClass). Windows applies it when the game launches; the game process is never \
-                 opened. Microsoft doesn't officially document this value. Normal is the default (no entry). Warden \
-                 offers only Above normal and High, never Below normal or Realtime.",
+                "Tells Windows to start this game with a higher CPU priority. It may make no difference, and Microsoft \
+                 doesn't officially document this setting. Warden never opens the game.",
+            )
+            .on_hover_text(
+                "A registry value per program (Image File Execution Options, PerfOptions\\CpuPriorityClass) that \
+                 Windows reads when the game launches. Normal is the default (no entry). Warden offers only Above \
+                 normal and High, never Below normal or Realtime.",
             );
             widgets::muted(
                 ui,
@@ -133,6 +137,9 @@ impl WardenApp {
             if self.priorities.is_empty() {
                 if self.loading_priorities {
                     widgets::loading_line(ui, &t, "Reading game priorities…");
+                } else if let Some(why) = &self.priorities_error {
+                    let hint = "Priorities you set before may still be in effect.";
+                    widgets::error_line(ui, &t, why, hint);
                 } else {
                     widgets::empty_state(ui, &t, "No games yet", "Add a game above to set its CPU priority.");
                 }
@@ -143,10 +150,10 @@ impl WardenApp {
                         if n > 0 {
                             widgets::group_rule(ui, &t);
                         }
-                        header_row(
+                        widgets::list_row(
                             ui,
                             |ui| {
-                                ui.label(RichText::new(&l.exe).font(semibold(13.5)).color(t.text));
+                                widgets::user_name(ui, RichText::new(&l.exe).font(semibold(13.5)).color(t.text), 0.7);
                                 let tag = match &l.state {
                                     State::Managed { .. } => l.priority().map(|p| p.label()).unwrap_or("Managed"),
                                     State::ChangedOutside { .. } => "Changed outside Warden",
@@ -235,13 +242,63 @@ impl WardenApp {
 pub(in crate::ui) struct GpuPrefState {
     slot: std::sync::Arc<std::sync::Mutex<Option<Option<std::path::PathBuf>>>>,
     picking: bool,
-    /// Programs Warden set (None: read again).
-    owned: Option<Vec<String>>,
+    /// Programs Warden set and what Windows has for them (None: read again).
+    pub(in crate::ui) owned: Option<Vec<(String, Now)>>,
     /// Last outcome: (ok, text).
     message: Option<(bool, String)>,
 }
 
+/// What the user reads after choosing a program.
+fn gpu_pref_message(path: &str, r: Result<bool, String>) -> (bool, String) {
+    match r {
+        Ok(true) => {
+            (true, format!("High performance set for {path}. Windows uses it the next time the program starts."))
+        }
+        Ok(false) => (true, format!("{path} is already set to High performance. Nothing was changed.")),
+        Err(e) => (false, format!("Couldn't set it: {e}")),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_program_already_on_high_performance_is_not_reported_as_set() {
+    let (ok, text) = gpu_pref_message(r"C:\g.exe", Ok(false));
+    assert!(ok && text.contains("already set") && text.contains("Nothing was changed"), "{text}");
+    assert!(gpu_pref_message(r"C:\g.exe", Ok(true)).1.starts_with("High performance set"));
+}
+
 impl WardenApp {
+    /// A finished picker, whichever page is open: apply straight away (the user
+    /// chose the file for this), but never while another change is using the
+    /// backup.
+    pub(in crate::ui) fn gpu_pref_poll(&mut self) {
+        if !self.gpu.picking || self.busy.is_some() {
+            return;
+        }
+        let Some(picked) = self.gpu.slot.lock().unwrap_or_else(|p| p.into_inner()).take() else { return };
+        self.gpu.picking = false;
+        let Some(path) = picked else { return };
+        let path = path.to_string_lossy().into_owned();
+        let (ok, text) = gpu_pref_message(&path, crate::gpu_pref::apply(&path));
+        if self.page != super::Page::Games {
+            self.toast(ok, &text);
+        }
+        self.gpu.message = Some((ok, text));
+        self.gpu.owned = None;
+    }
+
+    /// The program picker closed without a choice.
+    #[cfg(test)]
+    pub(in crate::ui) fn gpu_test_pick_cancelled(&mut self) {
+        self.gpu.picking = true;
+        *self.gpu.slot.lock().unwrap() = Some(None);
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn gpu_test_picking(&self) -> bool {
+        self.gpu.picking
+    }
+
     pub(in crate::ui) fn gpu_pref_card(&mut self, ui: &mut Ui) {
         let t = self.theme;
         let names: Vec<String> =
@@ -249,24 +306,8 @@ impl WardenApp {
         if !crate::gpu_pref::offered(&names) {
             return;
         }
-        // A finished picker: apply straight away (the user chose the file for this).
-        let picked = self.gpu.slot.lock().unwrap_or_else(|p| p.into_inner()).take();
-        if let Some(p) = picked {
-            self.gpu.picking = false;
-            if let Some(path) = p {
-                let path = path.to_string_lossy().into_owned();
-                self.gpu.message = Some(match crate::gpu_pref::apply(&path) {
-                    Ok(()) => (
-                        true,
-                        format!("High performance set for {path}. Windows uses it the next time the program starts."),
-                    ),
-                    Err(e) => (false, format!("Couldn't set it: {e}")),
-                });
-                self.gpu.owned = None;
-            }
-        }
         if self.gpu.owned.is_none() {
-            self.gpu.owned = Some(crate::gpu_pref::owned(&crate::backup::Backup::load()));
+            self.gpu.owned = Some(crate::gpu_pref::owned(&mut crate::gpu_pref::WinReg, &crate::backup::Backup::load()));
         }
         let busy = self.busy.is_some();
         let mut pick = false;
@@ -296,23 +337,39 @@ impl WardenApp {
             if let Some((ok, text)) = &self.gpu.message {
                 ui.label(RichText::new(text).size(widgets::NOTE_SIZE).color(if *ok { t.text_muted } else { t.danger }));
             }
-            let owned: Vec<String> = self.gpu.owned.iter().flatten().cloned().collect();
+            let owned: Vec<(String, Now)> = self.gpu.owned.iter().flatten().cloned().collect();
             if !owned.is_empty() {
                 widgets::group(ui, &t, |ui| {
-                    for (n, path) in owned.iter().enumerate() {
+                    for (n, (path, now)) in owned.iter().enumerate() {
                         if n > 0 {
                             widgets::group_rule(ui, &t);
                         }
-                        header_row(
+                        widgets::list_row(
                             ui,
                             |ui| {
-                                ui.label(RichText::new(path).color(t.text));
-                                widgets::tag(ui, &t, "High performance");
+                                // The file name first: it is what tells two long paths apart.
+                                let (folder, exe) = path.rsplit_once('\\').unwrap_or(("", path));
+                                widgets::user_name(ui, RichText::new(exe).color(t.text), 0.6);
+                                widgets::tag(
+                                    ui,
+                                    &t,
+                                    match now {
+                                        Now::High => "High performance",
+                                        Now::Changed => "Changed outside Warden",
+                                        Now::Unreadable => "Couldn't be read",
+                                    },
+                                );
+                                let folder = RichText::new(folder).size(widgets::NOTE_SIZE).color(t.text_muted);
+                                ui.add(eframe::egui::Label::new(folder).truncate());
                             },
                             |ui| {
                                 let r = ui
                                     .add_enabled(!busy, widgets::small_danger_button(&t, "Remove"))
-                                    .on_hover_text("Puts back the setting this program had before Warden changed it.");
+                                    .on_hover_text(if *now == Now::Changed {
+                                        "Takes the program off this list. The setting Windows has now stays."
+                                    } else {
+                                        "Puts back the setting this program had before Warden changed it."
+                                    });
                                 if r.clicked() {
                                     remove = Some(path.clone());
                                 }

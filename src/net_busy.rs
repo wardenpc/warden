@@ -20,10 +20,11 @@
 //!   things to check, not as detected.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::monitor::{read_net_totals, NetTotals};
+use crate::util::lock;
 
 /// Length of the pre-check (s).
 pub const PRECHECK_SECS: u64 = 3;
@@ -86,7 +87,6 @@ pub struct TrafficSummary {
     pub busy_secs: usize,
     pub avg: Rate,
     pub peak_down_mbps: f64,
-    pub peak_up_mbps: f64,
 }
 
 impl TrafficSummary {
@@ -124,7 +124,6 @@ pub fn summarize(samples: &[Rate]) -> Option<TrafficSummary> {
             up_mbps: samples.iter().map(|r| r.up_mbps).sum::<f64>() / n,
         },
         peak_down_mbps: samples.iter().map(|r| r.down_mbps).fold(0.0, f64::max),
-        peak_up_mbps: samples.iter().map(|r| r.up_mbps).fold(0.0, f64::max),
     })
 }
 
@@ -270,16 +269,22 @@ pub struct PreCheck {
     /// Average over the pre-check; None when the counters couldn't be read.
     pub rate: Option<Rate>,
     pub hints: Vec<Hint>,
+    pub finished_at: Option<Instant>,
 }
 
+/// A quiet result is acted on in the next frame; one older than this waited
+/// while Warden's window was hidden.
+const STALE_AFTER: Duration = Duration::from_secs(10);
+
 impl PreCheck {
+    /// Quiet, but too long ago to say anything about now.
+    pub fn stale(&self) -> bool {
+        !self.busy() && self.finished_at.is_some_and(|t| t.elapsed() > STALE_AFTER)
+    }
+
     pub fn busy(&self) -> bool {
         self.rate.is_some_and(|r| r.busy())
     }
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Sample the adapters for PRECHECK_SECS on a background thread; when busy,
@@ -309,6 +314,7 @@ pub fn start_precheck(slot: Arc<Mutex<PreCheck>>, cancel: Arc<AtomicBool>, repai
         p.hints = hints;
         p.running = false;
         p.finished = true;
+        p.finished_at = Some(Instant::now());
         p.cancelled = cancel.load(Ordering::SeqCst);
         drop(p);
         repaint();

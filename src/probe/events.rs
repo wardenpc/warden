@@ -17,6 +17,11 @@
 //! - Display 4101: the display driver stopped responding and recovered.
 //! - disk 7, 51, 153, stornvme 11, Ntfs 55: storage errors.
 
+use windows_sys::Win32::System::EventLog::{
+    EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml,
+    EVT_HANDLE,
+};
+
 /// One event: provider, id, time (ISO 8601, UTC) and its named data fields.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Event {
@@ -34,7 +39,7 @@ impl Event {
     /// Local date and time ("2026-12-03 22:15"), or the raw UTC date if the time can't be read.
     pub fn date(&self) -> String {
         match crate::history::unix_from_iso_utc(&self.time) {
-            Some(u) => crate::history::format_local_unix(u),
+            Some(u) => crate::civil::local_stamp(u),
             None => self.time.get(..10).unwrap_or(&self.time).to_string(),
         }
     }
@@ -42,24 +47,35 @@ impl Event {
 
 pub const DAYS: u32 = 30;
 
-/// The XPath filter for EvtQuery.
+const WHEA: &str = "Microsoft-Windows-WHEA-Logger";
+
+/// The XPath filter for EvtQuery: everything but corrected hardware errors.
 pub fn query() -> String {
-    let ms = DAYS as u64 * 24 * 3600 * 1000;
-    let sel = [
+    select(&[
         ("Microsoft-Windows-Kernel-Power", "41"),
         ("Microsoft-Windows-WER-SystemErrorReporting", "1001"),
         ("volmgr", "161"),
-        (
-            "Microsoft-Windows-WHEA-Logger",
-            "1 or EventID=17 or EventID=18 or EventID=19 or EventID=20 or EventID=46 or EventID=47 or EventID=48 \
-             or EventID=49",
-        ),
+        (WHEA, "1 or EventID=18 or EventID=20 or EventID=46 or EventID=48 or EventID=49"),
         ("Display", "4101"),
         ("disk", "7 or EventID=51 or EventID=153"),
         ("stornvme", "11"),
         ("Ntfs", "55"),
         ("Microsoft-Windows-Ntfs", "55"),
-    ];
+    ])
+}
+
+/// Corrected processor and memory errors.
+fn corrected_query() -> String {
+    select(&[(WHEA, "19 or EventID=47")])
+}
+
+/// Corrected PCI Express errors.
+fn pcie_query() -> String {
+    select(&[(WHEA, "17")])
+}
+
+fn select(sel: &[(&str, &str)]) -> String {
+    let ms = DAYS as u64 * 24 * 3600 * 1000;
     let parts: Vec<String> =
         sel.iter().map(|(p, ids)| format!("(Provider[@Name='{p}'] and (EventID={ids}))")).collect();
     format!("*[System[({}) and TimeCreated[timediff(@SystemTime) <= {ms}]]]", parts.join(" or "))
@@ -78,7 +94,9 @@ fn attr<'a>(xml: &'a str, tag: &str, name: &str) -> Option<&'a str> {
     Some(&v[..v.find(q)?])
 }
 
-fn unescape(s: &str) -> String {
+/// Text from XML. `&amp;` goes last, so that an escaped `&lt;` (`&amp;lt;`)
+/// isn't decoded twice.
+pub(crate) fn unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
@@ -121,57 +139,80 @@ pub fn parse(xml: &str) -> Option<Event> {
     Some(Event { provider, id, time, data })
 }
 
-/// Read the events. Newest first. Err when the log can't be queried.
+/// How long one EvtNext call may take.
+const NEXT_TIMEOUT_MS: u32 = 5000;
+
+/// EvtNext returned nothing: is that the end of the results (259,
+/// ERROR_NO_MORE_ITEMS)? Anything else (a timeout, a service error) means the
+/// list is incomplete, and "no errors found" would be untrue.
+fn at_end(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(259)
+}
+
+/// Most events read by each of the three queries.
+pub const CAP: usize = 500;
+
+/// Read the events. Newest first. Err when the log can't be queried or read
+/// to the end. Corrected errors are read apart from the rest, and PCI Express
+/// ones apart from the others: one device can log thousands, which would push
+/// older crashes and repeating processor or memory errors past the limit.
 pub fn read() -> Result<Vec<Event>, String> {
-    use windows_sys::Win32::System::EventLog::{
-        EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryReverseDirection, EvtRender, EvtRenderEventXml,
-        EVT_HANDLE,
-    };
-    let channel: Vec<u16> = "System".encode_utf16().chain([0]).collect();
-    let q: Vec<u16> = query().encode_utf16().chain([0]).collect();
+    let mut all = read_query(&query())?;
+    all.extend(read_query(&corrected_query())?);
+    all.extend(read_query(&pcie_query())?);
+    all.sort_by_key(|e| std::cmp::Reverse(crate::history::unix_from_iso_utc(&e.time)));
+    Ok(all)
+}
+
+fn read_query(query: &str) -> Result<Vec<Event>, String> {
+    let h = open("System", query).map_err(|e| format!("Couldn't query the System event log (error {e})"))?;
+    read_all(h, "System", CAP)
+}
+
+/// Start an XPath query on an event log, newest first. The handle goes to
+/// [`read_all`], which closes it.
+pub(super) fn open(channel: &str, query: &str) -> std::io::Result<EVT_HANDLE> {
+    let (channel, query) = (crate::util::wide(channel), crate::util::wide(query));
     // SAFETY: valid NUL-terminated strings; session 0 = local.
-    let h = unsafe { EvtQuery(0, channel.as_ptr(), q.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
+    let h = unsafe { EvtQuery(0, channel.as_ptr(), query.as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
     if h == 0 {
-        return Err(format!("Couldn't query the System event log (error {})", std::io::Error::last_os_error()));
+        return Err(std::io::Error::last_os_error());
     }
+    Ok(h)
+}
+
+/// The first `cap` events of a query from [`open`]; closes `h`. Err when they
+/// can't be read to the end. `channel` is for the message only.
+pub(super) fn read_all(h: EVT_HANDLE, channel: &str, cap: usize) -> Result<Vec<Event>, String> {
     let mut out = Vec::new();
     let mut buf: Vec<u16> = vec![0; 16 * 1024];
+    let render = |ev: EVT_HANDLE, buf: &mut Vec<u16>, used: &mut u32| {
+        let mut count = 0u32;
+        // SAFETY: buffer of buf.len() u16s; size passed in bytes.
+        let r = unsafe {
+            EvtRender(0, ev, EvtRenderEventXml, (buf.len() * 2) as u32, buf.as_mut_ptr() as *mut _, used, &mut count)
+        };
+        r != 0
+    };
     'outer: loop {
         let mut events: [EVT_HANDLE; 32] = [0; 32];
         let mut got = 0u32;
         // SAFETY: valid query handle and array of 32 handles.
-        if unsafe { EvtNext(h, 32, events.as_mut_ptr(), 2000, 0, &mut got) } == 0 {
-            break;
+        if unsafe { EvtNext(h, 32, events.as_mut_ptr(), NEXT_TIMEOUT_MS, 0, &mut got) } == 0 {
+            let e = std::io::Error::last_os_error();
+            if at_end(&e) {
+                break;
+            }
+            // SAFETY: handle from EvtQuery.
+            unsafe { EvtClose(h) };
+            return Err(format!("Couldn't read all of the {channel} event log ({e})"));
         }
-        for &ev in &events[..got as usize] {
+        for (i, &ev) in events[..got as usize].iter().enumerate() {
             let mut used = 0u32;
-            let mut count = 0u32;
-            // SAFETY: buffer of buf.len() u16s; size passed in bytes.
-            let mut ok = unsafe {
-                EvtRender(
-                    0,
-                    ev,
-                    EvtRenderEventXml,
-                    (buf.len() * 2) as u32,
-                    buf.as_mut_ptr() as *mut _,
-                    &mut used,
-                    &mut count,
-                )
-            } != 0;
+            let mut ok = render(ev, &mut buf, &mut used);
             if !ok && (used as usize) / 2 > buf.len() && used < 4 * 1024 * 1024 {
                 buf.resize(used as usize / 2 + 1, 0);
-                // SAFETY: as above, with the larger buffer.
-                ok = unsafe {
-                    EvtRender(
-                        0,
-                        ev,
-                        EvtRenderEventXml,
-                        (buf.len() * 2) as u32,
-                        buf.as_mut_ptr() as *mut _,
-                        &mut used,
-                        &mut count,
-                    )
-                } != 0;
+                ok = render(ev, &mut buf, &mut used);
             }
             if ok {
                 let n = (used as usize / 2).min(buf.len());
@@ -180,7 +221,11 @@ pub fn read() -> Result<Vec<Event>, String> {
             }
             // SAFETY: handle from EvtNext.
             unsafe { EvtClose(ev) };
-            if out.len() >= 500 {
+            if out.len() >= cap {
+                for &rest in &events[i + 1..got as usize] {
+                    // SAFETY: remaining handles from EvtNext, not yet closed.
+                    unsafe { EvtClose(rest) };
+                }
                 break 'outer;
             }
         }
@@ -204,6 +249,22 @@ mod tests {
         </EventData></Event>";
 
     #[test]
+    fn only_the_end_of_the_results_counts_as_the_end() {
+        assert!(at_end(&std::io::Error::from_raw_os_error(259)));
+        assert!(!at_end(&std::io::Error::from_raw_os_error(1460)), "a timeout leaves the list incomplete");
+        // Every WHEA event id is read by exactly one of the three queries, and
+        // PCI Express errors (17) alone: a flood of them can't crowd out the rest.
+        for id in [17, 18, 19, 20, 46, 47, 48, 49] {
+            let n = [query(), corrected_query(), pcie_query()]
+                .iter()
+                .filter(|q| q.contains(&format!("EventID={id}")))
+                .count();
+            assert_eq!(n, 1, "{id}");
+            assert_eq!(pcie_query().contains(&format!("EventID={id}")), id == 17, "{id}");
+        }
+    }
+
+    #[test]
     fn parses_event_xml() {
         let e = parse(KP41).unwrap();
         assert_eq!(e.provider, "Microsoft-Windows-Kernel-Power");
@@ -221,6 +282,7 @@ mod tests {
         let q = query();
         assert!(q.contains("Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=41)"));
         assert!(q.contains("timediff(@SystemTime) <= 2592000000"));
+        let q = q + &corrected_query() + &pcie_query();
         for id in [1, 17, 18, 19, 20, 46, 47, 48, 49] {
             assert!(q.contains(&format!("EventID={id})")) || q.contains(&format!("EventID={id} ")), "WHEA {id}");
         }

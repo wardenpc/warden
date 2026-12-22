@@ -408,7 +408,6 @@ const COMMAND_ALLOWED: &[(&str, &str)] = &[
     ("ui/pages/diagnostics.rs", "opens a link or folder with explorer.exe"),
     ("ui/pages/history.rs", "opens a folder with explorer.exe"),
     ("ui/pages/settings.rs", "opens Warden's data folder with explorer.exe"),
-    ("ui/pages/windows.rs", "opens Windows' System Protection settings"),
 ];
 
 /// Only `launch_verified` (through `launch_in` and `spawn_held`) starts

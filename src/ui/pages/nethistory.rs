@@ -4,9 +4,7 @@
 
 use eframe::egui::{self, Margin, RichText, Ui};
 
-use super::super::widgets::{
-    self, card, card_title, danger_button, secondary_button, small_button, status_badge, Tone,
-};
+use super::super::widgets::{self, card, card_title, small_button, status_badge, Tone};
 use super::super::WardenApp;
 use super::netdiag::report_view;
 use crate::net_history::{self, Direction, SavedReport};
@@ -21,12 +19,11 @@ pub(in crate::ui) struct NetHistoryState {
     /// Report whose text is shown.
     viewing: Option<String>,
     renaming: Option<(String, String)>,
-    confirm_clear: bool,
 }
 
 fn when(r: &SavedReport) -> String {
     if r.generated_at.is_empty() {
-        super::bench::format_local(r.saved_at)
+        crate::civil::local_stamp(r.saved_at)
     } else {
         r.generated_at.clone()
     }
@@ -96,20 +93,17 @@ impl WardenApp {
                 |ui| card_title(ui, &t, "Saved reports"),
                 |ui| {
                     if !list.is_empty() {
-                        if self.nethist.confirm_clear {
-                            if ui.add(danger_button(&t, "Delete all saved reports")).clicked() {
-                                match net_history::delete_all(&net_history::dir()) {
-                                    Ok(n) => self.toast(true, format!("Deleted {n} saved reports.")),
-                                    Err(e) => self.toast(false, e),
+                        let key = "saved network reports";
+                        if widgets::delete_with_confirm(ui, &t, key, "Delete all…", "Delete all saved reports", None)
+                        {
+                            match net_history::delete_all(&net_history::dir()) {
+                                Ok(n) => {
+                                    let n = crate::util::count(n, "saved report", "saved reports");
+                                    self.toast(true, format!("Deleted {n}."));
                                 }
-                                self.nethist.confirm_clear = false;
-                                reload = true;
+                                Err(e) => self.toast(false, e),
                             }
-                            if ui.add(secondary_button(&t, "Cancel")).clicked() {
-                                self.nethist.confirm_clear = false;
-                            }
-                        } else if ui.add(widgets::small_danger_button(&t, "Delete all…")).clicked() {
-                            self.nethist.confirm_clear = true;
+                            reload = true;
                         }
                     }
                 },
@@ -134,7 +128,7 @@ impl WardenApp {
                 let mut toggled: Option<bool> = None;
                 let mut act: Option<RowAction> = None;
                 let renaming = &mut self.nethist.renaming;
-                widgets::header_row(
+                widgets::list_row(
                     ui,
                     |ui| {
                         let mut on = picked;
@@ -150,13 +144,12 @@ impl WardenApp {
                                 );
                             }
                             _ => {
-                                ui.label(
-                                    RichText::new(if r.label.is_empty() { when(r) } else { r.label.clone() })
-                                        .color(t.text),
-                                );
+                                let name = if r.label.is_empty() { when(r) } else { r.label.clone() };
+                                widgets::user_name(ui, RichText::new(name).color(t.text), 0.55);
                             }
                         }
-                        widgets::note(ui, &t, summary_line(r));
+                        let summary = RichText::new(summary_line(r)).size(widgets::NOTE_SIZE).color(t.text_muted);
+                        ui.add(egui::Label::new(summary).truncate());
                     },
                     |ui| {
                         if widgets::delete_with_confirm(ui, &t, ("nethistory", &r.id), "Delete", "Yes, delete", None) {
@@ -227,7 +220,7 @@ impl WardenApp {
                         widgets::bullet(ui, &t, c, t.warning);
                     }
                 } else {
-                    widgets::note(ui, &t, "No configuration change was recorded between them.");
+                    widgets::note(ui, &t, net_history::no_config_changes(pair[0], pair[1]));
                 }
                 if !d.method_differences.is_empty() {
                     widgets::muted(ui, &t, "Measured differently (not like-for-like):");

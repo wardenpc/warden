@@ -6,7 +6,8 @@
 
 Active catalogue: see "Accuracy pass and network settings" at the end for the current classes. The catalogue revision covers **ten tweaks**: power_plan, game_mode, game_dvr_off, hags,
 network_throttling, nagle_off (sections 1-7) plus windowed_opt, nic_rss_on, nic_eee_off and
-nic_im_off (sections 8-11, added later). nic_im_off is Experimental; all others are Situational.
+nic_im_off (sections 8-11, added later), and **ten corrections** that put a changed Windows setting
+back (listed at the end). The class of each tweak is in the "Accuracy pass" section.
 **mmcss_games is retired** (restorable, no longer applicable). No tweak is classed Verified Benefit.
 The catalogue is split into two tiers, **Recommended** and **Advanced / Experimental**
 (off by default); see "Tiers" below.
@@ -87,8 +88,8 @@ User: Control Panel > Power Options, pick the previous plan.
 mixed and hardware-dependent measurements). Warden shows the power, heat and battery cost and an
 explicit warning for AMD dual-CCD X3D processors (e.g. 7900X3D, 7950X3D), which can rely on the
 Balanced plan's core parking. No universal FPS claim. The backup of the previous plan and the
-reversal are unchanged. Detection or blocking on specific CPUs is not implemented (no new
-features in this revision).
+reversal are unchanged. Since then Warden detects the processors with 3D V-Cache on one of two CCDs
+and refuses the plan there (see "Dual-CCD X3D" below).
 **Sources**
 1. *Announcing Windows 10 Insider Preview Build 17101 / 17604*, Microsoft, Windows Insider Blog,
    https://blogs.windows.com/windows-insider/2018/02/14/announcing-windows-10-insider-preview-build-17101-fast-build-17604-skip-ahead/
@@ -329,6 +330,12 @@ mixed). Warnings are kept. **Status fix:** when `HwSchMode` is absent, Warden no
 **"Windows default"** (Windows and the driver decide; Warden can't read the effective state)
 instead of "Not applied". This matches the Windows audit, which already reported it as unable to
 verify.
+
+**In profiles:** Competitive turns it on only on a PC with a GeForce RTX 40 series or newer card,
+where it has a known use (DLSS Frame Generation), and not when it was turned off in Windows. On other or
+unknown cards it stays as it is: the multi-game tests below show no overall gain. Something already on is
+never turned off by Competitive.
+
 **Sources**
 1. *Hardware Accelerated GPU Scheduling*, Microsoft DirectX Developer Blog (Steve Pronovost),
    https://devblogs.microsoft.com/directx/hardware-accelerated-gpu-scheduling/. Published
@@ -422,7 +429,8 @@ measurement of higher NDIS DPC latency and its limits.
 For every subkey of `HKLM\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{GUID}`
 that has a non-zero `DhcpIPAddress` or `IPAddress`:
 - `TcpAckFrequency` = DWORD 1
-- `TCPNoDelay` = DWORD 1
+
+(Early versions of Warden also wrote `TCPNoDelay`; it isn't written any more.)
 
 **What these values actually are**
 - `TcpAckFrequency` is documented by Microsoft (per-interface, default 2). Setting 1 makes Windows
@@ -513,12 +521,12 @@ and promises no ping or latency gain.
   write. A new application is refused ("has been retired and can no longer be applied") before any
   registry access. It is not offered on any page, switch or bulk action.
 - **Still restorable:** new application and restoration use **separate authorization**. The apply
-  check knows only the six active tweaks; the restore check also accepts retired tweaks, with their
+  check knows only the active tweaks; the restore check also accepts retired tweaks, with their
   own administrator requirement. Neither check was loosened for unknown ids.
 - **Individual Revert:** if Warden holds a backup for it, Optimize > Tweaks shows a
-  **"Retired optimizations"** card with the old name marked "(retired)", the reason, and a Revert
+  **"Retired optimisations"** card with the old name marked "(retired)", the reason, and a Revert
   button. History entries keep their original description and their Revert still works.
-- **Revert Everything:** includes it (after the active tweaks), through the same checked revert path
+- **Revert everything:** includes it (after the active tweaks), through the same checked revert path
   as active tweaks, so it gets the admin check and a History record.
 - **Backups:** the original backup entries are never deleted or rewritten by the retirement; only a
   successful restore removes them. Restore writes each original back with its stored type (DWORD or
@@ -561,7 +569,7 @@ Verified Benefit, and none is promised to raise FPS or lower ping.
 | Tier | Tweaks | Rule |
 |---|---|---|
 | Recommended | game_mode, game_dvr_off, windowed_opt, nic_rss_on | Documented mechanism, Windows default or Microsoft-recommended, reliable exact restoration. |
-| Advanced / Experimental | power_plan, hags, network_throttling, nagle_off, nic_eee_off | Hardware- or workload-specific, or limited evidence. Never part of the Balanced profile. |
+| Advanced / Experimental | power_plan, hags, network_throttling, nagle_off, nic_eee_off | Hardware- or workload-specific, or limited evidence. Not part of the Balanced profile, except corrections that put a Windows default back (fix_priority_separation, fix_fast_send_datagram). |
 | Performance Experimental | nic_im_off | Potentially impactful on latency or frame-time consistency, less established. Off by default, applied only from the catalogue after an explicit opt-in (see "Performance research" below), never applied by any profile. |
 
 The tier is a judgement of evidence and risk; whether a tweak fits *this* PC is decided separately by
@@ -580,7 +588,7 @@ configured or Conflict detected.
   feature.
 - **Measured evidence:** No reliable independent frame-time measurement found; the latency mechanism
   of flip vs. blt presentation is well documented.
-- **Applicability:** Windows 11 only (marked Unsupported on Windows 10). No effect on exclusive
+- **Applicability:** Windows 11 22H2 and later (marked Unsupported before that). No effect on exclusive
   full-screen, DirectX 12 or Vulkan games.
 - **Restoration:** exact original string; if the value was edited since, only Warden's entry is
   restored; if Warden's entry itself changed outside Warden, nothing is touched (reported).
@@ -589,7 +597,10 @@ configured or Conflict detected.
 
 ## 9. nic_rss_on: Receive Side Scaling (turn back on)
 
-- **Change:** standardized keyword `*RSS = 1` on adapters that offer it and have it off.
+- **Change:** standardized keyword `*RSS = 1` on wired adapters where it was turned off. Wi-Fi
+  adapters, and wired ones whose driver has RSS off by default, are left alone: a driver that ships
+  with it off may do so for a reason, and no benefit is documented on Wi-Fi. One that an earlier
+  Warden changed can still be undone.
 - **Mechanism (Microsoft-documented):** Microsoft Learn, "Standardized INF keywords for RSS" and
   "Introduction to Receive Side Scaling": RSS spreads receive processing over CPUs; without it all
   receive work runs on one CPU.
@@ -606,7 +617,9 @@ configured or Conflict detected.
   microseconds. Source: Microsoft Learn, standardized INF keywords for power management (`*EEE`).
 - **Measured evidence:** No reliable measured gaming benefit found. Community reports of link drops
   with some adapter/switch combinations **[not evidence]**.
-- **Decision:** Situational, Advanced tier.
+- **Decision:** Situational, Advanced tier. For links that drop or stall; a stable connection needs no
+  change. Competitive leaves it as it is, also when Warden turned it off before (an older version's
+  Competitive did). Balanced and Stock put the original value back.
 
 ## 11. nic_im_off: Disable interrupt moderation
 
@@ -625,17 +638,29 @@ configured or Conflict detected.
   standardized keyword (`Ndi\Params\<keyword>`).
 - Each adapter's exact original value is recorded, or its absence, so revert removes Warden's value
   and the driver default applies again.
-- Admin and a restart (or adapter re-enable) are required; Warden never restarts adapters itself.
-- Buffers, offloads, RSC, flow control and vendor power saving are displayed read-only on the
-  Adapter configuration page; they were evaluated and not made into tweaks (no credible general gaming benefit).
+- Admin and a restart (or adapter re-enable) are required; Warden doesn't restart the adapter for these.
+- Buffers, RSC, flow control and vendor power saving are displayed read-only on the Adapter
+  configuration page; they were evaluated and not made into tweaks (no credible general gaming benefit).
+
+### fix_nic_offloads: put offloads back to the driver's defaults
+
+Turning checksum and large-send offloads off is a common tweak-pack step. Microsoft's low-latency
+network guidance says to keep these static offloads on, because turning them off moves work to the
+processor. This correction is offered only when one of them is off on the wired adapter carrying the
+internet connection and the driver's own default has it on. It writes the driver's default, then
+restarts the adapter so the driver reads it; the connection drops for a few seconds. If the adapter
+doesn't come back, Warden puts the old values back and turns it on again. If the link comes back
+slower than before (a cable or port that can't hold its speed can do that), Warden says so. It is not
+expected to lower ping. Competitive and Balanced leave it as it is; only Stock and undoing it yourself
+write the old values back.
 
 ## Evaluated, not implemented
 
 | Idea | Why not |
 |---|---|
-| CPU boost mode / EPP via powercfg hidden settings | Vendor drivers (AMD PPM, Intel) override them; effect is plan- and firmware-specific. Shown via the power plan only. |
+| CPU boost mode / EPP via powercfg hidden settings | Vendor drivers (AMD PPM, Intel) override them; effect is plan- and firmware-specific. Not offered as an optimization; Warden only puts changed values back to their defaults (fix_cpu_boost, fix_cpu_epp). |
 | X3D CCD preference | AMD's chipset driver and Game Bar detection handle it; Warden shows the CPU layout only. |
-| Display mode changes | Display page stays read-only by design. |
+| Automatic display mode changes | The Display page is read-only. Gaming & Display > Resolution changes a mode only when you pick it, and goes back unless you keep it. |
 | Background app / service changes | No safe, general, reversible target with a credible benefit. Startup apps remain user-driven. |
 
 ---
@@ -691,8 +716,8 @@ to fill the list was explicitly ruled out.
 - **Change:**
   - Readiness reverses the power-plan check on dual-CCD X3D: a plan with core parking is Optimized, and a
     high-performance plan needs attention.
-  - A new "3D V-Cache driver" check verifies that `amd3dvcache` is installed. This is a read-only
-    registry key check.
+  - A new "3D V-Cache driver" check verifies that `amd3dvcache` is installed and running. This only reads
+    the service's state.
   - The recommendation engine flags an active high-performance plan on these CPUs (Unsupported) instead of
     "Already configured".
   - Warden already refused to apply its own power plan on them, and the Competitive profile skips it.
@@ -749,7 +774,7 @@ and nothing claims causation.
 | GPU MSI mode / interrupt affinity | Community-reported; modern GPUs already use MSI. | **Rejected.** |
 | Standby-list clearing, timer resolution tools | Community-reported. Standby clearing needs an undocumented kernel interface. Since Windows 10 2004, a timer tool only changes programs that ask for a timer resolution themselves (most games do); Windows 11 also stops honouring it for minimized or hidden windows (Microsoft, timeBeginPeriod). | **Rejected** (undocumented interfaces are excluded). |
 | Memory compression, SysMain, paging tweaks | No credible gaming measurement. | **Rejected.** |
-| NIC buffers, offloads, RSC, flow control, RSS queues | Throughput-oriented. RSC coalesces TCP only, and most game traffic is UDP. No game measurement. | **Rejected** (still shown read-only on Adapter configuration). |
+| NIC buffers, offloads, RSC, flow control, RSS queues | Throughput-oriented. RSC coalesces TCP only, and most game traffic is UDP. No game measurement. | **Rejected** as optimizations (still shown read-only on Adapter configuration). Offloads and RSS that were turned off can be put back to the driver's default. |
 | Adapter power management ("allow the computer to turn off this device") | Affects sleep, not latency while active. | **Rejected.** |
 | Windows 11 24H2+ AMD branch-prediction update | Independently measured, 3-13% on Zen 4/5. It is an OS update, not a setting. | **Not a tweak.** This PC (25H2) already has it. |
 
@@ -783,7 +808,7 @@ the feature: `docs/design/v0.7-debloat-and-bios.md` ("As built for 0.7.0", which
   item's Benefit line says so; the page's standing notice says tests found no meaningful frame-rate gain
   from debloating alone.
 - **Through the tweak engine:** the eight services and the Widgets policy are HKLM registry values
-  (`Start`; `AllowNewsAndInterests`), so they use the same backup, verify, C3-aware Revert, History, Undo
+  (`Start`; `AllowNewsAndInterests`), so they use the same backup, verify, C3-aware Revert, History, Revert
   everything and uninstaller restore as the tweaks above. The engine knows them only by id
   (`debloat::tweak_info`): class Situational, tier Advanced, never in a profile and not listed on the
   Tweaks page. A service change takes effect after a restart; the Widgets policy takes effect after
@@ -830,7 +855,7 @@ supporting adapters that disagree are reported as "different states", never as o
   card's driver doesn't support it."). This closes the RX 5000/6000 case.
 - `HwSchMode` absent: status stays "Windows default" (so a revert still verifies), and the recommendation
   says what the driver reports: on by default (Already configured, profiles keep it) or off by default
-  (offered). A difference between running and default state is shown as "until the next restart".
+  (offered on Tweaks; Competitive only applies it on GeForce RTX 40 series and newer). A difference between running and default state is shown as "until the next restart".
 - The query failing on every adapter: behaviour unchanged from older versions of Warden.
 - **Unverified:** the bit layout comes from `d3dkmthk.h` and the windows-rs binding (the Microsoft Learn
   struct page returned 404). Confirm on a real NVIDIA PC and an AMD reference PC, unelevated, with HAGS on
@@ -869,7 +894,7 @@ over Wi-Fi. Not treated as a deliberate laptop limit (laptops are its main
 ## Wording changes (Part 1 of the gaming research)
 
 Applied as written for power_plan, game_mode (X3D dependency; the 2026 MakeUseOf single-PC test with up to
-13% lower 1% lows in two CPU-bound games), game_dvr_off, hags, network_throttling (network research
+12% lower 1% lows in two games and slightly higher ones in Warzone), game_dvr_off, hags, network_throttling (network research
 section 6, with class Experimental), nagle_off, windowed_opt (DirectX 10 and 11 only; Auto HDR turns it
 on; no confirmed default change; 24H2 alt-tab reports), fix_cpu_max_state, the recommendation reasons
 (HAGS on NVIDIA, windowed_opt, power_plan) and the Competitive profile description. gpu_pref and the
@@ -904,9 +929,29 @@ decision D6. Debloat's Snipping Tool text belongs to the debloat feature (see op
    earlier index.
 5. Whether the NDIS limit is still active on Windows 11 24H2/25H2 (network research section 7 item 1).
 
+## What the older corrections write
+
+Each is offered only while Warden finds the problem it fixes, and Revert puts back your own earlier
+value.
+
+| Correction | What it writes | Restart |
+|---|---|---|
+| fix_trim | `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\DisableDeleteNotification` = 0 | Yes |
+| fix_pagefile | `PagingFiles` in `HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management` = `?:\pagefile.sys` (Windows manages the size) | Yes |
+| fix_cpu_boost | "Processor performance boost mode", plugged in, of the active power plan: Windows' default for that plan | No |
+| fix_cpu_max_state | "Maximum processor state", plugged in, of the active power plan: 100% | No |
+| fix_cpu_epp | "Energy performance preference", plugged in, of the active power plan: Windows' default for that plan | No |
+
+On processors with performance and efficiency cores, Windows keeps separate values for the performance
+cores. The three processor corrections don't change those; Diagnostics reports a limit on them and says
+how to change it.
+
+The other five (Wi-Fi power saving, TCP defaults, network offloads and the two below) have their own
+sections.
+
 ## 0.8.4: put back Windows' defaults (adversarial review, 2026-12-16)
 
-Both are registry corrections like fix_trim: listed only while the value is changed or Warden changed
+Both are registry corrections like fix_trim (see "What the older corrections write"): listed only while the value is changed or Warden changed
 it, and Revert restores the user's own earlier value from the backup (not the Windows default).
 Situational / Advanced; in the Competitive and Balanced profiles, so switching profile doesn't undo
 them.
@@ -930,8 +975,8 @@ them.
   virtual machines is named as a reason to keep a value. Needs a restart (AFD reads it at start).
 
 Not built: the boot-setting part of the review (`useplatformtick` / `useplatformclock` /
-`disabledynamictick` reads and resets need bcdedit as administrator). The `useplatformtick` finding
-is written and tested but stays dormant until boot options are read through the admin helper (0.9).
+`disabledynamictick` reads and resets need bcdedit as administrator). A forced `useplatformclock` is
+found by its effect instead: Diagnostics measures how long Windows takes to read its clock.
 
 Status of the 0.8.4 checks (2026-12-17):
 

@@ -30,8 +30,9 @@
 
 use super::events::{base, is, memory_profile_hint, num, stop_code, LOGGED};
 use super::{Confidence, Finding, Fix, Severity};
-use crate::probe::events::{Event, DAYS};
+use crate::probe::events::{Event, CAP, DAYS};
 use crate::sysinfo::MemoryModule;
+use crate::util::and_list;
 
 /// The window the tiers look at.
 pub(super) const WINDOW_DAYS: u64 = 14;
@@ -93,6 +94,13 @@ pub(super) struct Signals {
 }
 
 impl Signals {
+    /// "40 corrected PCI Express errors"; "500 or more" when the read stopped
+    /// at its limit.
+    fn pcie_text(&self) -> String {
+        let more = if self.pcie >= CAP { " or more" } else { "" };
+        format!("{}{more} corrected PCI Express {}", self.pcie, if self.pcie == 1 { "error" } else { "errors" })
+    }
+
     pub fn repeating(&self) -> impl Iterator<Item = &Corrected> {
         self.corrected.iter().filter(|c| c.count >= REPEAT_MIN)
     }
@@ -283,18 +291,6 @@ pub(super) fn classify(events: &[Event], now: u64) -> Signals {
     s
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
-fn and_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [a] => a.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 const NOT_COUNTED: &str = "Display driver timeouts that Windows recovers from (LiveKernelEvent reports) aren't \
                            counted: most PCs log many of them without a single crash.";
 const RECHECK: &str = "Warden reads the event log each time it reads the hardware and looks at the last 14 days. \
@@ -314,7 +310,7 @@ fn finding(s: &Signals, profile_mts: Option<u32>) -> Finding {
     let older = (s.older > 0).then(|| {
         format!(
             "Also {} from 15 to {DAYS} days ago, not counted.",
-            plural(s.older, "hardware error", "hardware errors")
+            crate::util::count(s.older, "hardware error", "hardware errors")
         )
     });
     let mut f;
@@ -335,22 +331,26 @@ fn finding(s: &Signals, profile_mts: Option<u32>) -> Finding {
             if !s.corrected.is_empty() {
                 what.push(format!(
                     "{} the processor or memory corrected",
-                    plural(s.single(), "hardware error", "hardware errors")
+                    crate::util::count(s.single(), "hardware error", "hardware errors")
                 ));
             }
             if s.pcie > 0 {
-                what.push(plural(s.pcie, "corrected PCI Express error", "corrected PCI Express errors"));
+                what.push(s.pcie_text());
             }
             let one_off = s.one_off_crashes().count();
             if one_off > 0 {
-                what.push(plural(
+                what.push(crate::util::count(
                     one_off,
                     "stop error (blue screen)",
                     "stop errors (blue screens), each a different code",
                 ));
             }
-            f.found =
-                format!("Windows logged {} in the last {WINDOW_DAYS} days, none of them repeating.", and_list(&what));
+            // PCI Express errors usually do repeat; they are weak signs all the same.
+            f.found = format!(
+                "Windows logged {} in the last {WINDOW_DAYS} days{}.",
+                and_list(&what),
+                if s.pcie > 0 { "" } else { ", none of them repeating" }
+            );
             let mut why = Vec::new();
             if !s.corrected.is_empty() || s.pcie > 0 {
                 why.push(
@@ -406,11 +406,11 @@ fn finding(s: &Signals, profile_mts: Option<u32>) -> Finding {
             f.confidence = Some((Confidence::Confirmed, LOGGED));
             let mut what = Vec::new();
             if !s.fatal.is_empty() {
-                what.push(plural(s.fatal.len(), "fatal hardware error", "fatal hardware errors"));
+                what.push(crate::util::count(s.fatal.len(), "fatal hardware error", "fatal hardware errors"));
             }
             let whea_crashes = s.crashes.iter().filter(|c| c.code == HW_STOP).count();
             if whea_crashes > 0 {
-                what.push(plural(
+                what.push(crate::util::count(
                     whea_crashes,
                     "stop error 0x124 (a hardware error)",
                     "stop errors 0x124 (hardware errors)",
@@ -465,13 +465,17 @@ fn finding(s: &Signals, profile_mts: Option<u32>) -> Finding {
                     "Weaker signs, not counted above: {}.",
                     and_list(
                         &[
-                            (single > 0).then(|| plural(single, "one-off corrected error", "one-off corrected errors")),
-                            (s.pcie > 0).then(|| plural(
-                                s.pcie,
-                                "corrected PCI Express error",
-                                "corrected PCI Express errors"
+                            (single > 0).then(|| crate::util::count(
+                                single,
+                                "one-off corrected error",
+                                "one-off corrected errors"
                             )),
-                            (one_off > 0).then(|| plural(one_off, "one-off stop error", "one-off stop errors")),
+                            (s.pcie > 0).then(|| s.pcie_text()),
+                            (one_off > 0).then(|| crate::util::count(
+                                one_off,
+                                "one-off stop error",
+                                "one-off stop errors"
+                            )),
                         ]
                         .into_iter()
                         .flatten()
@@ -724,6 +728,18 @@ mod tests {
     }
 
     #[test]
+    fn many_pcie_errors_are_never_called_not_repeating_or_counted_past_the_read_limit() {
+        let found = |n: usize| {
+            let events: Vec<Event> = (0..n).map(|_| whea(17, "2026-12-14", &[])).collect();
+            evaluate(&events, &[], NOW).found
+        };
+        assert_eq!(found(40), "Windows logged 40 corrected PCI Express errors in the last 14 days.");
+        assert_eq!(found(CAP), "Windows logged 500 or more corrected PCI Express errors in the last 14 days.");
+        let one = evaluate(&[core("2", "2026-12-14")], &[], NOW);
+        assert!(one.found.ends_with("none of them repeating."), "{}", one.found);
+    }
+
+    #[test]
     fn only_the_last_14_days_count_and_older_hardware_errors_are_mentioned() {
         let old = vec![whea(18, "2026-11-25", &[]), kp41("2026-11-25", "292"), core("4", "2026-12-02")];
         let s = classify(&old, NOW);
@@ -763,7 +779,7 @@ mod tests {
     #[ignore = "reads the real event log"]
     fn reads_this_pcs_log() {
         let events = crate::probe::events::read().expect("System log");
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let now = crate::util::now();
         let s = classify(&events, now);
         println!("events read (30 days): {}", events.len());
         println!(

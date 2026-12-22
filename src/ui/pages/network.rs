@@ -9,7 +9,7 @@ use super::super::widgets::{
 };
 use super::super::{fmt_ms, BenchView, Confirm, WardenApp};
 use super::display::{list_block, list_header};
-use crate::net_dns::BenchPhase;
+use crate::net_dns::{self, BenchPhase};
 
 const GRAPH_SLOTS: usize = 120;
 const PING_PRESETS: [(&str, &str); 3] = [("Cloudflare", "1.1.1.1"), ("Google", "8.8.8.8"), ("Quad9", "9.9.9.9")];
@@ -71,6 +71,7 @@ impl WardenApp {
         };
         let dns_backup = self.dns_backup;
         let current_lc: Vec<String> = self.current_dns.iter().map(|s| s.to_ascii_lowercase()).collect();
+        let adapters = self.dns_adapters.clone();
 
         card(ui, &t, |ui| {
             header_row(
@@ -109,7 +110,8 @@ impl WardenApp {
             widgets::note(
                 ui,
                 &t,
-                "Measures cached and uncached lookups against popular resolvers. Affects lookup/connect time, not in-game ping.",
+                "Finds the DNS server that answers fastest for you. That can speed up connecting and loading sites, \
+                 not in-game ping. Nothing changes until you press Use and confirm.",
             );
 
             if view.running {
@@ -136,7 +138,8 @@ impl WardenApp {
             if !view.results.is_empty() {
                 let mut rows = view.results.clone();
                 rows.sort_by(|a, b| a.score.partial_cmp(&b.score).unwrap_or(std::cmp::Ordering::Equal));
-                let best_score = rows.first().map(|r| r.score).filter(|s| s.is_finite());
+                // The best one is only named when its lead is more than chance.
+                let equal = if view.finished { net_dns::about_equal(&rows) } else { 0 };
 
                 // Hairline rows; Jitter, then Loss, give way on narrow windows.
                 list_block(ui, &t, |ui| {
@@ -146,16 +149,19 @@ impl WardenApp {
                         if i > 0 {
                             widgets::divider(ui, &t);
                         }
-                        let is_best = view.finished && best_score == Some(r.score) && i == 0;
-                        let is_current =
-                            r.is_current || current_lc.iter().any(|c| *c == r.primary.to_ascii_lowercase());
+                        let is_best = i == 0 && equal == 1;
+                        let is_current = net_dns::in_use(r, &current_lc);
                         table::row(ui, &w, 30.0, |c, ui| match c {
                             0 => {
                                 ui.label(RichText::new(format!("{}", i + 1)).color(t.text_muted));
                             }
                             1 => {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(RichText::new(&r.name).font(semibold(14.0)).color(t.text));
+                                ui.label(
+                                    RichText::new(net_dns::shown_name(r, is_current))
+                                        .font(semibold(14.0))
+                                        .color(t.text),
+                                );
                                 if is_best {
                                     widgets::accent_pill(ui, &t, "best");
                                 }
@@ -185,10 +191,12 @@ impl WardenApp {
                                     ui.label(RichText::new("unreachable").color(t.danger));
                                 }
                             }
+                            // Only Warden's own choices can be switched to.
+                            _ if !net_dns::is_preset(&r.name) => {}
                             _ => {
-                                let can_use =
-                                    !busy && !view.running && !is_current && r.score.is_finite() && !r.v4.is_empty();
-                                let hover = if is_current { "Already in use" } else { "Not available right now" };
+                                let set = net_dns::set_everywhere(r, &adapters);
+                                let can_use = !busy && !view.running && !set && r.score.is_finite() && !r.v4.is_empty();
+                                let hover = if set { "Already in use" } else { "Not available right now" };
                                 let resp = ui
                                     .add_enabled(can_use, widgets::small_button(&t, "Use", t.text))
                                     .on_disabled_hover_text(hover);
@@ -203,6 +211,13 @@ impl WardenApp {
                         });
                     }
                 });
+                if equal > 1 {
+                    widgets::note(
+                        ui,
+                        &t,
+                        format!("The first {equal} are about equal: the difference is too small to matter."),
+                    );
+                }
             }
         });
 
@@ -216,6 +231,8 @@ impl WardenApp {
             self.confirm = Some(Confirm::RestoreDns);
         }
         if let Some(c) = use_dns {
+            // The question names the adapters: a VPN may have connected since the last read.
+            self.refresh_dns();
             self.confirm = Some(c);
         }
     }
@@ -255,10 +272,9 @@ impl WardenApp {
             widgets::note(
                 ui,
                 &t,
-                "ICMP echo (ping) to the selected endpoint (a DNS provider by default). This is not your latency to a \
-                 game server, and endpoints and routers may rate-limit or deprioritise ICMP. Off until you press Start; \
-                 then it runs only while Overview or this page is open and Warden's window is visible, and Warden \
-                 remembers your choice.",
+                "Shows whether your connection is steady. This is ping to the server below, not to your game, and some \
+                 servers answer ping slowly or not at all. Once started, it runs only while this page or Overview is \
+                 visible, and Warden remembers your choice.",
             );
 
             ui.horizontal_wrapped(|ui| {
@@ -303,6 +319,7 @@ impl WardenApp {
                 };
                 let has = stats.count > 0 && stats.loss_pct < 100.0;
                 let ms = |v: f64| if has { format!("{v:.0} ms") } else { "n/a".into() };
+                let loss = if stats.count > 0 { format!("{:.0}%", stats.loss_pct) } else { "n/a".into() };
                 let jitter = if has { format!("{:.1} ms", stats.jitter) } else { "n/a".into() };
                 widgets::stat_strip(
                     ui,
@@ -316,7 +333,7 @@ impl WardenApp {
                         Stat::new("Jitter", jitter).help(
                             "How much ping changes from one sample to the next. High jitter makes games feel uneven.",
                         ),
-                        Stat::new("Loss", format!("{:.0}%", stats.loss_pct)).help(
+                        Stat::new("Loss", loss).help(
                             "Share of pings that got no reply. Any steady loss can cause rubber-banding in games.",
                         ),
                         Stat::new("Samples", stats.count.to_string()),
@@ -427,7 +444,7 @@ impl WardenApp {
                         let value = p.effective_label().unwrap_or_else(|| "n/a".into());
                         let default = if p.value.is_none() { " (driver default)" } else { "" };
                         let value = format!("{value}{default}");
-                        let (note, warn) = nic_prop_note(&p.keyword, p.effective());
+                        let (note, warn) = nic_prop_note(&p.keyword, p.effective(), n.wireless);
                         table::row(ui, &w, 24.0, |i, ui| match i {
                             0 => {
                                 table::text(ui, RichText::new(&name).color(t.text), &format!("{name}\n{}", p.keyword));
@@ -474,16 +491,17 @@ impl WardenApp {
                 ui,
                 &t,
                 "Changing these needs administrator rights; Warden only changes Receive Side Scaling, \
-                 Energy-Efficient Ethernet and interrupt moderation, from the tweaks below.",
+                 Energy-Efficient Ethernet and interrupt moderation, in Optimize > Tweaks.",
             );
         });
     }
 }
 
 /// Pure: a short, honest note for an adapter property. (text, is a warning)
-fn nic_prop_note(keyword: &str, value: Option<&str>) -> (&'static str, bool) {
+fn nic_prop_note(keyword: &str, value: Option<&str>, wireless: bool) -> (&'static str, bool) {
     let on = value.is_some_and(|v| v != "0");
     match keyword.to_ascii_lowercase().as_str() {
+        "*rss" if !on && wireless => ("Off. Warden leaves it alone on Wi-Fi: no benefit is documented there.", false),
         "*rss" if !on => ("Off: all receive work on one CPU core. Windows' default is on.", true),
         "*rss" => ("Spreads receive work across cores (Windows default).", false),
         "*numrssqueues" => ("How many cores can share receive work.", false),
@@ -523,11 +541,12 @@ mod adapter_tests {
 
     #[test]
     fn notes_flag_only_rss_off() {
-        assert!(nic_prop_note("*RSS", Some("0")).1);
-        assert!(!nic_prop_note("*RSS", Some("1")).1);
+        assert!(nic_prop_note("*RSS", Some("0"), false).1);
+        assert!(!nic_prop_note("*RSS", Some("0"), true).1, "left alone on Wi-Fi, so no warning");
+        assert!(!nic_prop_note("*RSS", Some("1"), false).1);
         for k in crate::hw::INTERESTING_PROPS {
             for v in [Some("0"), Some("1"), None] {
-                let (note, warn) = nic_prop_note(k, v);
+                let (note, warn) = nic_prop_note(k, v, false);
                 assert!(!note.is_empty(), "{k} has a note");
                 assert!(!warn || k.eq_ignore_ascii_case("*RSS"), "{k}");
                 assert!(!note.to_lowercase().contains("ping"), "no ping claims: {k}");

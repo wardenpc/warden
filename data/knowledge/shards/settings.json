@@ -28,12 +28,18 @@
       "class": "recommended",
       "status": { "computed": "memory_profile" },
       "what": "Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.",
-      "benefit": "Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on Ryzen 9000 going from DDR5-5600 to DDR5-6000 at the same timings; from slower standard-speed memory the difference can be larger (PCGH: up to about 14% in single games on a Ryzen 7 9850X3D from DDR5-4800). On Ryzen 7000 and 9000, DDR5-6000 is the speed AMD and reviewers recommend.",
-      "risks": "The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS.",
+      "benefit": "Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.",
+      "risks": "The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.",
       "start": "Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.",
       "leave_default": "Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.",
       "check": "Warden compares the running speed with the modules' rating on this page and on Diagnostics.",
       "sources": [
+        {
+          "url": "https://www.amd.com/en/legal/claims/gaming-details.html",
+          "title": "AMD: product claims on overclocking and the warranty (GD-106, GD-112 and GD-135)",
+          "published": null,
+          "category": "official"
+        },
         {
           "url": "https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory",
           "title": "LTT Labs: AMD EXPO ultra-low latency memory",
@@ -53,6 +59,12 @@
           "category": "independent_measurement"
         },
         {
+          "url": "https://www.amd.com/en/products/processors/desktops/ryzen/9000-series/amd-ryzen-7-9800x3d.html",
+          "title": "AMD: Ryzen 7 9800X3D specifications (memory speed with two and four modules)",
+          "published": null,
+          "category": "official"
+        },
+        {
           "url": "https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-physicalmemory",
           "title": "Microsoft Learn: Win32_PhysicalMemory class",
           "published": null,
@@ -67,8 +79,8 @@
       "class": "optional",
       "status": { "computed": "rebar" },
       "what": "Lets the processor reach all of the graphics card's memory at once instead of in 256 MB windows. AMD calls it Smart Access Memory.",
-      "benefit": "Game-dependent: from a slight loss to about 6% more in tests of earlier Radeon and GeForce cards. Intel Arc cards need it.",
-      "risks": "Needs UEFI boot with CSM off. Some boards turn Above 4G Decoding on with it; both are needed.",
+      "benefit": "Game-dependent: usually a few percent. One 2026 test of ten games on a Radeon RX 7900 XT (Club386, 1440p) measured from about 4% less to 17.5% more. Intel Arc cards need it.",
+      "risks": "Needs UEFI boot with CSM off, and a processor and BIOS that support it. Some boards turn Above 4G Decoding on with it; both are needed.",
       "start": "Turn on Above 4G Decoding and Re-Size BAR Support.",
       "leave_default": "Leave it if Windows starts in legacy (CSM) mode, or if a game you play runs worse with it.",
       "check": "AMD Software or the NVIDIA Control Panel shows whether it is active. Warden can't read it.",
@@ -76,6 +88,18 @@
         {
           "url": "https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html",
           "title": "Intel support: enabling Resizable BAR for Intel Arc graphics",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/",
+          "title": "NVIDIA: Resizable BAR on GeForce RTX 30 Series (processor and board requirements)",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html",
+          "title": "Intel support: processors and boards for Intel Arc graphics (most Ryzen 3000 included)",
           "published": null,
           "category": "official"
         },
@@ -96,6 +120,16 @@
       "status": {
         "variants": [
           {
+            "applies": { "board_vendor": ["asrock"], "platform": ["am5"], "cpu_family": ["ryzen_9000"] },
+            "kind": "keep",
+            "text": "ASRock said in 2025 that the power and current limits its BIOS used with Precision Boost Overdrive may have been too high for Ryzen 9000 processors, after reports of failed processors, and it lowered limits in a BIOS update. Install the newest BIOS from ASRock's support page for your exact board first; otherwise leave Precision Boost Overdrive off."
+          },
+          {
+            "applies": { "chipset": ["A320", "A520", "A620", "B840"] },
+            "kind": "keep",
+            "text": "AMD doesn't list processor overclocking for the A320, A520, A620 and B840 chipsets, and it counts Precision Boost Overdrive as overclocking, so your board may not offer it. Leave it as it is."
+          },
+          {
             "applies": { "cpu_model": ["9800X3D"] },
             "kind": "suggested",
             "text": "Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power."
@@ -104,6 +138,11 @@
             "applies": { "cpu_model": ["5800X3D"] },
             "kind": "keep",
             "text": "AMD launched the Ryzen 7 5800X3D without overclocking or Precision Boost Overdrive support (ComputerBase), so your board may not offer it for this processor. Leave it as it is."
+          },
+          {
+            "applies": { "cpu_family": ["ryzen_5000"], "x3d": true },
+            "kind": "keep",
+            "text": "AMD doesn't officially support Precision Boost Overdrive on Ryzen 5000 X3D processors (Tom's Hardware, on the 5700X3D and 5600X3D), so your board may not offer it. Leave it as it is."
           },
           {
             "applies": { "cpu_model": ["7950X3D"] },
@@ -123,11 +162,17 @@
       },
       "what": "Lets the processor boost higher and use more power than AMD's stock limits, within what the board and cooler allow.",
       "benefit": "About 2-4% in CPU-bound games on the Ryzen 7 9800X3D with +200 MHz (Tom's Hardware, TechPowerUp). Less on other X3D processors: PCGH measured little gain in games on the Ryzen 9 7950X3D.",
-      "risks": "About 20 W more and higher temperatures. Not every processor is stable with it; crashes or errors under load mean it should be turned off.",
+      "risks": "About 20 W more and higher temperatures. Not every processor is stable with it; crashes or errors under load mean it should be turned off. AMD counts it as overclocking and says that voids its product warranty, even when an AMD feature turns it on.",
       "start": "Enabled, boost override +200 MHz, everything else on Auto.",
       "leave_default": "Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.",
       "check": "Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.",
       "sources": [
+        {
+          "url": "https://www.amd.com/en/legal/claims/gaming-details.html",
+          "title": "AMD: product claims on overclocking and the warranty (GD-106, GD-112 and GD-135)",
+          "published": null,
+          "category": "official"
+        },
         {
           "url": "https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html",
           "title": "TechPowerUp: AMD Ryzen 7 9800X3D review, overclocking",
@@ -151,6 +196,30 @@
           "title": "ComputerBase: Ryzen 7 5800X3D review (no overclocking at launch)",
           "published": "2022-04-14",
           "category": "community"
+        },
+        {
+          "url": "https://www.tomshardware.com/pc-components/cpus/amd-ryzen-7-5700x3d-cpu-review/4",
+          "title": "Tom's Hardware: Ryzen 7 5700X3D review (no official Precision Boost Overdrive support)",
+          "published": null,
+          "category": "community"
+        },
+        {
+          "url": "https://www.amd.com/en/products/processors/chipsets/am5.html",
+          "title": "AMD: AM5 chipsets (which allow overclocking)",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.amd.com/en/products/processors/chipsets/am4.html",
+          "title": "AMD: AM4 chipsets (which allow overclocking)",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://heise.de/-10422783",
+          "title": "heise online: defective Ryzen processors, ASRock changes its BIOS again",
+          "published": "2025-06-02",
+          "category": "community"
         }
       ]
     },
@@ -163,9 +232,29 @@
       "status": {
         "variants": [
           {
+            "applies": { "board_vendor": ["asrock"], "platform": ["am5"], "cpu_family": ["ryzen_9000"] },
+            "kind": "keep",
+            "text": "Curve Optimizer is part of Precision Boost Overdrive. ASRock said in 2025 that the power and current limits its BIOS used with Precision Boost Overdrive may have been too high for Ryzen 9000 processors, after reports of failed processors, and it lowered limits in a BIOS update. Install the newest BIOS from ASRock's support page for your exact board first; otherwise leave Curve Optimizer at 0."
+          },
+          {
+            "applies": { "chipset": ["A320", "A520", "A620", "B840"] },
+            "kind": "keep",
+            "text": "AMD doesn't list processor overclocking for the A320, A520, A620 and B840 chipsets. Curve Optimizer is part of Precision Boost Overdrive, which AMD counts as overclocking, so your board may not offer it. Leave it as it is."
+          },
+          {
             "applies": { "cpu_model": ["5800X3D"] },
             "kind": "keep",
             "text": "AMD didn't enable Curve Optimizer for the Ryzen 7 5800X3D (ComputerBase, reporting AMD), so your board may not offer it for this processor. Leave it as it is."
+          },
+          {
+            "applies": { "cpu_family": ["ryzen_5000"], "x3d": true },
+            "kind": "keep",
+            "text": "AMD didn't enable Curve Optimizer for the Ryzen 7 5800X3D (ComputerBase, reporting AMD), and doesn't officially support Precision Boost Overdrive on the other Ryzen 5000 X3D processors (Tom's Hardware), so your board may not offer it. Leave it as it is."
+          },
+          {
+            "applies": { "cpu_family": ["ryzen_1000", "ryzen_2000", "ryzen_3000", "ryzen_4000"] },
+            "kind": "keep",
+            "text": "AMD introduced Curve Optimizer for Ryzen 5000 processors (AnandTech), so your board may not offer it for this older processor. Leave it as it is."
           },
           {
             "kind": "unknown",
@@ -175,11 +264,17 @@
       },
       "what": "Lowers the voltage the processor uses at each clock, which lets it boost higher or run cooler.",
       "benefit": "Lower temperatures and sometimes higher boost. Reviewers used -10 to -20 on all cores.",
-      "risks": "Too large an offset causes crashes, often only at light load or idle. Stability must be tested over hours with tools such as OCCT or CoreCycler.",
+      "risks": "Too large an offset causes crashes, often only at light load or idle. Stability must be tested over hours with tools such as OCCT or CoreCycler. AMD counts it as overclocking and says that voids its product warranty, even when an AMD feature turns it on.",
       "start": "All cores, negative, -10. Test before going further.",
       "leave_default": "Leave it at 0 unless you will test stability yourself.",
       "check": "Not readable from Windows; stability under your own testing is the check.",
       "sources": [
+        {
+          "url": "https://www.amd.com/en/legal/claims/gaming-details.html",
+          "title": "AMD: product claims on overclocking and the warranty (GD-106, GD-112 and GD-135)",
+          "published": null,
+          "category": "official"
+        },
         {
           "url": "https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/",
           "title": "PC Games Hardware: Ryzen 7 9800X3D RAM OC and boost override tested",
@@ -190,6 +285,36 @@
           "url": "https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/",
           "title": "ComputerBase, reporting AMD: Ryzen 7000X3D get PBO and Curve Optimizer (the 5800X3D never did)",
           "published": "2023-01-24",
+          "category": "community"
+        },
+        {
+          "url": "https://www.anandtech.com/show/16267",
+          "title": "AnandTech: Precision Boost Overdrive 2, adaptive undervolting for Ryzen 5000",
+          "published": null,
+          "category": "community"
+        },
+        {
+          "url": "https://www.tomshardware.com/pc-components/cpus/amd-ryzen-7-5700x3d-cpu-review/4",
+          "title": "Tom's Hardware: Ryzen 7 5700X3D review (no official Precision Boost Overdrive support)",
+          "published": null,
+          "category": "community"
+        },
+        {
+          "url": "https://www.amd.com/en/products/processors/chipsets/am5.html",
+          "title": "AMD: AM5 chipsets (which allow overclocking)",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.amd.com/en/products/processors/chipsets/am4.html",
+          "title": "AMD: AM4 chipsets (which allow overclocking)",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://heise.de/-10422783",
+          "title": "heise online: defective Ryzen processors, ASRock changes its BIOS again",
+          "published": "2025-06-02",
           "category": "community"
         }
       ]
@@ -203,6 +328,11 @@
       "status": {
         "variants": [
           {
+            "applies": { "cpu_family": ["ryzen_9000"] },
+            "kind": "keep",
+            "text": "These presets turn on Precision Boost Overdrive. ASRock said in 2025 that the power and current limits its BIOS used with Precision Boost Overdrive may have been too high for Ryzen 9000 processors, after reports of failed processors, and it lowered limits in a BIOS update. Install the newest BIOS from ASRock's support page for your exact board first; otherwise keep this on Auto."
+          },
+          {
             "kind": "unknown",
             "text": "ASRock's BIOS guide for your board's series lists one-click presets for Precision Boost Overdrive. The Curve Optimizer presets need the same stability testing as a manual offset; PBO Enabled alone is the milder choice."
           }
@@ -210,16 +340,28 @@
       },
       "what": "ASRock's one-click choices for Precision Boost Overdrive: PBO Enabled, PBO with an 85 °C temperature limit, and PBO with a Curve Optimizer offset of -20, -30 or -40. ASRock says the options may vary, so your BIOS may show fewer.",
       "benefit": "A quick way to try Precision Boost Overdrive without setting each value. The presets have no measurements of their own; see Precision Boost Overdrive for what reviewers measured.",
-      "risks": "More power and heat. The Curve Optimizer presets lower the voltage by a fixed amount that not every processor tolerates; crashes at light load or idle mean the offset is too large.",
+      "risks": "More power and heat. The Curve Optimizer presets lower the voltage by a fixed amount that not every processor tolerates; crashes at light load or idle mean the offset is too large. AMD counts Precision Boost Overdrive as overclocking and says that voids its product warranty, even when an AMD feature turns it on.",
       "start": "Auto. If you try it, start with PBO Enabled or the 85 °C option before any Curve Optimizer preset.",
       "leave_default": "Keep Auto if you won't test stability, or in small cases and with weak coolers.",
       "check": "Not readable from Windows; higher clocks under load (Monitoring page or HWiNFO) and your own stability testing.",
       "sources": [
         {
+          "url": "https://www.amd.com/en/legal/claims/gaming-details.html",
+          "title": "AMD: product claims on overclocking and the warranty (GD-106, GD-112 and GD-135)",
+          "published": null,
+          "category": "official"
+        },
+        {
           "url": "https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf",
           "title": "ASRock: AMD 800 Series Motherboard Software/BIOS Setup Guide, version 1.1",
           "published": "2026-02",
           "category": "official"
+        },
+        {
+          "url": "https://heise.de/-10422783",
+          "title": "heise online: defective Ryzen processors, ASRock changes its BIOS again",
+          "published": "2025-06-02",
+          "category": "community"
         }
       ]
     },
@@ -325,22 +467,32 @@
       "status": {
         "variants": [
           {
-            "applies": { "board_vendor": ["asus"] },
+            "applies": { "board_vendor": ["asus"], "cpu_model": ["i9-13", "i9-14", "i7-13", "i7-14", "i5-13600K", "i5-14600K"] },
             "kind": "suggested",
             "text": "Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability. ASUS BIOS versions from August 2024 apply Intel Default Settings by default; check that your BIOS is at least that recent."
           },
           {
+            "applies": { "cpu_model": ["i9-13", "i9-14", "i7-13", "i7-14", "i5-13600K", "i5-14600K"] },
             "kind": "suggested",
             "text": "Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability."
+          },
+          {
+            "applies": { "board_vendor": ["asus"] },
+            "kind": "suggested",
+            "text": "Intel says its 13th and 14th Gen stability problem doesn't affect Core i3 processors or Core i5 models without a K, but it asks owners of all 13th and 14th Gen desktop processors to use the Intel Default Settings profile. ASUS BIOS versions from August 2024 apply it by default."
+          },
+          {
+            "kind": "suggested",
+            "text": "Intel says its 13th and 14th Gen stability problem doesn't affect Core i3 processors or Core i5 models without a K, but it asks owners of all 13th and 14th Gen desktop processors to use the Intel Default Settings profile."
           }
         ]
       },
       "what": "Sets power and current limits to Intel's own values instead of the board maker's higher ones.",
       "benefit": "Stability: Intel found board power settings above its guidance contribute to instability on 13th and 14th Gen desktop processors.",
       "risks": "Lower all-core performance than unlimited board defaults in some workloads: on a Core i9-14900K, Intel's lowest (Baseline) limits were 8-9% slower on average across apps and games than an ASUS board's unlimited defaults (HardwareLuxx, reported by PCGH).",
-      "start": "Choose Intel Default Settings (Performance, or Extreme where the board offers it), not the board's own Baseline profile, and use a BIOS with microcode 0x12F or later.",
+      "start": "Choose Intel Default Settings (Performance, or Extreme where the board offers it), not the board's own Baseline profile. On Core i7 and i9, and on Core i5 K and KF processors, also use a BIOS with microcode 0x12F or later.",
       "leave_default": "Doesn't apply to other generations or to laptops: Intel says 13th and 14th Gen mobile processors aren't affected.",
-      "check": "Warden's Diagnostics reads the microcode version.",
+      "check": "On Core i7 and i9, and on Core i5 K and KF processors, Warden's Diagnostics reads the microcode version.",
       "sources": [
         {
           "url": "https://community.intel.com/t5/Mobile-and-Desktop-Processors/Intel-Core-13th-and-14th-Gen-Vmin-Shift-Instabilty-Update-New/m-p/1686948",
@@ -515,7 +667,7 @@
       "class": "leave_as_is",
       "status": { "computed": "keep_security" },
       "what": "Security features of the firmware and processor.",
-      "benefit": "Required by Windows 11 and by anti-cheat systems such as Riot Vanguard and FACEIT. They cost no meaningful performance on current hardware.",
+      "benefit": "Required by Windows 11 (Secure Boot, TPM) or by anti-cheat systems such as Riot Vanguard and FACEIT. Secure Boot and TPM don't slow games. Virtualization lets Windows run Memory Integrity, which has a small cost (see Diagnostics) and which some anti-cheats need.",
       "risks": "Turning any of them off, or turning CSM on, can stop games with these anti-cheats from starting and can trigger BitLocker recovery.",
       "start": "Leave them on. Leave CSM off.",
       "leave_default": "Always.",

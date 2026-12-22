@@ -17,6 +17,7 @@ use crate::net_bloat::{BloatProgress, PhaseResult};
 use crate::net_dns::DnsResult;
 use crate::net_ping::{PingStats, INTERVAL_MS};
 use crate::net_trace::{Hop, TraceProgress};
+use crate::util::capitalise;
 
 /// Always included, verbatim.
 pub const ICMP_CAVEAT: &str = "Public endpoints and routers may rate-limit or deprioritise ICMP, so higher ICMP \
@@ -66,6 +67,8 @@ pub struct BloatInput {
     pub progress: BloatProgress,
     /// Endpoint the bufferbloat test pinged.
     pub ping_target: String,
+    /// What the test was set to (None if not known).
+    pub settings: Option<crate::net_bloat::BloatConfig>,
 }
 
 /// Everything the report may use (snapshots taken by the UI).
@@ -108,7 +111,7 @@ pub fn build(input: &ReportInput) -> String {
     ping_section(&mut r, input.ping.as_ref());
     bloat_section(&mut r, &input.bloat);
     local_section(&mut r, input);
-    isp_section(&mut r, &input.trace);
+    isp_section(&mut r, input);
 
     r.blank();
     r.line("## Game-server performance (not measured)");
@@ -167,14 +170,6 @@ impl Out {
     }
 }
 
-fn capitalise(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Sections
 // ---------------------------------------------------------------------------
@@ -202,7 +197,7 @@ fn dns_section(r: &mut Out, dns: &Source<Vec<DnsResult>>) {
     r.line("| Resolver | Cached lookup | Uncached lookup | Jitter | Failed lookups |");
     r.line("|---|---|---|---|---|");
     for d in &rows {
-        let name = if d.is_current { format!("{} (current)", md(&d.name)) } else { md(&d.name) };
+        let name = if d.is_current { format!("{} (in use when tested)", md(&d.name)) } else { md(&d.name) };
         if d.score.is_finite() {
             r.line(format!(
                 "| {name} | {} | {} | {:.1} ms | {:.0}% |",
@@ -263,11 +258,9 @@ fn conn_section(r: &mut Out, conn: &Source<crate::net_check::CheckProgress>) {
             loss_text(s)
         ));
     };
+    let who = if p.home_router == Some(true) { "your router" } else { "the first hop" };
     match (&p.router, p.router_stats()) {
-        (Some(ip), Some(s)) => {
-            let who = if p.home_router == Some(true) { "your router" } else { "the first hop" };
-            row(r, format!("Latency to {who} {} (ICMP)", md(ip)), &s)
-        }
+        (Some(ip), Some(s)) => row(r, format!("Latency to {who} {} (ICMP)", md(ip)), &s),
         _ => r.bullet("Router: no router on the route to the endpoint, so only the whole path was measured."),
     }
     let target = match &p.public_ip {
@@ -276,12 +269,14 @@ fn conn_section(r: &mut Out, conn: &Source<crate::net_check::CheckProgress>) {
     };
     if let (Some(label), Some(s)) = (p.isp_label(), p.isp_stats()) {
         if s.sent > 0 {
-            row(r, format!("Latency to your ISP's first router ({}, once a second)", md(&label)), &s);
+            row(r, format!("Latency to {} ({}, once a second)", p.outside_router(), md(&label)), &s);
         }
     } else if p.route_done && p.router.is_some() {
-        r.bullet(
-            "ISP's first router: not found in the short traceroute, so the ISP can't be told apart from the route.",
-        );
+        r.bullet(if p.home_router == Some(true) {
+            "ISP's first router: not found in the short traceroute, so the ISP can't be told apart from the route."
+        } else {
+            "First router outside the local network: not found in the short traceroute."
+        });
     }
     row(r, format!("Latency to {target} (ICMP)"), &p.public_stats());
     if let Some(tr) = p.traffic_summary() {
@@ -302,9 +297,9 @@ fn conn_section(r: &mut Out, conn: &Source<crate::net_check::CheckProgress>) {
     if let Some(line) = p.ipv6_line().filter(|_| !matches!(p.ipv6, crate::net_check::Ipv6State::NotChecked)) {
         r.bullet(md(&line));
     }
-    match p.wifi {
-        Some(true) => r.bullet("The route to your router uses Wi-Fi."),
-        Some(false) => r.bullet("The route to your router is wired."),
+    match p.wifi.filter(|_| p.router.is_some()) {
+        Some(true) => r.bullet(format!("The route to {who} uses Wi-Fi.")),
+        Some(false) => r.bullet(format!("The route to {who} is wired.")),
         None => {}
     }
     let reading = p.reading();
@@ -315,8 +310,8 @@ fn conn_section(r: &mut Out, conn: &Source<crate::net_check::CheckProgress>) {
         r.bullet(x);
     }
     r.bullet(
-        "Thresholds are Warden's: jitter above 3 ms at the router or 5 ms beyond it, two or more spikes (twice the \
-         median plus 20 ms), or a no-reply rate whose 95% interval stays above 1%.",
+        "Thresholds are Warden's: jitter above 3 ms at the router or 5 ms beyond it, spikes left out, two or more \
+         spikes (twice the median plus 20 ms), or a no-reply rate whose 95% interval stays above 1%.",
     );
 }
 
@@ -339,8 +334,11 @@ fn ping_section(r: &mut Out, ping: Option<&PingInput>) {
     let interval = INTERVAL_MS as f64 / 1000.0;
     let covered = s.count as f64 * interval;
     let state = if p.running { "still running" } else { "stopped" };
+    // The next echo waits for the reply (up to 1 s), so late or missing
+    // replies stretch the run; by how much isn't recorded.
+    let (pace, span) = if lost > 0 || s.max > INTERVAL_MS as f64 { (" or slower", "at least") } else { ("", "about") };
     r.bullet(format!(
-        "Samples: {} ICMP echoes, one every {interval:.1} s, covering about the last {covered:.0} s of the most \
+        "Samples: {} ICMP echoes, one every {interval:.1} s{pace}, covering {span} the last {covered:.0} s of the most \
          recent run (monitor {state} when this report was generated).",
         s.count
     ));
@@ -467,7 +465,8 @@ fn bloat_section(r: &mut Out, bloat: &Source<BloatInput>) {
         }
         if p.may_understate {
             r.line(
-                "The line may not have been fully loaded, so this grade may understate bufferbloat (see the notes).",
+                "This grade may understate bufferbloat: the line may not have been fully loaded, or was already busy \
+                 before the test (see the notes).",
             );
         }
     }
@@ -476,7 +475,16 @@ fn bloat_section(r: &mut Out, bloat: &Source<BloatInput>) {
     }
 }
 
+/// The connection check's verdict (None: it gave none).
+fn conn_reading(input: &ReportInput) -> Option<crate::net_check::Reading> {
+    match &input.conn {
+        Source::Done(p) if p.error.is_none() && !p.public_samples.is_empty() => Some(p.reading()),
+        _ => None,
+    }
+}
+
 fn local_section(r: &mut Out, input: &ReportInput) {
+    use crate::net_check::Pointer;
     r.heading("Signs of local-network problems");
     let mut findings: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -485,9 +493,9 @@ fn local_section(r: &mut Out, input: &ReportInput) {
 
     match &input.adapters {
         Source::Done(list) => {
-            checked.push("network adapters");
             match primary_adapter(list) {
                 Some(a) => {
+                    checked.push("network adapters");
                     let name = md(adapter_label(a));
                     if is_wifi(a) {
                         findings.push(format!(
@@ -513,55 +521,77 @@ fn local_section(r: &mut Out, input: &ReportInput) {
                         ));
                     }
                 }
-                None => notes.push("No active network adapter was identified.".into()),
+                None => {
+                    not_checked.push("network adapters (no active one)");
+                    notes.push("No active network adapter was identified.".into());
+                }
             }
         }
         _ => not_checked.push("network adapters (not read)"),
     }
 
+    match conn_reading(input) {
+        Some(c) => match c.pointer {
+            Pointer::HomeNetwork | Pointer::Busy | Pointer::Unclassified => {
+                checked.push("connection check");
+                findings.push(format!("Connection check: {}", c.headline));
+            }
+            Pointer::Steady | Pointer::Isp | Pointer::Route | Pointer::BeyondRouter => checked.push("connection check"),
+            Pointer::RouterSilent | Pointer::NoRouter | Pointer::NoReplies | Pointer::TooShort => {
+                not_checked.push("connection check (it couldn't judge the home network)")
+            }
+        },
+        None => not_checked.push("connection check (no result)"),
+    }
+    // With a VPN the first hop is the VPN's, which says nothing about the home network.
+    let not_home = matches!(&input.conn, Source::Done(p) if p.home_router == Some(false));
+
     match &input.trace {
         Source::Done(tr) => match tr.hops.iter().find(|h| h.ttl == 1) {
-            Some(h1) => {
-                checked.push("traceroute first hop");
-                match first_hop(tr) {
-                    Some(f) => {
-                        let addr = f.addr.as_deref().map(md).unwrap_or_else(|| "address unknown".into());
-                        if f.replies >= 2 && f.max - f.min >= FIRST_HOP_SPREAD_MS {
-                            findings.push(format!(
-                                "The first hop ({addr}, usually your router) answered the traceroute in {} to {}. \
+            Some(_) if not_home => not_checked.push("traceroute first hop (not confirmed as your router)"),
+            Some(h1) => match first_hop(tr) {
+                Some(f) => {
+                    checked.push("traceroute first hop");
+                    let addr = f.addr.as_deref().map(md).unwrap_or_else(|| "address unknown".into());
+                    if f.replies >= 2 && f.max - f.min >= FIRST_HOP_SPREAD_MS {
+                        findings.push(format!(
+                            "The first hop ({addr}, usually your router) answered the traceroute in {} to {}. \
                                  Large variation this close to you suggests a local problem (Wi-Fi, a busy router \
                                  or another device using the connection). Routers answer ICMP to themselves at low \
                                  priority and this is only {} probes, so treat it as a hint.",
-                                ms(f.min),
-                                ms(f.max),
-                                f.replies
-                            ));
-                        } else if f.avg >= FIRST_HOP_SLOW_MS {
-                            findings.push(format!(
-                                "The first hop ({addr}, usually your router) took {} on average to answer. A home \
+                            ms(f.min),
+                            ms(f.max),
+                            f.replies
+                        ));
+                    } else if f.avg >= FIRST_HOP_SLOW_MS {
+                        findings.push(format!(
+                            "The first hop ({addr}, usually your router) took {} on average to answer. A home \
                                  router usually answers in a few milliseconds; Wi-Fi or a busy router can slow \
                                  this. Routers answer ICMP to themselves at low priority, so treat it as a hint.",
-                                ms(f.avg)
-                            ));
-                        }
+                            ms(f.avg)
+                        ));
                     }
-                    None if h1.rtts.is_empty() => {}
-                    None => notes.push(
-                        "The first hop did not answer ICMP in the traceroute. Many routers do this. It is not a sign \
-                         of a problem."
-                            .into(),
-                    ),
                 }
-            }
+                None => {
+                    not_checked.push("traceroute first hop (no answer)");
+                    if !h1.rtts.is_empty() {
+                        notes.push(
+                            "The first hop did not answer ICMP in the traceroute. Many routers do this. It is not \
+                                 a sign of a problem."
+                                .into(),
+                        );
+                    }
+                }
+            },
             None => not_checked.push("traceroute first hop (no hops recorded)"),
         },
         _ => not_checked.push("traceroute first hop (no traceroute)"),
     }
 
     match &input.bloat {
-        Source::Done(b) => {
-            checked.push("bufferbloat test");
-            if let Some(g) = b.progress.grade.as_deref().map(str::trim) {
+        Source::Done(b) => match b.progress.grade.as_deref().map(str::trim) {
+            Some(g) => {
+                checked.push("bufferbloat test");
                 if matches!(g, "C" | "D" | "F") {
                     findings.push(format!(
                         "Bufferbloat grade {}: latency rises sharply while the connection is busy. This usually \
@@ -571,13 +601,21 @@ fn local_section(r: &mut Out, input: &ReportInput) {
                     ));
                 }
             }
-        }
+            None => not_checked.push("latency under load (the bufferbloat test gave no grade)"),
+        },
         _ => not_checked.push("latency under load (no bufferbloat test)"),
     }
 
     if checked.is_empty() {
-        r.line("Not measured: no adapter information, traceroute or bufferbloat result is available in this session.");
+        r.line(
+            "Not measured: no adapter information, connection check, traceroute or bufferbloat test gave a usable \
+             result in this session.",
+        );
         r.missing.push("Local-network checks".into());
+        r.blank();
+        for n in &notes {
+            r.bullet(n);
+        }
     } else {
         if findings.is_empty() {
             r.line("No signs of local-network problems in the data collected.");
@@ -599,9 +637,16 @@ fn local_section(r: &mut Out, input: &ReportInput) {
     }
 }
 
-fn isp_section(r: &mut Out, trace: &Source<TraceProgress>) {
+fn isp_section(r: &mut Out, input: &ReportInput) {
+    use crate::net_check::Pointer;
     r.heading("Signs of ISP routing problems");
-    let tr = match trace {
+    if let Some(c) = conn_reading(input) {
+        if matches!(c.pointer, Pointer::Isp | Pointer::Route | Pointer::BeyondRouter) {
+            r.bullet(format!("Connection check: {}", c.headline));
+            r.blank();
+        }
+    }
+    let tr = match &input.trace {
         Source::Done(tr) if !tr.hops.is_empty() => tr,
         Source::Done(_) => {
             r.unavailable(&Source::<()>::Failed("no hops recorded".into()), "traceroute", "");
@@ -655,7 +700,9 @@ fn isp_section(r: &mut Out, trace: &Source<TraceProgress>) {
             )),
         }
     }
-    if !persistent {
+    if tr.hops.iter().filter(|h| hop_avg(&h.rtts).is_some()).count() < 2 {
+        r.bullet("Too few hops answered to judge the route.");
+    } else if !persistent {
         r.bullet("No large latency jumps that carry through to later hops.");
     }
     r.bullet("Hops that did not answer ('*') are normal: many routers ignore ICMP. They are not packet loss.");
@@ -680,7 +727,7 @@ fn adapter_label(a: &AdapterInfo) -> &str {
 }
 
 /// Wi-Fi by media type, name or description.
-fn is_wifi(a: &AdapterInfo) -> bool {
+pub(crate) fn is_wifi(a: &AdapterInfo) -> bool {
     let hay = format!("{} {} {}", a.media.as_deref().unwrap_or_default(), a.name, a.description).to_ascii_lowercase();
     ["wi-fi", "wifi", "wireless", "802.11", "wlan"].iter().any(|k| hay.contains(k))
 }
@@ -946,6 +993,7 @@ mod tests {
                     ..Default::default()
                 },
                 ping_target: "1.1.1.1".into(),
+                settings: None,
             }),
             adapters: Source::Done(vec![AdapterInfo {
                 name: "Wi-Fi".into(),
@@ -1022,7 +1070,31 @@ mod tests {
         let no_router =
             build(&ReportInput { conn: Source::Done(crate::net_check::fixture(120, None, 14.0, 0)), ..empty() });
         assert!(no_router.contains("Router: no router on the route"), "{no_router}");
-        assert!(no_router.contains("didn't answer ping"), "{no_router}");
+        assert!(!no_router.contains("didn't answer ping"), "{no_router}");
+        assert!(
+            no_router.contains("What it points to: The connection was steady. No router was found on the route"),
+            "{no_router}"
+        );
+    }
+
+    /// Behind a VPN the first router outside is the VPN provider's.
+    #[test]
+    fn the_isp_is_only_named_after_the_home_router() {
+        let mut p = crate::net_check::fixture(120, Some(20.0), 40.0, 0);
+        p.isp_hop = Some((2, "185.0.0.1".into()));
+        p.isp_samples = vec![Some(30.0); 60];
+        let report = |p: &crate::net_check::CheckProgress| {
+            let md = build(&ReportInput { conn: Source::Done(p.clone()), ..empty() });
+            section(&md, "Connection check: your router and a public endpoint (ICMP)").to_string()
+        };
+        assert!(report(&p).contains("Latency to your ISP's first router ("), "{}", report(&p));
+        p.home_router = Some(false);
+        let vpn = report(&p);
+        assert!(vpn.contains("Latency to the first router outside the local network ("), "{vpn}");
+        assert!(!vpn.contains("ISP"), "{vpn}");
+        p.isp_hop = None;
+        p.route_done = true;
+        assert!(!report(&p).contains("ISP"), "{}", report(&p));
     }
 
     #[test]
@@ -1054,7 +1126,7 @@ mod tests {
         assert!(text.contains("Not measured: the latency monitor has no samples in this session."));
         assert!(text.contains("Not measured: run the bufferbloat test on Network > Connection diagnostics"));
         assert!(text.contains("Not measured: run a traceroute on Network > Connection diagnostics."));
-        assert!(text.contains("Not measured: no adapter information, traceroute or bufferbloat result"));
+        assert!(text.contains("Not measured: no adapter information, connection check, traceroute or bufferbloat test"));
         let missing = text.split("## Not measured in this session").nth(1).unwrap();
         for m in
             ["- DNS benchmark", "- Latency monitor", "- Bufferbloat test", "- Traceroute", "- Local-network checks"]
@@ -1079,7 +1151,7 @@ mod tests {
         assert!(text.contains("an occasional spike"));
         // DNS: sorted by score, current marked, lookups only.
         assert!(text.contains("| Cloudflare | 4 ms | 20 ms | 1.0 ms | 0% |"));
-        assert!(text.contains("| Quad9 (current) | 8 ms | 40 ms | 1.0 ms | 0% |"));
+        assert!(text.contains("| Quad9 (in use when tested) | 8 ms | 40 ms | 1.0 ms | 0% |"));
         assert!(text.find("| Cloudflare").unwrap() < text.find("| Quad9").unwrap());
         assert!(text.contains("Fastest overall by Warden's score: Cloudflare."));
         // Bufferbloat.
@@ -1097,7 +1169,7 @@ mod tests {
         assert!(local
             .contains("The first hop (192.168.1.1, usually your router) answered the traceroute in 1 ms to 35 ms."));
         assert!(local.contains("Bufferbloat grade D:"));
-        assert!(local.contains("Checked: network adapters, traceroute first hop, bufferbloat test."));
+        assert!(local.contains("Checked: network adapters, connection check, traceroute first hop, bufferbloat test."));
         assert!(!local.contains("Not checked"));
         // ISP routing: jump from hop 2 to hop 4 carries through to the destination.
         let isp = section(&text, "## Signs of ISP routing problems");
@@ -1154,6 +1226,20 @@ mod tests {
         assert!(text.contains("Only 8 samples: too few to judge stability."));
     }
 
+    /// An echo without a reply takes up to 1 s, not 0.5 s: 120 of them can cover 120 s.
+    #[test]
+    fn time_covered_is_a_minimum_when_replies_are_late_or_missing() {
+        let text = |loss_pct: f64, max: f64| {
+            let stats = PingStats { avg: 12.0, min: 10.0, max, loss_pct, count: 120, ..Default::default() };
+            build(&ReportInput { ping: Some(PingInput { target: "1.1.1.1".into(), stats, running: true }), ..empty() })
+        };
+        let steady = text(0.0, 20.0);
+        assert!(steady.contains("one every 0.5 s, covering about the last 60 s"), "{steady}");
+        for t in [text(100.0, 0.0), text(5.0, 20.0), text(0.0, 900.0)] {
+            assert!(t.contains("one every 0.5 s or slower, covering at least the last 60 s"), "{t}");
+        }
+    }
+
     #[test]
     fn running_and_failed_sources_are_not_used() {
         let mut i = empty();
@@ -1166,7 +1252,7 @@ mod tests {
         assert!(text.contains("Not included: the DNS benchmark was still running when this report was generated."));
         assert!(text.contains("Not included: the bufferbloat test was still running"));
         assert!(text.contains("Not measured: the traceroute did not produce a result (could not resolve \"x\")."));
-        assert!(text.contains("Not checked: network adapters (not read), traceroute first hop (no traceroute)"));
+        assert!(text.contains("Not checked: network adapters (not read), connection check (no result), traceroute first hop (no traceroute)"));
     }
 
     #[test]
@@ -1254,7 +1340,70 @@ mod tests {
         assert!(!text.contains("half duplex"), "{text}");
         let text = build(&ReportInput { adapters: Source::Done(vec![]), ..empty() });
         assert!(text.contains("No active network adapter was identified."));
-        assert!(text.contains("No signs of local-network problems in the data collected."));
+        assert!(!text.contains("No signs of local-network problems"), "nothing was measured: {text}");
+        assert!(text.contains("network adapters (no active one)"));
+    }
+
+    /// The sections on the home network and the ISP agree with the connection check.
+    #[test]
+    fn the_sections_agree_with_the_connection_check() {
+        use crate::net_check::{fixture, CheckProgress};
+        let parts = |p: CheckProgress| {
+            let text = build(&ReportInput { conn: Source::Done(p), ..empty() });
+            let s = |h: &str| section(&text, h).to_string();
+            (s("## Signs of local-network problems"), s("## Signs of ISP routing problems"))
+        };
+        let lossy = |ms: f64| (0..120).map(|i| (i % 10 != 0).then_some(ms)).collect::<Vec<_>>();
+        // Healthy: checked, no signs.
+        let (local, isp) = parts(fixture(120, Some(1.0), 14.0, 0));
+        assert!(local.contains("No signs of local-network") && local.contains("Checked: connection check."), "{local}");
+        assert!(!isp.contains("Connection check:"), "{isp}");
+        // Loss from the router on.
+        let mut p = fixture(120, Some(1.0), 14.0, 0);
+        (p.router_samples, p.public_samples) = (lossy(1.0), lossy(14.0));
+        let (local, isp) = parts(p.clone());
+        assert!(local.contains("Connection check: Unsteady at your router: most likely your home network."), "{local}");
+        assert!(!local.contains("No signs") && !isp.contains("Connection check:"), "{local} {isp}");
+        // Loss only beyond the router.
+        p.router_samples = vec![Some(1.0); 120];
+        let (local, isp) = parts(p.clone());
+        assert!(local.contains("No signs of local-network problems"), "{local}");
+        assert!(isp.contains("Connection check: Steady to your router, unsteady beyond it"), "{isp}");
+        // Somewhere, but not known where: never "no signs".
+        p.home_router = Some(false);
+        let (local, _) = parts(p);
+        assert!(local.contains("can't tell where") && !local.contains("No signs"), "{local}");
+        // A check that can't judge the home network isn't counted as one.
+        let (local, _) = parts(fixture(10, Some(1.0), 14.0, 0));
+        assert!(local.contains("Not measured:") && local.contains("couldn't judge the home network"), "{local}");
+    }
+
+    #[test]
+    fn results_without_an_answer_arent_shown_as_fine() {
+        let tr = |hops: Vec<Hop>| TraceProgress { target: "d".into(), hops, finished: true, ..Default::default() };
+        // One hop answered: nothing to compare it with.
+        let i = ReportInput {
+            trace: Source::Done(tr(vec![hop(1, "", &[None; 3], false), hop(2, "a", &[Some(9.0); 3], false)])),
+            bloat: Source::Done(BloatInput {
+                progress: BloatProgress { finished: true, idle: Some(phase(12.0)), ..Default::default() },
+                ping_target: "1.1.1.1".into(),
+                settings: None,
+            }),
+            ..empty()
+        };
+        let text = build(&i);
+        assert!(text.contains("Too few hops answered to judge the route."), "{text}");
+        assert!(!text.contains("No large latency jumps") && !text.contains("No signs of local-network"), "{text}");
+        assert!(
+            text.contains("traceroute first hop (no answer), latency under load (the bufferbloat test gave no grade)")
+        );
+        // Behind a VPN the first hop isn't called the router.
+        let mut p = crate::net_check::fixture(120, Some(20.0), 40.0, 0);
+        p.home_router = Some(false);
+        let hops = vec![hop(1, "10.8.0.1", &[Some(40.0), Some(90.0), Some(41.0)], false)];
+        let text = build(&ReportInput { trace: Source::Done(tr(hops)), conn: Source::Done(p), ..empty() });
+        assert!(!text.contains("usually your router"), "{text}");
+        assert!(text.contains("traceroute first hop (not confirmed as your router)"), "{text}");
     }
 
     /// Prints the synthetic full and empty reports for review:

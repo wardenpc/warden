@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -116,6 +116,9 @@ struct HistoryFile {
     /// Exists but couldn't be read (e.g. locked): never saved over.
     #[serde(skip)]
     unreadable: bool,
+    /// The file was damaged and a copy of it was kept: this is a new one.
+    #[serde(skip)]
+    restarted: bool,
     next_id: u64,
     /// Oldest first (append order).
     entries: Vec<StoredEntry>,
@@ -162,10 +165,6 @@ fn with_lock<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 fn history_path() -> PathBuf {
     util::data_dir().join("history.json")
 }
@@ -184,9 +183,14 @@ fn dns_backup_path() -> PathBuf {
 /// - Missing => empty.
 /// - Corrupt => a timestamped `history.corrupt-<unix>.json` copy is kept
 ///   (never overwriting an earlier copy) and an empty history is returned.
+///   If no copy could be kept, the file is left alone (saves refused).
 /// - Written by a newer Warden => read-only (saves refused), even if this
 ///   version can't parse all of it.
 fn load_from(path: &Path) -> HistoryFile {
+    let damaged = |bytes: &[u8]| {
+        let kept = crate::backup::preserve_damaged_once(path, bytes);
+        HistoryFile { restarted: kept, unreadable: !kept, ..HistoryFile::default() }
+    };
     let bytes = match crate::safe_fs::read_data_file(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HistoryFile::default(),
@@ -194,12 +198,9 @@ fn load_from(path: &Path) -> HistoryFile {
         // the real one (same rule as backup.json).
         Err(_) => return HistoryFile { unreadable: true, ..HistoryFile::default() },
     };
-    let text = match String::from_utf8(bytes) {
+    let text = match String::from_utf8(bytes.clone()) {
         Ok(t) => crate::backup::strip_bom(t),
-        Err(e) => {
-            crate::backup::preserve_damaged_once(path, e.as_bytes());
-            return HistoryFile::default();
-        }
+        Err(e) => return damaged(e.as_bytes()),
     };
     if text.trim().is_empty() {
         return HistoryFile::default();
@@ -216,11 +217,13 @@ fn load_from(path: &Path) -> HistoryFile {
             h
         }
         Err(_) if newer => HistoryFile { read_only: true, ..HistoryFile::default() },
-        Err(_) => {
-            crate::backup::preserve_damaged_once(path, text.as_bytes());
-            HistoryFile::default()
-        }
+        Err(_) => damaged(&bytes),
     }
+}
+
+/// Was the History file damaged (a new one is started)? For the notice at start.
+pub fn restarted() -> bool {
+    with_lock(|| load_from(&history_path())).restarted
 }
 
 /// Atomic write: temp file in the same directory, then rename over.
@@ -301,7 +304,12 @@ fn push_applied(
         note: None,
         restored_at: None,
     });
-    // Trim: drop the oldest finished entries first, never active ones.
+    trim(h);
+    id
+}
+
+/// Drop the oldest finished entries past the limit, never active ones.
+fn trim(h: &mut HistoryFile) {
     while h.entries.len() > MAX_ENTRIES {
         match h.entries.iter().position(|e| !is_active(e.status)) {
             Some(i) => {
@@ -310,7 +318,6 @@ fn push_applied(
             None => break,
         }
     }
-    id
 }
 
 /// Pure: apply a restore result to the newest active entry for the target.
@@ -354,7 +361,7 @@ pub(crate) fn record_applied(
         let mut h = load_from(&path);
         let id = push_applied(
             &mut h,
-            now_unix(),
+            crate::util::now(),
             kind,
             target_id,
             name,
@@ -386,7 +393,7 @@ pub(crate) fn record_restore(kind: ChangeKind, target_id: &str, result: &Result<
         let path = history_path();
         let mut h = load_from(&path);
         let before = h.clone();
-        apply_restore(&mut h, now_unix(), kind, target_id, result);
+        apply_restore(&mut h, crate::util::now(), kind, target_id, result);
         if h != before {
             let _ = save_to(&path, &h);
         }
@@ -395,6 +402,16 @@ pub(crate) fn record_restore(kind: ChangeKind, target_id: &str, result: &Result<
 
 /// Description of the entries the clean migration records (`crate::legacy`).
 const MIGRATION_DESCRIPTION: &str = "Change made by an older version of Warden, checked when updating.";
+
+/// Description of the entries that only tell something ([`record_note`]).
+const NOTE_DESCRIPTION: &str = "A note from Warden, not a change.";
+
+impl HistoryEntry {
+    /// Tells something and changed nothing itself.
+    pub fn is_note(&self) -> bool {
+        self.description == NOTE_DESCRIPTION
+    }
+}
 
 /// Pure: append a finished entry (never restorable) with `status` and `note`.
 /// With `supersede_until`, active entries for the same target made at or
@@ -408,6 +425,7 @@ fn push_finished(
     kind: ChangeKind,
     target_id: &str,
     name: &str,
+    description: &str,
     original: &str,
     new_value: &str,
     status: HistoryStatus,
@@ -440,7 +458,7 @@ fn push_finished(
         kind,
         target_id: target_id.to_string(),
         name: name.to_string(),
-        description: MIGRATION_DESCRIPTION.to_string(),
+        description: description.to_string(),
         original: original.to_string(),
         new_value: new_value.to_string(),
         admin: false,
@@ -449,14 +467,7 @@ fn push_finished(
         note: (!note.is_empty()).then(|| note.to_string()),
         restored_at: (status == StoredStatus::Restored).then_some(now),
     });
-    while h.entries.len() > MAX_ENTRIES {
-        match h.entries.iter().position(|e| !is_active(e.status)) {
-            Some(i) => {
-                h.entries.remove(i);
-            }
-            None => break,
-        }
-    }
+    trim(h);
     id
 }
 
@@ -475,7 +486,8 @@ pub(crate) fn record_note(kind: ChangeKind, target_id: &str, name: &str, note: &
     with_lock(|| {
         let path = history_path();
         let mut h = load_from(&path);
-        push_finished(&mut h, now_unix(), kind, target_id, name, "", "", HistoryStatus::Inactive, note, None);
+        let (now, status) = (crate::util::now(), HistoryStatus::Inactive);
+        push_finished(&mut h, now, kind, target_id, name, NOTE_DESCRIPTION, "", "", status, note, None);
         let _ = save_to(&path, &h);
     })
 }
@@ -503,10 +515,11 @@ pub(crate) fn record_migration(
         let new_value = if status == HistoryStatus::Restored { result } else { "" };
         push_finished(
             &mut h,
-            now_unix(),
+            crate::util::now(),
             kind,
             target_id,
             name,
+            MIGRATION_DESCRIPTION,
             original,
             new_value,
             status,
@@ -625,7 +638,7 @@ fn effective(e: &StoredEntry, state: &BackupState) -> HistoryEntry {
     } else if is_active(e.status) && crate::display_modes::is_history_id(&e.target_id) {
         note = Some(note.unwrap_or_else(|| "Change it back on Gaming & Display > Resolution.".into()));
     } else if is_active(e.status) && crate::debloat::is_app_id(&e.target_id) {
-        note = Some(note.unwrap_or_else(|| "Reinstall it from the Microsoft Store to get it back.".into()));
+        note = Some(note.unwrap_or_else(|| crate::debloat::app_back(&e.target_id).into()));
     } else if is_active(e.status) && e.restorable && state.blocked.is_some() {
         // Not "no longer present": the backup can't be read whole. The entry
         // stays as it is; Restore is offered and refuses with the reason.
@@ -708,12 +721,35 @@ fn dispatch_revert(e: &HistoryEntry) -> Result<(), String> {
     }
 }
 
-/// Undo every entry still Applied & restorable. (label, result) per entry.
+/// How one undo of several went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Undo {
+    Restored,
+    /// Left as it is on purpose (changed since Warden set it, or gone from
+    /// this PC): Warden holds nothing of it any more.
+    Left(String),
+    Failed(String),
+}
+
+impl Undo {
+    /// `held`: does Warden still hold the original afterwards?
+    pub fn from_result(r: Result<(), String>, held: impl FnOnce() -> bool) -> Undo {
+        match r {
+            Ok(()) => Undo::Restored,
+            // An older record Warden can't check: the original isn't back,
+            // and the user has to look at the setting.
+            Err(e) if held() || e.contains(crate::legacy::SET_ASIDE) => Undo::Failed(e),
+            Err(e) => Undo::Left(e),
+        }
+    }
+}
+
+/// Undo every entry still Applied & restorable. (label, outcome) per entry.
 /// A backup that can't be read whole stops it with one error, never an empty
 /// "nothing to restore".
-pub fn revert_all() -> Vec<(String, Result<(), String>)> {
+pub fn revert_all() -> Vec<(String, Undo)> {
     if let Some(reason) = crate::backup::restores_blocked() {
-        return vec![("Warden's backup".into(), Err(reason))];
+        return vec![("Warden's backup".into(), Undo::Failed(reason))];
     }
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -722,7 +758,10 @@ pub fn revert_all() -> Vec<(String, Result<(), String>)> {
         if !seen.insert((StoredKind::from(e.kind), e.target_id.to_lowercase())) {
             continue;
         }
-        let r = dispatch_revert(&e);
+        let kind = StoredKind::from(e.kind);
+        let r = Undo::from_result(dispatch_revert(&e), || {
+            crate::backup::restores_blocked().is_some() || BackupState::read().has(kind, &e.target_id)
+        });
         out.push((e.name.clone(), r));
     }
     out
@@ -791,7 +830,7 @@ fn has_repeated_keys(text: &str) -> bool {
 /// and a suggested file name; the caller asks where to save it.
 pub fn export_document() -> Result<(String, String), String> {
     let h = with_lock(|| load_from(&history_path()));
-    let t = local_time();
+    let t = crate::civil::local_now();
     let read_json = |p: PathBuf| -> serde_json::Value {
         match std::fs::read_to_string(&p) {
             // A key twice in one object would collapse to one value as JSON,
@@ -804,9 +843,9 @@ pub fn export_document() -> Result<(String, String), String> {
     let mut doc = serde_json::json!({
         "generated_at": format!(
             "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-            t.year, t.month, t.day, t.hour, t.minute, t.second
+            t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
         ),
-        "generated_at_unix": now_unix(),
+        "generated_at_unix": crate::util::now(),
         "app": "Warden",
         "version": env!("CARGO_PKG_VERSION"),
         "note": "Personal details are replaced: the user profile folder by %USERPROFILE%, GUIDs by {guid-N} \
@@ -822,7 +861,7 @@ pub fn export_document() -> Result<(String, String), String> {
     let json = serde_json::to_string_pretty(&doc).map_err(|e| format!("Could not encode export: {e}"))?;
     let name = format!(
         "Warden-history-{:04}{:02}{:02}-{:02}{:02}{:02}.json",
-        t.year, t.month, t.day, t.hour, t.minute, t.second
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
     );
     Ok((json, name))
 }
@@ -845,10 +884,18 @@ fn redact_value(v: &mut serde_json::Value, profile: Option<&str>, guids: &mut Ve
 
 /// Pure (tested): one string with personal details replaced.
 fn redact_text(s: &str, profile: Option<&str>, guids: &mut Vec<String>) -> String {
+    // A display's device path names the monitor and where it's plugged in.
+    if crate::display_modes::is_history_id(s) {
+        return format!("{}(this display)", crate::display_modes::HISTORY_PREFIX);
+    }
     let mut s = s.to_string();
-    // 1. This user's profile folder, any case.
+    // 1. This user's profile folder, any case. A damaged backup is exported as
+    // its text, where JSON writes each backslash twice (four times in a record
+    // kept as text inside it).
     if let Some(p) = profile.map(|p| p.trim_end_matches('\\')).filter(|p| p.len() > 3) {
-        s = replace_ci(&s, p, "%USERPROFILE%");
+        for n in [4, 2, 1] {
+            s = replace_ci(&s, &p.replace('\\', &"\\".repeat(n)), "%USERPROFILE%");
+        }
     }
     // 2. Any other "\Users\<name>\" folder (another account, a short path).
     s = replace_users_segment(&s);
@@ -876,7 +923,9 @@ fn replace_users_segment(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while let Some(pos) = lower[i..].find("\\users\\") {
-        let name_start = i + pos + "\\users\\".len();
+        let after = i + pos + "\\users\\".len();
+        // JSON text: more backslashes before the name (see `redact_text`).
+        let name_start = after + (s[after..].len() - s[after..].trim_start_matches('\\').len());
         let name_len = s[name_start..].find(['\\', '"', '/']).unwrap_or(s.len() - name_start);
         let name = &s[name_start..name_start + name_len];
         out.push_str(&s[i..name_start]);
@@ -934,7 +983,11 @@ pub fn backup_info() -> Vec<(String, String)> {
         let reg_values: usize = b.tweaks.values().map(Vec::len).sum();
         rows.push((
             "  Tweaks backed up".into(),
-            format!("{} tweak(s), {} registry value(s)", b.tweaks.len(), reg_values),
+            format!(
+                "{}, {}",
+                crate::util::count(b.tweaks.len(), "tweak", "tweaks"),
+                crate::util::count(reg_values, "registry value", "registry values")
+            ),
         ));
         rows.push(("  Game priorities".into(), b.priority.entries.len().to_string()));
         rows.push(("  Startup switches backed up".into(), crate::startup::backed_up_ids(&b).len().to_string()));
@@ -985,7 +1038,7 @@ fn file_summary(p: &Path) -> String {
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| format_local_unix(d.as_secs()))
+                .map(|d| crate::civil::local_stamp(d.as_secs()))
                 .unwrap_or_else(|| "unknown".into());
             format!("{} ({} bytes, modified {modified})", p.display(), m.len())
         }
@@ -997,115 +1050,20 @@ fn file_summary(p: &Path) -> String {
 // Time / folders (no chrono)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Civil {
-    year: i64,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-}
-
-fn from_systemtime(st: &windows_sys::Win32::Foundation::SYSTEMTIME) -> Civil {
-    Civil {
-        year: st.wYear as i64,
-        month: st.wMonth as u32,
-        day: st.wDay as u32,
-        hour: st.wHour as u32,
-        minute: st.wMinute as u32,
-        second: st.wSecond as u32,
-    }
-}
-
-fn local_time() -> Civil {
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: plain out-struct.
-    let st = unsafe {
-        let mut st = std::mem::zeroed();
-        GetLocalTime(&mut st);
-        st
-    };
-    from_systemtime(&st)
-}
-
-/// Current local-time offset from UTC in seconds (rounded to 15 minutes).
-fn utc_offset_secs() -> i64 {
-    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-    // SAFETY: plain out-structs.
-    let (l, u) = unsafe {
-        let mut l = std::mem::zeroed();
-        let mut u = std::mem::zeroed();
-        GetLocalTime(&mut l);
-        GetSystemTime(&mut u);
-        (from_systemtime(&l), from_systemtime(&u))
-    };
-    let diff = civil_to_unix(&l) - civil_to_unix(&u);
-    (diff as f64 / 900.0).round() as i64 * 900
-}
-
-/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant).
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = m as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-fn civil_to_unix(c: &Civil) -> i64 {
-    days_from_civil(c.year, c.month, c.day) * 86_400 + c.hour as i64 * 3600 + c.minute as i64 * 60 + c.second as i64
-}
-
-fn civil_from_unix(secs: i64) -> Civil {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
-    Civil {
-        year: y,
-        month: m,
-        day: d,
-        hour: (rem / 3600) as u32,
-        minute: (rem % 3600 / 60) as u32,
-        second: (rem % 60) as u32,
-    }
-}
-
-/// "YYYY-MM-DD HH:MM" in local time (uses today's UTC offset).
 /// Unix seconds from an ISO 8601 UTC time ("2026-12-04T04:15:18.51Z", as the event log writes it).
 pub(crate) fn unix_from_iso_utc(s: &str) -> Option<u64> {
     let n = |a: usize, b: usize| s.get(a..b)?.parse::<u32>().ok();
-    let c = Civil {
-        year: n(0, 4)? as i64,
-        month: n(5, 7)?,
-        day: n(8, 10)?,
-        hour: n(11, 13)?,
-        minute: n(14, 16)?,
-        second: n(17, 19)?,
-    };
+    let days = crate::civil::to_days(n(0, 4)?.into(), n(5, 7)?, n(8, 10)?);
+    let secs = i64::from(n(11, 13)?) * 3600 + i64::from(n(14, 16)?) * 60 + i64::from(n(17, 19)?);
     (s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(10) == Some(&b'T'))
-        .then(|| civil_to_unix(&c))
+        .then_some(days * 86_400 + secs)
         .and_then(|u| u64::try_from(u).ok())
-}
-
-pub(crate) fn format_local_unix(secs: u64) -> String {
-    let c = civil_from_unix(secs as i64 + utc_offset_secs());
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", c.year, c.month, c.day, c.hour, c.minute)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::proptest_dir as temp_dir;
 
     #[test]
     fn repeated_keys_are_found_at_any_depth() {
@@ -1140,6 +1098,24 @@ mod tests {
         assert_eq!(r("Game Mode on (value 1)", &mut g), "Game Mode on (value 1)");
     }
 
+    /// A damaged backup is exported as its text, with JSON's doubled backslashes.
+    #[test]
+    fn export_of_a_damaged_backup_hides_the_user_name() {
+        let inner = serde_json::json!({ "path": r"C:\Users\Jane\c.exe" }).to_string();
+        let whole = serde_json::json!({
+            r"C:\Users\Jane\a.exe": [r"D:\Users\Other\b.exe", r"C:\Users\Public\d.exe", inner]
+        })
+        .to_string();
+        let damaged = &whole[..whole.len() - 1];
+        assert!(serde_json::from_str::<serde_json::Value>(damaged).is_err());
+        let mut v = serde_json::Value::String(damaged.into());
+        redact_value(&mut v, Some(r"C:\Users\Jane"), &mut Vec::new());
+        let text = v.as_str().unwrap();
+        assert!(!text.contains("Jane") && !text.contains("Other"), "{text}");
+        assert_eq!(text.matches("%USERPROFILE%").count(), 2, "{text}");
+        assert!(text.contains(r"D:\\Users\\(user)\\b.exe") && text.contains(r"C:\\Users\\Public\\d.exe"), "{text}");
+    }
+
     #[test]
     fn export_redacts_keys_and_nested_values() {
         let mut v = serde_json::json!({
@@ -1149,16 +1125,6 @@ mod tests {
         let text = v.to_string();
         assert!(!text.contains("Jane") && !text.contains("10.0.0.2"), "{text}");
         assert!(text.contains("%USERPROFILE%") && text.contains("(local address)"));
-    }
-
-    fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "warden-history-test-{tag}-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&d).unwrap();
-        d
     }
 
     fn sample(h: &mut HistoryFile, kind: ChangeKind, target: &str) -> u64 {
@@ -1181,7 +1147,6 @@ mod tests {
         assert_eq!(back, HistoryFile { version: HISTORY_VERSION, ..h.clone() });
         assert_eq!(back.entries[1].status, StoredStatus::Restored);
         assert_eq!(back.entries[1].restored_at, Some(200));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1193,7 +1158,6 @@ mod tests {
         let path = dir.join("history.json");
         std::fs::write(&path, r#"{"entries":[{"id":7}]}"#).unwrap();
         assert_eq!(load_from(&path).next_id, 8, "id counter repaired");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1204,7 +1168,7 @@ mod tests {
         let h = load_from(&path);
         assert!(h.entries.is_empty());
         let _ = load_from(&path);
-        let copies: Vec<_> = std::fs::read_dir(&dir)
+        let copies: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("history.corrupt-"))
@@ -1225,13 +1189,12 @@ mod tests {
         let bom = dir.join("bom.json");
         std::fs::write(&bom, "\u{FEFF}{\"next_id\":1,\"entries\":[]}").unwrap();
         let _ = load_from(&bom);
-        let n = std::fs::read_dir(&dir)
+        let n = std::fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("bom.corrupt-"))
             .count();
         assert_eq!(n, 0);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1262,8 +1225,7 @@ mod tests {
             assert!(save_to(&path, &h).is_err());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no corrupt copies for newer files");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "no corrupt copies for newer files");
     }
 
     #[test]
@@ -1331,6 +1293,18 @@ mod tests {
         assert!(e.note.as_deref().unwrap_or("").contains("Microsoft Store"));
     }
 
+    #[test]
+    fn a_retired_app_isnt_said_to_be_in_the_store() {
+        let note = |id: &str| {
+            let e = StoredEntry { target_id: id.into(), status: StoredStatus::Applied, ..Default::default() };
+            effective(&e, &BackupState::default()).note.unwrap()
+        };
+        assert!(note("app_news").contains("Reinstall it from the Microsoft Store"));
+        for id in ["app_cortana", "app_skype"] {
+            assert_eq!(note(id), "Microsoft has retired this app, so it can't be reinstalled.");
+        }
+    }
+
     /// A backup that can't be read whole is not "no longer present": the
     /// entry stays Applied and Restore is offered, so it can say why.
     #[test]
@@ -1365,7 +1339,7 @@ mod tests {
         assert!(err.contains("damaged"), "{err}");
         let all = revert_all();
         assert_eq!(all.len(), 1);
-        assert!(all[0].1.as_ref().unwrap_err().contains("damaged"), "{all:?}");
+        assert!(matches!(&all[0].1, Undo::Failed(e) if e.contains("damaged")), "{all:?}");
         assert_eq!(std::fs::read_to_string(crate::backup::machine_file_path()).unwrap(), cut);
     }
 
@@ -1384,15 +1358,6 @@ mod tests {
         assert_eq!(l[1].status, HistoryStatus::Applied);
         assert!(l[1].restorable);
         assert!(can_revert(&l[1]) && !can_revert(&l[0]));
-    }
-
-    #[test]
-    fn civil_time_math() {
-        let c = civil_from_unix(1_700_000_000);
-        assert_eq!((c.year, c.month, c.day, c.hour, c.minute, c.second), (2023, 11, 14, 22, 13, 20));
-        assert_eq!(civil_to_unix(&c), 1_700_000_000);
-        let leap = civil_from_unix(days_from_civil(2024, 2, 29) * 86_400);
-        assert_eq!((leap.year, leap.month, leap.day), (2024, 2, 29));
     }
 }
 

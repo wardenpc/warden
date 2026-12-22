@@ -117,6 +117,12 @@ pub struct Finding {
 /// Rates closer than this are treated as the same (59.94 vs 60, 239.76 vs 240).
 pub const REFRESH_TOLERANCE_HZ: f64 = 1.0;
 
+/// Shows the same picture as another monitor (Windows' Duplicate): both then
+/// have the same device name and share one mode.
+pub fn duplicated(m: &Monitor, all: &[Monitor]) -> bool {
+    !m.device_name.is_empty() && all.iter().filter(|o| o.device_name.eq_ignore_ascii_case(&m.device_name)).count() > 1
+}
+
 /// Human name for a monitor: EDID name, else manufacturer + model, else device.
 pub fn monitor_label(m: &Monitor) -> String {
     if let Some(n) = m.friendly_name.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -212,6 +218,19 @@ pub fn manufacturer_name(pnp: &str) -> String {
         _ => return pnp.to_string(),
     };
     name.to_string()
+}
+
+/// HDR from the bits of DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO (before Windows
+/// 11 24H2). wingdi.h: bit 0 "a type of advanced color is supported", bit 1 "a
+/// type of advanced color is enabled", bit 2 "wide color gamut is enabled".
+/// With bit 2 it can be Auto Color Management on an SDR display, so HDR is unknown.
+fn classic_hdr(v: u32) -> FeatureState {
+    match (v & 0b001 != 0, v & 0b010 != 0, v & 0b100 != 0) {
+        (false, _, _) => FeatureState::NotSupported,
+        (true, _, true) => FeatureState::Unknown,
+        (true, true, false) => FeatureState::On,
+        (true, false, false) => FeatureState::Off,
+    }
 }
 
 /// Label for a DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY value.
@@ -373,7 +392,11 @@ fn refresh_finding(i: usize, m: &Monitor) -> Finding {
         Some(i),
         Level::Optimal,
         "Running at the highest refresh rate",
-        format!("Windows is using {}, the highest rate this display offers.", fmt_hz(cur)),
+        format!(
+            "Windows is using {}, the highest rate this display offers on this connection. If it's sold as faster, \
+             another input (often DisplayPort) or an overclock option in its own menu may unlock more.",
+            fmt_hz(cur)
+        ),
         None,
     )
 }
@@ -598,7 +621,6 @@ pub fn collect() -> DisplayReport {
     imp::collect()
 }
 
-#[cfg(windows)]
 mod imp {
     use super::*;
     use std::collections::HashMap;
@@ -669,10 +691,6 @@ mod imp {
     fn wide_to_string(buf: &[u16]) -> String {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         String::from_utf16_lossy(&buf[..end]).trim().to_string()
-    }
-
-    fn to_wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
     fn short(dev: &str) -> &str {
@@ -807,7 +825,7 @@ mod imp {
     }
 
     fn read_devmodes(device: &str) -> Devmodes {
-        let wide = to_wide(device);
+        let wide = crate::util::wide(device);
         let read = |index: u32| -> Option<DEVMODEW> {
             // SAFETY: zeroed DEVMODEW with dmSize set, as documented; read-only query.
             let mut dm: DEVMODEW = unsafe { zeroed() };
@@ -1000,13 +1018,7 @@ mod imp {
                 Ok(c) => {
                     // SAFETY: reading the plain u32 arm of the bitfield union.
                     let v = unsafe { c.Anonymous.value };
-                    let supported = v & 0b01 != 0;
-                    let enabled = v & 0b10 != 0;
-                    m.hdr = match (supported, enabled) {
-                        (true, true) => FeatureState::On,
-                        (true, false) => FeatureState::Off,
-                        (false, _) => FeatureState::NotSupported,
-                    };
+                    m.hdr = classic_hdr(v);
                     if c.bitsPerColorChannel > 0 {
                         m.bits_per_color = Some(c.bitsPerColorChannel);
                     }
@@ -1033,17 +1045,6 @@ mod imp {
 
         m.vrr = FeatureState::Unknown; // no documented, reliable per-monitor source
         m
-    }
-}
-
-#[cfg(not(windows))]
-mod imp {
-    use super::*;
-    pub fn collect() -> DisplayReport {
-        DisplayReport {
-            errors: vec!["Display diagnostics are only available on Windows.".into()],
-            ..Default::default()
-        }
     }
 }
 
@@ -1201,6 +1202,14 @@ mod tests {
         let r = get(&f, "resolution", Some(0));
         assert_eq!(r.level, Level::Informational);
         assert_eq!(r.title, "Running above native resolution");
+    }
+
+    #[test]
+    fn auto_color_management_is_not_called_hdr() {
+        assert_eq!(classic_hdr(0b000), FeatureState::NotSupported);
+        assert_eq!(classic_hdr(0b001), FeatureState::Off);
+        assert_eq!(classic_hdr(0b011), FeatureState::On);
+        assert_eq!(classic_hdr(0b111), FeatureState::Unknown, "wide colour: may be an SDR display");
     }
 
     #[test]

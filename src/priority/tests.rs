@@ -873,3 +873,12 @@ fn the_anti_cheat_note_reassures_without_promising() {
         assert!(!n.contains(promise), "no promise: {promise}");
     }
 }
+
+/// Records that can't be read are an error, never an empty list.
+#[test]
+fn unreadable_records_are_not_an_empty_list() {
+    let reg = MemRegistry::default();
+    assert!(list_from(Default::default(), &reg).unwrap().is_empty());
+    let b = crate::backup::Backup { machine_blocked: Some("damaged".into()), ..Default::default() };
+    assert_eq!(list_from(b, &reg).unwrap_err(), "damaged");
+}

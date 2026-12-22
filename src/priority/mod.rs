@@ -588,11 +588,20 @@ fn require_admin() -> Result<(), String> {
 
 /// Entries with their live state. Read-only; works without admin.
 pub fn list_entries() -> Vec<Listed> {
-    locked(|| {
-        let b = crate::backup::Backup::load();
-        let mut mem = ReadOnlyStore(b.priority);
-        list(&reg::WinRegistry, &mut mem).unwrap_or_default()
-    })
+    list_checked().unwrap_or_default()
+}
+
+/// [`list_entries`], or why Warden's records can't be read (an empty list
+/// would then look like no games).
+pub fn list_checked() -> Result<Vec<Listed>, String> {
+    locked(|| list_from(crate::backup::Backup::load(), &reg::WinRegistry))
+}
+
+fn list_from(b: crate::backup::Backup, reg: &impl Registry) -> Result<Vec<Listed>, String> {
+    match b.machine_blocked {
+        Some(why) => Err(why),
+        None => list(reg, &mut ReadOnlyStore(b.priority)),
+    }
 }
 
 struct ReadOnlyStore(Book);
@@ -862,7 +871,7 @@ fn free_copy_name(path: &std::path::Path) -> std::path::PathBuf {
     if !first.exists() {
         return first;
     }
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = crate::util::now();
     (0..1000u32)
         .map(|n| {
             path.with_file_name(if n == 0 {

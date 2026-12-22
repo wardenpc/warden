@@ -698,7 +698,7 @@ fn drift_reapply(log: &mut Log) {
     let windows = RegValue::Dword(if start == Ok(Some(RegValue::Dword(10))) { 20 } else { 10 });
     let r = backup::write_value("HKLM", PATH, NAME, &windows);
     log.check(r.is_ok(), &format!("harness: a later change writes {windows:?}"), r.err().unwrap_or_default());
-    let observed = crate::drift::observe();
+    let observed: Vec<_> = crate::drift::observe().into_iter().map(|(id, s, _)| (id, s)).collect();
     let seen = observed.iter().find(|(i, _)| i == ID).map(|(_, s)| *s);
     log.check(seen.is_some_and(|s| s != Status::Applied), "drift check sees it no longer holds", format!("{seen:?}"));
     let (report, _) = crate::drift::evaluate(None, &crate::drift::read_env(), &observed, 0);
@@ -826,6 +826,11 @@ fn dns(log: &mut Log) {
     let live = net_dns::current_dns();
     log.check(live.iter().any(|s| s == "1.1.1.1"), "Windows reports 1.1.1.1 in use", format!("{live:?}"));
     log.check(net_dns::has_dns_backup(), "backup of original DNS written", "");
+    // A choice without IPv6 servers mustn't leave Cloudflare's IPv6 ones.
+    let r = net_dns::apply_dns(&["8.26.56.26".to_string()], &[]);
+    log.check(r.is_ok(), "switch to an IPv4-only choice", r.as_ref().err().cloned().unwrap_or_default());
+    let left: Vec<_> = dns_snapshot().into_iter().filter(|(_, v)| v.contains(&v6[0])).collect();
+    log.check(left.is_empty(), "no IPv6 server of the earlier choice left", format!("{left:?}"));
     let r = net_dns::restore_dns();
     log.check(r.is_ok(), "restore", r.as_ref().err().cloned().unwrap_or_default());
     let end = dns_snapshot();

@@ -8,7 +8,7 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
 Write-Host "Warden $version"
 
 $env:Path = "$env:USERPROFILE\.cargo\bin;" + $env:Path
-cargo build --release
+cargo build --release --locked
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 $iscc = @(

@@ -10,9 +10,9 @@
 //! Windows may otherwise pick the built-in one. The program is never opened,
 //! run or inspected: the user picks the file, Warden writes its path.
 //!
-//! Backup: an ordinary registry entry under the id `gpu_pref:<path>`, so
-//! Revert, Revert All, History and older Warden versions restore it with the
-//! existing registry code.
+//! Backup: an ordinary registry entry under the id `gpu_pref:<path>`. Undoing
+//! it ([`unset`]) puts back only this one setting: other settings in the
+//! string, and a preference chosen in Windows since, are kept.
 
 use crate::backup::{Backup, RegValue};
 
@@ -95,6 +95,9 @@ pub fn set(
         return Ok(None);
     }
     let id = id_for(path);
+    // A choice made in Windows since Warden's last change is the one to go
+    // back to, not the older one.
+    b.drop_changed_since_write(&id, |_, _, _| true, |_, _, _| Ok(current_v.clone()));
     let had = b.has(&id);
     b.record_with(&id, &[("HKCU", KEY, path)], |_, _, _| Ok(current_v.clone()))?;
     save(b)?;
@@ -120,10 +123,15 @@ pub fn set(
             Err(r) => format!("{e}. Putting it back also failed ({r}); Revert will try again."),
         });
     }
+    // What Warden wrote (best effort, as for every registry change).
+    b.note_written(&id, &[("HKCU", KEY, path, &RegValue::Sz(new.clone()))]);
+    let _ = save(b);
     let show = |s: Option<&str>| match s.and_then(|s| crate::tweaks::kv_get(s, "GpuPreference")) {
         Some("1") => "Power saving",
         Some("2") => "High performance",
-        _ => "Let Windows decide",
+        None | Some("0") => "Let Windows decide",
+        // For example one particular graphics card (Windows 11).
+        Some(_) => "Another choice",
     };
     Ok(Some((
         format!("Graphics preference: {}", show(current.as_deref())),
@@ -131,17 +139,79 @@ pub fn set(
     )))
 }
 
-/// Programs Warden set a preference for (from the backup).
-pub fn owned(b: &Backup) -> Vec<String> {
-    let mut v: Vec<String> = b.tweaks.keys().filter_map(|id| path_of(id).map(str::to_string)).collect();
-    v.sort_by_key(|p| p.to_ascii_lowercase());
+/// Undo [`set`] for `path`: the preference goes back to what it was, unless
+/// another one was chosen since.
+pub fn unset(
+    reg: &mut impl Reg,
+    b: &mut Backup,
+    path: &str,
+    mut save: impl FnMut(&Backup) -> Result<(), String>,
+) -> Result<(), String> {
+    use crate::tweaks::{entry_revert_plan, WindowedRevert};
+    let id = id_for(path);
+    let Some(entry) = b.tweaks.get(&id).and_then(|v| v.first()).cloned() else {
+        return Err("No Warden backup for this tweak (it wasn't changed by Warden)".into());
+    };
+    let original = as_text(entry.original.as_ref())?;
+    let current = as_text(reg.read(path)?.as_ref())?;
+    let plan = entry_revert_plan("GpuPreference", HIGH, original.as_deref(), current.as_deref());
+    let put_back = match &plan {
+        WindowedRevert::Exact => Some(original),
+        WindowedRevert::Merge(v) => Some(v.clone()),
+        WindowedRevert::ChangedOutside => None,
+    };
+    match put_back {
+        Some(Some(s)) => reg.write(path, &RegValue::Sz(s))?,
+        Some(None) => reg.delete(path)?,
+        None => {}
+    }
+    b.tweaks.remove(&id);
+    save(b)?;
+    match plan {
+        WindowedRevert::ChangedOutside => Err(crate::tweaks::CHANGED_OUTSIDE.into()),
+        _ => Ok(()),
+    }
+}
+
+/// What Windows has now for a program Warden set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    High,
+    /// Another preference, or none.
+    Changed,
+    Unreadable,
+}
+
+/// Programs Warden set a preference for (from the backup), with what Windows
+/// has for each now.
+pub fn owned(reg: &mut impl Reg, b: &Backup) -> Vec<(String, Now)> {
+    let mut v: Vec<(String, Now)> = b
+        .tweaks
+        .keys()
+        .filter_map(|id| path_of(id))
+        .map(|p| {
+            let now = match reg.read(p).and_then(|v| as_text(v.as_ref())) {
+                Ok(s) if is_high(s.as_deref()) => Now::High,
+                Ok(_) => Now::Changed,
+                Err(_) => Now::Unreadable,
+            };
+            (p.to_string(), now)
+        })
+        .collect();
+    v.sort_by_key(|(p, _)| p.to_ascii_lowercase());
     v
 }
 
-/// Apply for real: backup.json, the registry and History.
-pub fn apply(path: &str) -> Result<(), String> {
+/// Apply for real: backup.json, the registry and History. False when it was
+/// already set and nothing was changed.
+pub fn apply(path: &str) -> Result<bool, String> {
+    // The preference is per user: it would go to the wrong account.
+    if crate::util::runs_as_other_account() {
+        return Err(crate::util::OTHER_ACCOUNT.into());
+    }
     let mut b = Backup::load();
     let change = set(&mut WinReg, &mut b, path, |b| b.save())?;
+    let changed = change.is_some();
     if let Some((orig, new)) = change {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         crate::history::record_applied(
@@ -155,7 +225,7 @@ pub fn apply(path: &str) -> Result<(), String> {
             true,
         );
     }
-    Ok(())
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -209,21 +279,96 @@ mod tests {
     }
 
     #[test]
-    fn set_then_revert_through_the_ordinary_registry_restore() {
+    fn set_then_undo_puts_the_original_string_back() {
         let mut m = Map::default();
         m.v.insert(EXE.into(), RegValue::Sz("SwapEffectUpgradeEnable=1;".into()));
         let mut b = Backup::default();
         let (o, n) = set(&mut m, &mut b, EXE, ok).unwrap().unwrap();
         assert_eq!(o, "Graphics preference: Let Windows decide");
         assert_eq!(n, "Graphics preference: High performance");
-        assert_eq!(owned(&b), vec![EXE.to_string()]);
+        assert_eq!(owned(&mut m, &b), vec![(EXE.to_string(), Now::High)]);
         assert_eq!(set(&mut m, &mut b, EXE, ok), Ok(None), "already set");
-        // Revert is the existing registry restore: the original string comes back.
-        let id = id_for(EXE);
-        let cell = std::cell::RefCell::new(&mut m);
-        b.restore_with(&id, |_, _, n, v| cell.borrow_mut().write(n, v), |_, _, n| cell.borrow_mut().delete(n)).unwrap();
+        let noted = b.tweaks[&id_for(EXE)][0].written.clone();
+        assert_eq!(noted.as_ref(), m.v.get(EXE), "what Warden wrote is noted");
+        unset(&mut m, &mut b, EXE, ok).unwrap();
         assert_eq!(m.v.get(EXE), Some(&RegValue::Sz("SwapEffectUpgradeEnable=1;".into())));
-        assert!(owned(&b).is_empty());
+        assert!(owned(&mut m, &b).is_empty());
+        assert!(unset(&mut m, &mut b, EXE, ok).is_err(), "nothing left to undo");
+    }
+
+    #[test]
+    fn a_preference_changed_in_windows_since_is_listed_as_changed() {
+        let (mut m, mut b) = (Map::default(), Backup::default());
+        set(&mut m, &mut b, EXE, ok).unwrap();
+        for (now, shown) in [
+            (Some("GpuPreference=2;AutoHDREnable=1;"), Now::High),
+            (Some("GpuPreference=1;"), Now::Changed),
+            (Some("AutoHDREnable=1;"), Now::Changed),
+            (None, Now::Changed),
+        ] {
+            m.v.clear();
+            if let Some(s) = now {
+                m.v.insert(EXE.into(), RegValue::Sz(s.into()));
+            }
+            assert_eq!(owned(&mut m, &b), vec![(EXE.to_string(), shown)], "{now:?}");
+        }
+    }
+
+    /// A choice Warden doesn't know isn't called "Let Windows decide".
+    #[test]
+    fn set_again_after_a_change_in_windows_goes_back_to_that_change() {
+        for later in [Some("GpuPreference=1;"), None] {
+            let (mut m, mut b) = (Map::default(), Backup::default());
+            m.v.insert(EXE.into(), RegValue::Sz("GpuPreference=0;".into()));
+            set(&mut m, &mut b, EXE, ok).unwrap();
+            m.v.clear();
+            if let Some(s) = later {
+                m.v.insert(EXE.into(), RegValue::Sz(s.into()));
+            }
+            set(&mut m, &mut b, EXE, ok).unwrap().unwrap();
+            unset(&mut m, &mut b, EXE, ok).unwrap();
+            assert_eq!(m.v.get(EXE).cloned(), later.map(|s| RegValue::Sz(s.into())));
+        }
+    }
+
+    #[test]
+    fn an_unknown_choice_is_named_neutrally() {
+        let mut m = Map::default();
+        m.v.insert(EXE.into(), RegValue::Sz("SpecificAdapter=1;GpuPreference=1073741824;".into()));
+        let (o, _) = set(&mut m, &mut Backup::default(), EXE, ok).unwrap().unwrap();
+        assert_eq!(o, "Graphics preference: Another choice");
+    }
+
+    #[test]
+    fn undo_keeps_what_was_changed_since() {
+        let set_now = |m: &mut Map, s: &str| m.v.insert(EXE.into(), RegValue::Sz(s.into()));
+        let now = |m: &Map| m.v.get(EXE).cloned();
+        // Another setting in the same string was changed since: only the preference goes back.
+        let (mut m, mut b) = (Map::default(), Backup::default());
+        set_now(&mut m, "GpuPreference=1;");
+        set(&mut m, &mut b, EXE, ok).unwrap();
+        set_now(&mut m, "GpuPreference=2;AutoHDREnable=1;");
+        unset(&mut m, &mut b, EXE, ok).unwrap();
+        assert_eq!(now(&m), Some(RegValue::Sz("GpuPreference=1;AutoHDREnable=1;".into())));
+        // The same with no value before Warden: the new setting stays.
+        let (mut m, mut b) = (Map::default(), Backup::default());
+        set(&mut m, &mut b, EXE, ok).unwrap();
+        set_now(&mut m, "GpuPreference=2;AutoHDREnable=1;");
+        unset(&mut m, &mut b, EXE, ok).unwrap();
+        assert_eq!(now(&m), Some(RegValue::Sz("AutoHDREnable=1;".into())));
+        // Another preference was chosen since, or removed: it stays, and Warden lets go of it.
+        for later in [Some("GpuPreference=1;"), None] {
+            let (mut m, mut b) = (Map::default(), Backup::default());
+            set(&mut m, &mut b, EXE, ok).unwrap();
+            m.v.clear();
+            if let Some(s) = later {
+                set_now(&mut m, s);
+            }
+            let e = unset(&mut m, &mut b, EXE, ok).unwrap_err();
+            assert!(e.contains("changed outside Warden"), "{e}");
+            assert_eq!(now(&m), later.map(|s| RegValue::Sz(s.into())));
+            assert!(owned(&mut m, &b).is_empty());
+        }
     }
 
     #[test]
@@ -231,14 +376,12 @@ mod tests {
         let mut m = Map::default();
         let mut b = Backup::default();
         set(&mut m, &mut b, EXE, ok).unwrap();
-        let cell = std::cell::RefCell::new(&mut m);
-        b.restore_with(&id_for(EXE), |_, _, n, v| cell.borrow_mut().write(n, v), |_, _, n| cell.borrow_mut().delete(n))
-            .unwrap();
+        unset(&mut m, &mut b, EXE, ok).unwrap();
         assert!(m.v.is_empty());
         let mut f = Map { fail: true, ..Default::default() };
         let e = set(&mut f, &mut b, EXE, ok).unwrap_err();
         assert!(e.contains("put back"), "{e}");
-        assert!(f.v.is_empty() && owned(&b).is_empty());
+        assert!(f.v.is_empty() && owned(&mut f, &b).is_empty());
         // Backup first: a failed save writes nothing.
         let mut m = Map::default();
         assert!(set(&mut m, &mut Backup::default(), EXE, |_| Err("disk full".into())).is_err());

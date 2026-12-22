@@ -78,7 +78,7 @@ pub enum Confidence {
     Likely,
     /// A heuristic points at it. Never more than a Potential improvement
     /// (see `cap_severity`).
-    #[allow(dead_code)] // for the heuristic rules of hardware phase 4
+    #[allow(dead_code)] // for heuristic rules; its limits are tested
     Suspected,
 }
 
@@ -190,6 +190,29 @@ pub struct Finding {
     pub validation: Option<String>,
 }
 
+impl Finding {
+    /// With nothing said yet: the caller fills in the rest.
+    pub fn new(key: String, origin: Origin, area: Area, title: String, severity: Severity) -> Finding {
+        Finding {
+            key,
+            origin,
+            area,
+            title,
+            severity,
+            confidence: None,
+            found: String::new(),
+            evidence: Vec::new(),
+            why: String::new(),
+            todo: None,
+            fix: None,
+            link: None,
+            tradeoffs: None,
+            reversibility: None,
+            validation: None,
+        }
+    }
+}
+
 pub struct Input<'a> {
     pub readiness: Option<&'a Report>,
     pub drivers: Reading<&'a DriverReport>,
@@ -232,6 +255,11 @@ impl Findings {
         self.items.iter().filter(|f| f.severity == Severity::Critical)
     }
 
+    /// Memory that runs slower than it could (Overview shows it in one line).
+    pub fn slow_memory(&self) -> impl Iterator<Item = &Finding> {
+        self.items.iter().filter(|f| f.severity == Severity::NeedsAttention && SLOW_MEMORY.contains(&f.key.as_str()))
+    }
+
     /// Windows settings found away from Windows' defaults, the kind other
     /// optimizer and debloat tools leave behind (Overview sums them up in one
     /// line). Warden's own changes aren't among them: those are the drift
@@ -244,9 +272,14 @@ impl Findings {
     }
 }
 
+/// The memory findings Overview sums up in one line: EXPO or XMP off, or one
+/// memory channel. Both cost frame rate in CPU-heavy games and only the user
+/// can fix them.
+const SLOW_MEMORY: [&str; 2] = ["hw:mem_speed", "hw:mem_channels"];
+
 /// Keys of the findings `Findings::changed_from_defaults` sums up: each one
 /// reports a Windows setting or component moved away from Windows' default.
-const CHANGED_FROM_DEFAULT: [&str; 19] = [
+const CHANGED_FROM_DEFAULT: [&str; 18] = [
     "win:priority_separation",
     "win:network_throttling",
     "win:ipv6_disabled",
@@ -254,7 +287,6 @@ const CHANGED_FROM_DEFAULT: [&str; 19] = [
     "win:system_responsiveness",
     "win:timer_resolution",
     "win:platform_clock",
-    "win:platform_tick",
     "win:updates_paused",
     "win:auto_update_off",
     "win:uac_off",
@@ -312,7 +344,7 @@ pub fn evaluate(input: &Input<'_>) -> Findings {
         Reading::Ok(h) => out.items.extend(hardware::evaluate(h)),
     }
     if let Some(r) = input.investigation {
-        let when = format!("From the investigation on {}.", crate::history::format_local_unix(r.started));
+        let when = format!("From the investigation on {}.", crate::civil::local_stamp(r.started));
         out.items.extend(crate::investigate::analyse(r).into_iter().map(|mut f| {
             f.evidence.insert(0, when.clone());
             f.fix = Some(Fix::Open("investigate"));
@@ -324,6 +356,12 @@ pub fn evaluate(input: &Input<'_>) -> Findings {
     }
     if let Some(r) = input.drift {
         out.items.extend(drift::evaluate(r, input.tweaks));
+    }
+    // The checklist's row judges the same setting, and follows what the user
+    // expects or marked as intended: one row, not two that can disagree.
+    let judged = |f: &Finding| f.key == "readiness:game_dvr" && f.severity != Severity::UnableToVerify;
+    if out.items.iter().any(judged) {
+        out.items.retain(|f| f.key != "game:background_recording");
     }
     out.items.iter_mut().for_each(cap_severity);
     out.items.sort_by(|a, b| (a.severity, a.area, &a.title).cmp(&(b.severity, b.area, &b.title)));
@@ -393,23 +431,14 @@ fn from_check(c: &Check, tweaks: &[TweakInfo]) -> Option<Finding> {
 }
 
 fn drivers_unreadable(evidence: Vec<String>) -> Finding {
+    let (origin, area) = (Origin::DriverHealth, Area::Drivers);
     Finding {
-        key: "driver:read".into(),
-        origin: Origin::DriverHealth,
-        area: Area::Drivers,
-        title: "Device problems".into(),
-        severity: Severity::UnableToVerify,
-        confidence: None,
         found: "Warden couldn't read which devices Windows reports problems for.".into(),
         evidence,
         why: "Device errors and missing drivers are found from this list. Without it, driver health can't be checked."
             .into(),
         todo: Some("Press Refresh to try again.".into()),
-        fix: None,
-        link: None,
-        tradeoffs: None,
-        reversibility: None,
-        validation: None,
+        ..Finding::new("driver:read".into(), origin, area, "Device problems".into(), Severity::UnableToVerify)
     }
 }
 
@@ -435,7 +464,9 @@ fn from_drivers(report: &DriverReport) -> Vec<Finding> {
         if let Some(p) = &a.provider {
             evidence.push(format!("Provider: {p}"));
         }
-        evidence.extend(a.reasoning.iter().skip(1).cloned());
+        // The advice is the "what to do" line.
+        evidence.extend(a.reasoning.iter().skip(1).filter(|r| !acting || a.advice != Some(r.as_str())).cloned());
+        let driver_fix = a.advice.is_none_or(|x| x.contains("driver"));
         out.push(Finding {
             key: format!("driver:{}", a.key),
             origin: Origin::DriverHealth,
@@ -452,20 +483,22 @@ fn from_drivers(report: &DriverReport) -> Vec<Finding> {
             } else {
                 a.status.meaning().to_string()
             },
-            todo: acting.then(|| {
-                "Install the driver from the manufacturer's page, or open the device in Device Manager to see \
-                 the error. Warden never installs drivers itself."
-                    .to_string()
+            todo: acting.then(|| match a.advice {
+                Some(x) if driver_fix => format!("{x} Warden never installs drivers itself."),
+                Some(x) => x.to_string(),
+                None => "Install the driver from the manufacturer's page, or open the device in Device Manager to see \
+                         the error. Warden never installs drivers itself."
+                    .to_string(),
             }),
             fix: acting.then_some(Fix::Open("drivers")),
             link: a.source,
             tradeoffs: None,
-            reversibility: acting.then(|| {
+            reversibility: (acting && driver_fix).then(|| {
                 "Device Manager can roll a driver back to the previous version if the new one causes problems."
                     .to_string()
             }),
             validation: acting.then(|| {
-                "After updating, press Refresh. Windows should no longer report a problem for this device.".to_string()
+                "Afterwards, press Refresh. Windows should no longer report a problem for this device.".to_string()
             }),
         });
     }
@@ -505,6 +538,7 @@ mod tests {
             provider: Some("Vendor".into()),
             reasoning: vec!["Windows reports error 43.".into(), "Second line".into()],
             source: Some("https://example.invalid/drivers"),
+            advice: None,
             disabled: false,
         }
     }
@@ -617,6 +651,19 @@ mod tests {
         assert_eq!(c.link, Some("https://example.invalid/drivers"));
         // Healthy drivers offer nothing to do.
         assert_eq!(f.items[3].todo, None);
+    }
+
+    #[test]
+    fn a_device_that_needs_a_restart_isnt_told_to_install_a_driver() {
+        let mut d = driver(DriverStatus::WorthReviewing);
+        d.advice = Some("Restart the PC.");
+        d.reasoning = vec!["Needs a restart.".into(), "Restart the PC.".into()];
+        let rep = DriverReport { items: vec![d], problems_read: true, errors: vec![] };
+        let f = eval(None, Reading::Ok(&rep));
+        let f = &f.items[0];
+        assert_eq!(f.todo.as_deref(), Some("Restart the PC."));
+        assert_eq!(f.reversibility, None, "no driver to roll back");
+        assert!(!f.evidence.iter().any(|e| e == "Restart the PC."), "said once");
     }
 
     #[test]

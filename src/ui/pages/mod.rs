@@ -10,7 +10,9 @@ mod debloat;
 mod diagnostics;
 mod display;
 mod drift;
+mod driver_guide;
 mod expectations;
+mod export;
 pub(in crate::ui) mod games;
 mod history;
 mod hw_changes;
@@ -20,7 +22,7 @@ mod nethistory;
 mod network;
 mod optimize;
 mod overview;
-mod performance;
+pub(in crate::ui) mod performance;
 pub(in crate::ui) use performance::opt_in_body;
 mod ping_life;
 mod readiness;
@@ -47,6 +49,9 @@ pub(in crate::ui) use readiness::ReadinessState;
 pub(in crate::ui) use resolution::ResolutionState;
 pub(in crate::ui) use scenario::ScenarioState;
 pub(in crate::ui) use sensors::SensorUiState;
+#[cfg(test)]
+pub(in crate::ui) use settings::Update;
+pub(in crate::ui) use settings::UpdateCheck;
 pub(in crate::ui) use system::SystemState;
 pub(in crate::ui) use trial::TrialState;
 
@@ -232,10 +237,14 @@ impl Page {
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Page::Overview => "System state at a glance. Everything here is reversible.",
+            Page::Overview => {
+                "How well Windows is set up for gaming. To change something, start with Optimize > Profiles."
+            }
             Page::Recommendations => "What suits this PC, worked out from its hardware and current settings.",
             Page::Profiles => "Apply a group of settings in one step. Nothing changes until you apply.",
-            Page::Tweaks => "Every Windows setting Warden can change, with what it does and what it costs.",
+            Page::Tweaks => {
+                "Most switches change Windows right away. Switch back to undo. ? says what one does and costs."
+            }
             Page::Debloat => "Apps and services a gaming-only PC can do without, with what stops working.",
             Page::Diagnostics => "Everything Warden checked, with the evidence and what you can do.",
             Page::Investigate => "Record the whole system while you play, then see what held the PC back.",
@@ -253,7 +262,7 @@ impl Page {
             Page::Windows => "System files and restore points. Repairs run only when you confirm them.",
             Page::Startup => "Programs that start with Windows.",
             Page::BiosGuide => "BIOS settings worth knowing for this PC. Advice only: Warden changes nothing.",
-            Page::History => "Every change Warden made, with one-click restore.",
+            Page::History => "Every change Warden made. Restore undoes the ones that can be undone.",
             Page::Settings => "Appearance, window behaviour and application information.",
         }
     }
@@ -369,14 +378,14 @@ pub fn central(app: &mut WardenApp, ctx: &egui::Context) {
 pub(in crate::ui) fn page_reading(app: &WardenApp) -> bool {
     match app.page {
         Page::Overview | Page::Diagnostics => {
-            app.loading_tweaks || app.loading_dns || app.ready.reading() || app.intel.loading
+            app.loading_tweaks || app.loading_dns || app.ready.reading() || app.disp.reading() || app.intel.loading
         }
         Page::Recommendations | Page::Profiles | Page::Tweaks => app.loading_tweaks,
         Page::Debloat => app.debloat.reading(),
         Page::Investigate | Page::Hardware | Page::Drivers | Page::Windows | Page::BiosGuide => app.intel.loading,
         Page::Latency => app.loading_dns,
         Page::Adapters => app.diag.reading() || app.intel.loading,
-        Page::GamingSetup => app.loading_tweaks || app.audit.reading(),
+        Page::GamingSetup => app.loading_tweaks || app.audit.reading() || app.disp.reading(),
         Page::Games => app.loading_priorities,
         Page::Display => app.disp.reading(),
         Page::Resolution => app.reso.reading(),

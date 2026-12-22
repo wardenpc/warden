@@ -54,10 +54,6 @@ const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const WAIT_TIMEOUT: u32 = 0x102;
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn last_error() -> u32 {
     // SAFETY: GetLastError takes no arguments and only reads this thread's
     // last-error value; it has no preconditions.
@@ -126,7 +122,7 @@ impl Server {
             ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
         };
         use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-        let s = wide(sddl);
+        let s = crate::util::wide(sddl);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `s` is a NUL-terminated UTF-16 string that lives across the
         // call and `sd` is a valid out pointer; the size out pointer may be
@@ -148,7 +144,7 @@ impl Server {
             lpSecurityDescriptor: sd,
             bInheritHandle: 0,
         };
-        let n = wide(name);
+        let n = crate::util::wide(name);
         // SAFETY: `n` is a NUL-terminated name that outlives the call; `sa` is
         // a fully initialised SECURITY_ATTRIBUTES whose nLength is its size,
         // and its descriptor `sd` was just built and is freed only after this
@@ -319,7 +315,7 @@ impl Client {
     /// Open the window's pipe. Identification-level impersonation only: the
     /// pipe's owner can learn who connected but never act as the helper.
     pub fn connect(name: &str) -> Result<Client, String> {
-        let n = wide(name);
+        let n = crate::util::wide(name);
         // SAFETY: `n` is a NUL-terminated name that outlives the call; null
         // security attributes and template are allowed by CreateFileW. No
         // FILE_FLAG_OVERLAPPED, so the handle is synchronous (Client::io
@@ -518,7 +514,7 @@ mod tests {
     /// Create a pipe instance directly (as a squatter would), returning the
     /// Windows error on failure.
     fn raw_create(name: &str, open_mode: u32, max_instances: u32) -> Result<Owned, u32> {
-        let n = wide(name);
+        let n = crate::util::wide(name);
         // SAFETY: `n` is a NUL-terminated name that outlives the call; null
         // SECURITY_ATTRIBUTES means default security for CreateNamedPipeW. The
         // result is checked against INVALID_HANDLE_VALUE before it is owned.
@@ -636,7 +632,7 @@ mod tests {
         assert!(PIPE_SDDL.contains(OW_ACE), "owner-rights entry present");
         let open_for_write_dac = |name: &str| -> Result<Owned, u32> {
             use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
-            let n = wide(name);
+            let n = crate::util::wide(name);
             // SAFETY: `n` is a NUL-terminated name that outlives the call;
             // null security attributes and template are allowed by
             // CreateFileW. The result is checked against INVALID_HANDLE_VALUE

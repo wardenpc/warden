@@ -22,6 +22,7 @@ fn state() -> State {
         real_printers: Some(Ok(vec![])),
         policies: vec![],
         edition: Some("Professional".into()),
+        windows_build: Some(26100),
         changed_by_warden: vec![],
     }
 }
@@ -73,6 +74,11 @@ fn widgets_policy_needs_pro_and_is_done_when_set() {
     assert!(matches!(assess(item("policy_widgets"), &s), Offer::NotApplicable(m) if m.contains("Settings")));
     s.edition = None;
     assert!(matches!(assess(item("policy_widgets"), &s), Offer::NotApplicable(_)), "unknown edition: not offered");
+    s.edition = Some("Professional".into());
+    for old in [Some(19045), None] {
+        s.windows_build = old;
+        assert!(matches!(assess(item("policy_widgets"), &s), Offer::NotApplicable(m) if m.contains("Windows 11")));
+    }
 }
 
 #[test]

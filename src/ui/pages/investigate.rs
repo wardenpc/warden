@@ -12,6 +12,7 @@ use super::super::widgets::{
 use super::super::WardenApp;
 use super::diagnostics::finding_row;
 use crate::investigate::{self, Context, Recorder, Report, LENGTHS_MIN};
+use crate::util::mmss;
 
 #[derive(Default)]
 pub(in crate::ui) struct InvestigateState {
@@ -38,14 +39,10 @@ fn downsample(v: &[Option<f64>], n: usize) -> Vec<Option<f64>> {
         .collect()
 }
 
-fn mmss(s: u32) -> String {
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
 impl WardenApp {
     fn investigation_context(&self) -> Context {
         let ram_mb = crate::monitor::ResourceMonitor::memory_now().map(|(total, _)| total as f32 / (1024.0 * 1024.0));
-        let (vram_mb, plan_max_state) = match self.intel.data.as_deref() {
+        let vram_mb = match self.intel.data.as_deref() {
             Some(i) => {
                 let discrete: Vec<_> = i
                     .inventory
@@ -53,19 +50,36 @@ impl WardenApp {
                     .iter()
                     .filter(|g| crate::findings::gpu_kind(&g.name) == crate::findings::GpuKind::Discrete)
                     .collect();
-                let vram = match discrete.as_slice() {
+                match discrete.as_slice() {
                     [g] => g.vram_bytes.map(|b| b as f32 / (1024.0 * 1024.0)),
                     _ => None,
-                };
-                (vram, i.platform.power.as_ref().ok().and_then(|p| p.max_state))
+                }
             }
-            None => (None, None),
+            None => None,
         };
-        Context { ram_mb, vram_mb, plan_max_state }
+        // Read now: the plan can have changed since the hardware was read.
+        let plan_max_state = crate::probe::power::read(crate::probe::cpu::read().is_ok_and(|c| c.hybrid()))
+            .ok()
+            .and_then(|p| p.game_max_state());
+        Context { ram_mb, vram_mb, plan_max_state, on_battery: crate::hw::on_ac_now() == Some(false) }
     }
 
-    /// Pick up a finished recording: save it and show it.
-    fn investigation_poll(&mut self) {
+    /// Closing Warden: stop a running recording and save what it has.
+    pub(in crate::ui) fn investigation_shutdown(&mut self) {
+        let Some(rec) = self.inv.recorder.take() else { return };
+        rec.stop();
+        // One sample takes well under a second; never hold up closing for long.
+        let give_up = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        while rec.running() && std::time::Instant::now() < give_up {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if let Some(rep) = rec.report().filter(|r| !r.samples.is_empty()) {
+            let _ = investigate::save(&rep);
+        }
+    }
+
+    /// Save a recording that has ended (cheap when there is none).
+    pub(in crate::ui) fn investigation_poll(&mut self) {
         let finished = self.inv.recorder.as_ref().is_some_and(|r| !r.running());
         if !finished {
             return;
@@ -75,7 +89,7 @@ impl WardenApp {
             if let Err(e) = investigate::save(&rep) {
                 self.inv.error = Some(format!("The report couldn't be saved: {e}"));
             }
-            let saved = self.inv.saved.get_or_insert_with(Vec::new);
+            let saved = self.inv.saved.get_or_insert_with(investigate::load);
             saved.retain(|r| r.started != rep.started);
             saved.insert(0, rep);
             self.inv.shown = 0;
@@ -202,7 +216,7 @@ impl WardenApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for (i, r) in saved.iter().enumerate() {
-                        let label = crate::history::format_local_unix(r.started);
+                        let label = crate::civil::local_stamp(r.started);
                         if ui.add(chip(&t, &label, i == shown)).clicked() {
                             self.inv.shown = i;
                         }
@@ -214,7 +228,7 @@ impl WardenApp {
                 &t,
                 format!(
                     "{}, {} recorded{}. Findings describe what happened during this recording only.",
-                    crate::history::format_local_unix(rep.started),
+                    crate::civil::local_stamp(rep.started),
                     mmss(rep.duration_s()),
                     if rep.stopped_early { " (stopped early)" } else { "" }
                 ),

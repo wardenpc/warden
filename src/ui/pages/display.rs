@@ -35,18 +35,29 @@ struct Loader<T> {
     current: Option<Cell<T>>,
     /// Error of the newest finished read (cleared by a successful one).
     error: Option<String>,
-    requested: bool,
+    /// Reads asked for (tests start none).
+    #[cfg(test)]
+    asked: u32,
 }
 
 impl<T> Default for Loader<T> {
     fn default() -> Self {
-        Loader { pending: None, current: None, error: None, requested: false }
+        Loader {
+            pending: None,
+            current: None,
+            error: None,
+            #[cfg(test)]
+            asked: 0,
+        }
     }
 }
 
 impl<T: Send + Sync + 'static> Loader<T> {
     fn request(&mut self, ctx: &egui::Context, what: &'static str, f: fn() -> T) {
-        self.requested = true;
+        #[cfg(test)]
+        {
+            self.asked += 1;
+        }
         if crate::ui::READS_OFF {
             return;
         }
@@ -206,7 +217,9 @@ impl WardenApp {
         footer(ui, &t);
     }
 
-    /// Navigated to Display (or Refresh pressed): re-read in the background.
+    /// A page that shows or judges the displays was opened, or its Refresh
+    /// pressed: read them again in the background. The last read stays shown
+    /// until the new one is in.
     pub(in crate::ui) fn display_enter(&mut self) {
         self.disp.loader.poll();
         if self.disp.loader.loading() {
@@ -216,14 +229,19 @@ impl WardenApp {
         self.disp.loader.request(&ctx, "display configuration", read_snapshot);
     }
 
-    /// Start a background read only if none has been requested yet (used by
-    /// Readiness / Audit). A failed read is retried via Display's Refresh.
-    pub(in crate::ui) fn display_ensure_loaded(&mut self) {
-        self.disp.loader.poll();
-        if !self.disp.loader.requested {
-            let ctx = self.ctx.clone();
-            self.disp.loader.request(&ctx, "display configuration", read_snapshot);
-        }
+    /// How many display reads were asked for.
+    #[cfg(test)]
+    pub(in crate::ui) fn disp_test_asked(&self) -> u32 {
+        self.disp.loader.asked
+    }
+
+    /// A finished display read.
+    #[cfg(test)]
+    pub(in crate::ui) fn disp_test_report(&mut self, report: DisplayReport) {
+        let findings = display::findings(&report);
+        let cell: Cell<Snapshot> = Arc::new(OnceLock::new());
+        let _ = cell.set(Ok(Snapshot { report, findings, directx: Err("not read".into()) }));
+        self.disp.loader.current = Some(cell);
     }
 
     /// Latest successful report (None until loaded). Shared with Readiness/Audit.
@@ -358,7 +376,11 @@ fn cant_detect_body(ui: &mut Ui, t: &Theme) {
 }
 
 fn footer(ui: &mut Ui, t: &Theme) {
-    widgets::note(ui, t, "Read-only. Warden never changes display settings.");
+    widgets::note(
+        ui,
+        t,
+        "This page is read-only. Resolution and refresh rate can be changed on Gaming & Display > Resolution.",
+    );
 }
 
 // ---------------------------------------------------------------------------

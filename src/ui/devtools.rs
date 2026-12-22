@@ -510,7 +510,7 @@ pub fn demo_drift(r: &mut crate::drift::Report) {
     if !demo("drift") {
         return;
     }
-    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let since = crate::util::now();
     let feature = Cause::FeatureUpdate { from: Some("24H2".into()), to: Some("25H2".into()) };
     r.items = vec![
         Drifted { id: "power_plan".into(), partial: false, cause: feature.clone(), since },

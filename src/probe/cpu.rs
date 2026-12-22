@@ -11,7 +11,6 @@ pub struct Topology {
     pub cores: Vec<Core>,
     /// Level 3 (unified) caches, each with the logical processors sharing it.
     pub l3: Vec<Cache>,
-    pub packages: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -70,7 +69,6 @@ impl Topology {
 
 const RELATION_PROCESSOR_CORE: u32 = 0;
 const RELATION_CACHE: u32 = 2;
-const RELATION_PROCESSOR_PACKAGE: u32 = 3;
 const CACHE_UNIFIED: u32 = 0;
 /// GROUP_AFFINITY on 64-bit Windows: KAFFINITY mask (8), group (2), reserved (6).
 const GROUP_AFFINITY_SIZE: usize = 16;
@@ -133,7 +131,6 @@ pub fn parse(buf: &[u8]) -> Result<Topology, String> {
                     t.l3.push(Cache { size_bytes, logical });
                 }
             }
-            RELATION_PROCESSOR_PACKAGE => t.packages += 1,
             _ => {}
         }
         o += size;
@@ -171,6 +168,14 @@ pub fn read() -> Result<Topology, String> {
     // SAFETY: `storage` owns at least `len` initialised bytes.
     let bytes = unsafe { std::slice::from_raw_parts(storage.as_ptr() as *const u8, len as usize) };
     parse(bytes)
+}
+
+/// The processor's name as Windows shows it.
+pub fn name() -> Option<String> {
+    winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", winreg::enums::KEY_READ)
+        .and_then(|k| k.get_value("ProcessorNameString"))
+        .ok()
 }
 
 /// The microcode revision Windows reports for processor 0
@@ -241,6 +246,17 @@ pub(crate) mod fixtures {
         b
     }
 
+    /// One 8-core die with two equal L3 caches (Ryzen 7 3700X).
+    pub fn two_caches_on_one_die() -> Vec<u8> {
+        let mut b = package();
+        for c in 0..8u32 {
+            b.extend(core(0, &[c * 2, c * 2 + 1]));
+        }
+        b.extend(l3(16 << 20, &(0..8).collect::<Vec<_>>()));
+        b.extend(l3(16 << 20, &(8..16).collect::<Vec<_>>()));
+        b
+    }
+
     /// 8 P-cores with SMT (class 1) and 16 E-cores (class 0), one L3.
     pub fn hybrid() -> Vec<u8> {
         let mut b = package();
@@ -265,7 +281,6 @@ mod tests {
         let t = parse(&dual_ccd(96, 32)).unwrap();
         assert_eq!(t.cores.len(), 16);
         assert_eq!(t.threads(), 32);
-        assert_eq!(t.packages, 1);
         assert!(!t.hybrid());
         assert_eq!(t.cores_per_l3(), vec![8, 8]);
         assert_eq!(t.larger_l3(), Some(0));
@@ -305,10 +320,9 @@ mod tests {
         // Read-only. Every PC has at least one core and an L3 on desktop CPUs.
         let t = read().expect("topology");
         println!(
-            "cores {} threads {} packages {} hybrid {} split {:?} l3 {:?} cores_per_l3 {:?} larger {:?} microcode {:?}",
+            "cores {} threads {} hybrid {} split {:?} l3 {:?} cores_per_l3 {:?} larger {:?} microcode {:?}",
             t.cores.len(),
             t.threads(),
-            t.packages,
             t.hybrid(),
             t.core_split(),
             t.l3.iter().map(|c| c.size_bytes >> 20).collect::<Vec<_>>(),

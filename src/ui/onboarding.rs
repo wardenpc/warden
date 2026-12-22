@@ -54,7 +54,7 @@ pub const STEPS: [Step; 9] = [
         title: "Overview",
         lines: &[
             "Competitive readiness scores how well Windows is set up for gaming. It measures your settings, not your FPS.",
-            "Details explains each item, and nothing changes until you click Apply.",
+            "Details explains each item. Looking around changes nothing.",
             "If your processor, graphics, board, BIOS or memory changed since the last start, a card here says what it means.",
         ],
         new: true,
@@ -64,7 +64,7 @@ pub const STEPS: [Step; 9] = [
         target: Target::Tweaks,
         title: "Tweaks",
         lines: &[
-            "Each switch turns one Windows setting on or off. Warden saves the original value first.",
+            "Most switches change Windows right away. Warden saves the original value first, so you can switch it back.",
             "Click ? to see what a setting does, what it can improve and what it costs.",
             "Advanced settings are off by default because they only help on some hardware.",
         ],
@@ -98,7 +98,7 @@ pub const STEPS: [Step; 9] = [
         title: "Profiles",
         lines: &[
             "A profile applies a group of settings in one step.",
-            "Competitive favours responsiveness. Balanced keeps settings that cost you nothing. Stock puts back every value Warden changed.",
+            "Competitive favours responsiveness. Balanced keeps settings that cost you nothing. Stock undoes the tweaks.",
             "You see every change before it happens, and you can save your current settings as your own profile.",
         ],
         new: false,
@@ -130,7 +130,7 @@ pub const STEPS: [Step; 9] = [
         target: Target::History,
         title: "History and backups",
         lines: &[
-            "Every change Warden makes is listed here with the value it replaced, and Restore puts it back.",
+            "Every change Warden makes is listed here. Restore puts the old value back; removed apps need reinstalling.",
             "Backups are kept in Warden's data folder, so changes can be undone even after a restart.",
             "If an older version of Warden changed settings for the whole PC, Restore older settings appears here.",
         ],
@@ -142,8 +142,8 @@ pub const STEPS: [Step; 9] = [
         title: "Settings",
         lines: &[
             "Performance Mode turns off glass, shadows and animation so Warden uses less of the PC. Every feature stays.",
-            "Themes include Graphite, Paper and a deeper Midnight.",
             "Hardware knowledge shows which catalogue the BIOS guide uses and, when online updates are set up, whether they're on.",
+            "A good first step: open Optimize > Profiles, pick Balanced, then press Review and apply below the list.",
         ],
         new: true,
     },
@@ -158,20 +158,30 @@ const CAPABILITIES: [&str; 6] = [
     "See what changed in your hardware, with BIOS advice for your board",
 ];
 
-/// What the welcome offers people who saw it before the tour changed.
+/// The version the "What's new" text below was written for. Every release
+/// updates it with the text: a test fails while it differs from the version
+/// in Cargo.toml (see the release checklist).
+pub const WHATS_NEW_VERSION: &str = "0.9.1";
+
+/// One sentence under the title of "What's new".
+const WHATS_NEW_INTRO: &str = "Here's what changed since the last version. Nothing is applied until you choose it.";
+
+/// The highlights of this version, shown once to people who already use
+/// Warden. Plain words, one line each, at most 6 (the changelog has the rest).
 const WHATS_NEW: [&str; 6] = [
-    "Overview says when your processor, graphics, board, BIOS or memory changed.",
-    "The BIOS guide labels each source by how strong its evidence is.",
-    "Diagnostics has more gaming setup checks, such as the X3D V-Cache driver and Game Bar recording.",
-    "Debloat offers more apps, and says when a retired app can't be reinstalled.",
-    "Performance Mode and new themes are in Settings.",
-    "History can restore settings an older version of Warden changed, when there are any.",
+    "Undo is more careful: it keeps choices you made later and checks the result.",
+    "Switching DNS is checked, and Warden warns when a network change leaves the link slower.",
+    "A graphics driver settings guide for your card, on Gaming & Display.",
+    "Overview says when your hardware is held back, such as memory below its rated speed.",
+    "Advice fits laptops and V-Cache processors better.",
+    "Settings can check for a newer version, only when you press the button.",
 ];
 
-/// Pure: what to show at start. New users get the welcome; people who saw
-/// an older tour get "What's new" once; nothing when the settings file
-/// can't be saved (written by a newer Warden), and not yet while another
-/// dialog is open (it is offered once that one closes).
+/// Pure: what to show at start. New users get the welcome; people who
+/// already use Warden get "What's new" once per version (and once after the
+/// tour changes); nothing when the settings file can't be saved (written by
+/// a newer Warden), and not yet while another dialog is open (it is offered
+/// once that one closes).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Offer {
     Nothing,
@@ -179,12 +189,18 @@ pub enum Offer {
     WhatsNew,
 }
 
-pub fn offer(onboarding_done: bool, tour_seen: u32, read_only: bool, other_dialog: bool) -> Offer {
+pub fn offer(
+    onboarding_done: bool,
+    tour_seen: u32,
+    whats_new_seen: &str,
+    read_only: bool,
+    other_dialog: bool,
+) -> Offer {
     if read_only || other_dialog {
         Offer::Nothing
     } else if !onboarding_done {
         Offer::Welcome
-    } else if tour_seen < TOUR_VERSION {
+    } else if tour_seen < TOUR_VERSION || whats_new_seen != WHATS_NEW_VERSION {
         Offer::WhatsNew
     } else {
         Offer::Nothing
@@ -214,6 +230,9 @@ pub struct Onboarding {
     /// Until this time (egui seconds) the current card is kept scrolled into
     /// view, so it stays put while the page finishes loading and reflows.
     scroll_until: f64,
+    /// "What's new" offers a tour of the new steps (the tour changed since
+    /// this person last saw it); otherwise it only has a close button.
+    new_steps: bool,
 }
 
 impl Onboarding {
@@ -259,16 +278,18 @@ impl WardenApp {
         // follows once it is closed, never stacked on top.
         let other_dialog = self.older_notice.is_some() || self.older.open || self.confirm.is_some();
         let s = &self.settings;
-        match offer(s.onboarding_done, s.tour_seen, s.read_only, other_dialog) {
+        match offer(s.onboarding_done, s.tour_seen, &s.whats_new_seen, s.read_only, other_dialog) {
             Offer::Nothing => {}
             Offer::Welcome => self.open_welcome(),
             Offer::WhatsNew => self.open_whats_new(),
         }
     }
 
-    /// "What's new" for people who saw an older tour: shown once, saved at
-    /// once like the welcome.
+    /// "What's new": shown once per version, saved at once like the welcome.
+    /// It offers a tour of the new steps only when the tour changed since
+    /// this person last saw it.
     pub(in crate::ui) fn open_whats_new(&mut self) {
+        self.onboarding.new_steps = self.settings.tour_seen < TOUR_VERSION;
         self.onboarding.stage = Stage::WhatsNew;
         self.mark_tour_seen();
     }
@@ -276,6 +297,10 @@ impl WardenApp {
     fn mark_tour_seen(&mut self) {
         if self.settings.tour_seen < TOUR_VERSION {
             self.settings.tour_seen = TOUR_VERSION;
+            self.settings_dirty = Some(std::time::Instant::now());
+        }
+        if self.settings.whats_new_seen != WHATS_NEW_VERSION {
+            self.settings.whats_new_seen = WHATS_NEW_VERSION.to_string();
             self.settings_dirty = Some(std::time::Instant::now());
         }
     }
@@ -317,7 +342,13 @@ impl WardenApp {
         let i = i.min(last);
         self.onboarding.stage = Stage::Tour(i);
         self.onboarding.scroll_until = self.ctx.input(|inp| inp.time) + SETTLE_SECS;
-        self.go_to(STEPS[self.onboarding.order[i]].page);
+        let page = STEPS[self.onboarding.order[i]].page;
+        if page == Page::Tweaks {
+            // Its filter could hide the card this step points at.
+            self.open_tweaks(crate::tweaks::Category::Performance);
+        } else {
+            self.go_to(page);
+        }
     }
 
     /// Call right after drawing a card the tour can point at. `top` is
@@ -376,17 +407,14 @@ impl WardenApp {
         let [lw, lh] = crate::assets::LOCKUP_SIZE;
         let logo_h = 34.0;
         let logo = (self.lockup.id(), vec2(logo_h * lw as f32 / lh as f32, logo_h));
+        // "What's new" with no new tour steps only needs a close button.
+        let tour_offered = !whats_new || self.onboarding.new_steps;
         let mut action = None;
 
         egui::Modal::new(Id::new("welcome_modal"))
             .backdrop_color(t.backdrop())
             .frame(
-                Frame::new()
-                    .fill(t.floating_glass())
-                    .stroke(Stroke::new(1.0_f32, t.border))
-                    .corner_radius(10)
-                    .inner_margin(22)
-                    .shadow(t.shadow(8, 28)),
+                t.dialog_frame(22),
             )
             .show(ctx, |ui| {
                 ui.set_width(width);
@@ -400,14 +428,10 @@ impl WardenApp {
                     });
                     ui.add_space(10.0);
                     let (title, intro) = if whats_new {
-                        (
-                            "What's new in Warden",
-                            "Warden now knows more about your hardware and explains more of what it finds. A short tour \
-                             shows the new parts; nothing is applied.",
-                        )
+                        (format!("What's new in Warden {WHATS_NEW_VERSION}"), WHATS_NEW_INTRO)
                     } else {
                         (
-                            "Welcome to Warden",
+                            "Welcome to Warden".to_string(),
                             "Warden helps you set up Windows for gaming. It checks your PC, explains what each setting \
                              does and backs up everything it changes.",
                         )
@@ -429,7 +453,7 @@ impl WardenApp {
                     if whats_new {
                         return;
                     }
-                    note_block(ui, &t, "You stay in control", "Nothing changes until you choose it, and every change can be undone.");
+                    note_block(ui, &t, "You stay in control", "Nothing changes until you choose it, and every settings change can be undone. Apps you remove in Debloat have to be reinstalled.");
                     note_block(
                         ui,
                         &t,
@@ -440,7 +464,7 @@ impl WardenApp {
                 // Outside the scroll area, so the choices are always visible.
                 ui.add_space(12.0);
                 let reopen = if whats_new {
-                    "The full tour is in Settings."
+                    "Settings > Help shows this again. The full changes are in the changelog."
                 } else {
                     "You can open this again from Settings."
                 };
@@ -450,6 +474,12 @@ impl WardenApp {
                         widgets::note(ui, &t, reopen);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !tour_offered {
+                            if ui.add(primary_button(&t, "Got it")).clicked() {
+                                action = Some(Action::Close);
+                            }
+                            return;
+                        }
                         let (go, skip) = if whats_new { ("Show me", "Not now") } else { ("Take the tour", "Skip") };
                         if ui.add(primary_button(&t, go)).clicked() {
                             action = Some(if whats_new { Action::NewTour } else { Action::Tour });
@@ -503,6 +533,8 @@ impl WardenApp {
             .filter(|r| r.is_positive())
             .collect();
         egui::Area::new(Id::new("tour_shade")).order(Order::Foreground).fixed_pos(content.min).show(ctx, |ui| {
+            // The keyboard too: Tab, Space and Enter only reach the callout.
+            ctx.memory_mut(|m| m.set_modal_layer(ui.layer_id()));
             ui.allocate_rect(content, Sense::click_and_drag());
             let p = ui.painter();
             for r in subtract(content, &holes) {
@@ -697,13 +729,14 @@ mod tests {
 
     #[test]
     fn people_who_saw_an_older_tour_get_whats_new_once() {
-        assert_eq!(offer(false, 0, false, false), Offer::Welcome, "first start");
-        assert_eq!(offer(true, 0, false, false), Offer::WhatsNew, "settings from 0.7");
-        assert_eq!(offer(true, TOUR_VERSION, false, false), Offer::Nothing, "already shown");
-        assert_eq!(offer(true, 0, true, false), Offer::Nothing, "a newer Warden's file is never saved over");
+        let v = WHATS_NEW_VERSION;
+        assert_eq!(offer(false, 0, "", false, false), Offer::Welcome, "first start");
+        assert_eq!(offer(true, 0, "", false, false), Offer::WhatsNew, "settings from 0.7");
+        assert_eq!(offer(true, TOUR_VERSION, v, false, false), Offer::Nothing, "already shown");
+        assert_eq!(offer(true, 0, "", true, false), Offer::Nothing, "a newer Warden's file is never saved over");
         // Review L2: never stacked on the older-version notice; offered after it.
-        assert_eq!(offer(true, 0, false, true), Offer::Nothing, "waits for the older-version notice");
-        assert_eq!(offer(false, 0, false, true), Offer::Nothing, "the welcome waits too");
+        assert_eq!(offer(true, 0, "", false, true), Offer::Nothing, "waits for the older-version notice");
+        assert_eq!(offer(false, 0, "", false, true), Offer::Nothing, "the welcome waits too");
         assert!(STEPS.iter().filter(|s| s.new).count() >= 1);
         for (s, l) in STEPS
             .iter()
@@ -712,6 +745,45 @@ mod tests {
         {
             assert!(!l.contains("0.8") && !l.contains("0.7"), "{}: no version numbers: {l}", s.title);
         }
+    }
+
+    #[test]
+    fn whats_new_shows_once_per_version() {
+        let v = WHATS_NEW_VERSION;
+        // Upgrading from 0.8.x or 0.9.0 (tour already seen, no version saved yet).
+        assert_eq!(offer(true, TOUR_VERSION, "", false, false), Offer::WhatsNew, "first version with this screen");
+        assert_eq!(offer(true, TOUR_VERSION, "0.0.1", false, false), Offer::WhatsNew, "an older version's");
+        assert_eq!(offer(true, TOUR_VERSION, v, false, false), Offer::Nothing, "this version's already shown");
+        assert_eq!(offer(true, TOUR_VERSION, "", true, false), Offer::Nothing, "never on a read-only file");
+        assert_eq!(offer(true, TOUR_VERSION, "", false, true), Offer::Nothing, "never on top of another dialog");
+    }
+
+    /// The release check: bumping the version in Cargo.toml fails this test
+    /// until "What's new" is rewritten for it (the release checklist).
+    #[test]
+    fn whats_new_is_written_for_this_version() {
+        assert_eq!(
+            WHATS_NEW_VERSION,
+            env!("CARGO_PKG_VERSION"),
+            "Update WHATS_NEW, WHATS_NEW_INTRO and WHATS_NEW_VERSION in src/ui/onboarding.rs for this release \
+             (see the release checklist)"
+        );
+        assert!(!WHATS_NEW.is_empty() && WHATS_NEW.len() <= 6, "1 to 6 highlights");
+        for l in WHATS_NEW.iter().chain([&WHATS_NEW_INTRO]) {
+            assert!(!l.is_empty() && l.len() <= 110, "keep it to one short line: {l}");
+            assert!(l.ends_with('.'), "a full sentence: {l}");
+        }
+    }
+
+    /// The changelog has a section for the version being built, as the
+    /// release workflow requires; caught here before a tag is pushed.
+    #[test]
+    fn changelog_has_this_version() {
+        let heading = format!("## {} - ", env!("CARGO_PKG_VERSION"));
+        assert!(
+            include_str!("../../CHANGELOG.md").lines().any(|l| l.starts_with(&heading)),
+            "CHANGELOG.md needs a \"{heading}<date>\" section (see the release checklist)"
+        );
     }
 
     #[test]

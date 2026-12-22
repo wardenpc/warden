@@ -121,6 +121,30 @@ pub fn header_row(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&m
     });
 }
 
+/// A list row with text that can be long (names the user typed): the buttons
+/// on the right are placed first, so they always stay on screen, and `left`
+/// gets the space that remains.
+pub fn list_row(ui: &mut Ui, left: impl FnOnce(&mut Ui), right: impl FnOnce(&mut Ui)) {
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(vec2(width, BUTTON_HEIGHT), Layout::right_to_left(Align::Center), |ui| {
+        ui.set_min_height(BUTTON_HEIGHT);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        right(ui);
+        ui.with_layout(Layout::left_to_right(Align::Center), left);
+    });
+}
+
+/// A name the user typed, on one line: at most `share` of the free width,
+/// shortened with "…" (all of it on hover).
+pub fn user_name(ui: &mut Ui, name: RichText, share: f32) -> Response {
+    let max = ui.available_width() * share;
+    ui.scope(|ui| {
+        ui.set_max_width(max);
+        ui.add(egui::Label::new(name).truncate())
+    })
+    .inner
+}
+
 /// Muted body text.
 pub fn muted(ui: &mut Ui, t: &Theme, text: impl Into<String>) -> Response {
     ui.label(RichText::new(text.into()).color(t.text_muted))
@@ -384,18 +408,17 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, outline: Option<C
 
 /// Pill tinted with a semantic colour (success / warning / danger / info).
 pub fn semantic_pill(ui: &mut Ui, t: &Theme, text: &str, color: Color32) -> Response {
-    badge(ui, t, text, color, t.tint(color), true, 0.0)
+    badge(ui, text, color, t.tint(color), true)
 }
 
 /// The status badge shape: a soft tinted capsule, optionally with a status dot
-/// before the label, at least `min_w` wide (rows pass one so titles line up).
-fn badge(ui: &mut Ui, t: &Theme, text: &str, fg: Color32, bg: Color32, dot: bool, min_w: f32) -> Response {
-    let _ = t;
+/// before the label.
+fn badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32, dot: bool) -> Response {
     let font = FontId::proportional(CAPTION_SIZE);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
     let pad = 8.0;
     let dot_w = if dot { 11.0 } else { 0.0 };
-    let size = vec2((galley.size().x + 2.0 * pad + dot_w).max(min_w), 22.0);
+    let size = vec2(galley.size().x + 2.0 * pad + dot_w, 22.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     // Painted text: name it for screen readers.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
@@ -490,18 +513,24 @@ pub fn tag(ui: &mut Ui, t: &Theme, text: &str) -> Response {
 /// with `accent_ink` text, so it marks without shouting.
 pub fn accent_pill(ui: &mut Ui, t: &Theme, text: &str) -> Response {
     let bg = mix(t.sheet_solid(), t.accent, if t.is_light { 0.14 } else { 0.18 });
-    badge(ui, t, text, t.accent_ink, bg, false, 0.0)
+    badge(ui, text, t.accent_ink, bg, false)
 }
 
 /// Capsule with a status dot: the admin badge, "live", graph legends. The dot
 /// always comes first, whatever the direction of the surrounding layout.
 pub fn dot_pill(ui: &mut Ui, t: &Theme, text: &str, color: Color32) -> Response {
-    badge(ui, t, text, color, t.tint(color), true, 0.0)
+    badge(ui, text, color, t.tint(color), true)
 }
 
 /// Tweak status pill.
 pub fn status_pill(ui: &mut Ui, t: &Theme, status: Status, loading: bool) {
-    let (label, tone) = if loading {
+    let (label, tone) = status_label(status, loading);
+    status_badge(ui, t, label, tone);
+}
+
+/// Fits the Tweaks page's status column (`performance::STATUS_COL`).
+pub fn status_label(status: Status, loading: bool) -> (&'static str, Tone) {
+    if loading {
         ("Checking…", Tone::Muted)
     } else {
         match status {
@@ -510,10 +539,9 @@ pub fn status_pill(ui: &mut Ui, t: &Theme, status: Status, loading: bool) {
             Status::NotApplied => ("Not applied", Tone::Neutral),
             Status::Unknown => ("Unknown", Tone::Muted),
             Status::WindowsDefault => ("Windows default", Tone::Muted),
-            Status::Unsupported => ("Not supported here", Tone::Muted),
+            Status::Unsupported => ("Not supported", Tone::Muted),
         }
-    };
-    status_badge(ui, t, label, tone);
+    }
 }
 
 /// Verified benefit / Situational / Experimental / Not recommended, each with its own subtle style.

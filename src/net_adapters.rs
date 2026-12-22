@@ -34,6 +34,36 @@ pub struct AdapterInfo {
 const AF_INET: i64 = 2;
 const AF_INET6: i64 = 23;
 
+/// In the names of VPN and other virtual adapters.
+const TUNNEL_NAMES: [&str; 9] =
+    ["vpn", "tap-", "tap ", "tun", "wireguard", "virtual", "tunnel", "zerotier", "tailscale"];
+
+/// Is this a Hyper-V adapter, by its names? A PC with a virtual switch reaches
+/// the internet through one, and so does a virtual PC.
+fn is_hyper_v(names: &str) -> bool {
+    names.contains("hyper-v") || names.contains("vethernet")
+}
+
+/// Pure: a VPN or any other virtual adapter, by its names?
+pub fn is_virtual(name: &str, description: &str) -> bool {
+    let names = format!("{name} {description}").to_ascii_lowercase();
+    is_hyper_v(&names) || TUNNEL_NAMES.iter().any(|k| names.contains(k))
+}
+
+/// Pure: a VPN, tunnel or dial-up connection, by its interface type (PPP,
+/// virtual such as Wintun, tunnel) or its names? Hyper-V adapters aren't.
+pub fn is_tunnel(if_type: u32, name: &str, description: &str) -> bool {
+    const PPP: u32 = 23;
+    const PROP_VIRTUAL: u32 = 53;
+    !is_hyper_v(&format!("{name} {description}").to_ascii_lowercase())
+        && (matches!(if_type, PPP | PROP_VIRTUAL | IF_TYPE_TUNNEL) || is_virtual(name, description))
+}
+
+/// Interface indexes with an IPv4 default route.
+pub fn v4_default_route_indexes() -> Vec<u32> {
+    sys::default_routes().into_iter().filter(|(_, fam, ..)| *fam == AF_INET).map(|(idx, ..)| idx).collect()
+}
+
 /// How long the WMI read (duplex, driver version, which adapters Windows
 /// shows) may take before the list is built without it.
 const WMI_TIMEOUT: Duration = Duration::from_secs(8);
@@ -534,14 +564,15 @@ fn int(v: &Value, k: &str) -> i64 {
 fn friendly_media(pmedia: &str, media: &str) -> Option<String> {
     let p = pmedia.to_ascii_lowercase();
     let m = media.to_ascii_lowercase();
-    let r = if p.contains("802.11") || p.contains("wireless") || m.contains("802.11") {
+    // Before Wi-Fi: "Wireless WAN" also contains "wireless".
+    let r = if p.contains("wireless wan") || p.contains("wwan") || m.contains("wireless wan") {
+        "Mobile broadband"
+    } else if p.contains("802.11") || p.contains("wireless") || m.contains("802.11") {
         "Wi-Fi"
     } else if p == "802.3" || ((p.is_empty() || p == "unspecified") && m == "802.3") {
         "Ethernet"
     } else if p.contains("bluetooth") {
         "Bluetooth"
-    } else if p.contains("wireless wan") || p.contains("wwan") || m.contains("wireless wan") {
-        "Mobile broadband"
     } else if !pmedia.is_empty() && p != "unspecified" {
         return Some(pmedia.to_string());
     } else if !media.is_empty() {
@@ -671,6 +702,27 @@ fn parse(json: &str) -> Result<Vec<AdapterInfo>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnels_are_told_from_hyper_v_switches() {
+        const ETHERNET: u32 = 6;
+        assert!(is_tunnel(53, "NordLynx", "NordLynx Adapter"), "by type (Wintun)");
+        assert!(is_tunnel(23, "Work", "WAN Miniport (L2TP)"));
+        assert!(is_tunnel(ETHERNET, "Ethernet 2", "TAP-Windows Adapter V9"));
+        assert!(is_tunnel(ETHERNET, "Ethernet 3", "PANGP Virtual Ethernet Adapter"));
+        assert!(!is_tunnel(ETHERNET, "Ethernet", "Realtek Gaming 2.5GbE Family Controller"));
+        assert!(!is_tunnel(71, "Wi-Fi", "Intel(R) Wi-Fi 6 AX201"));
+        // A virtual switch, and the network adapter of a virtual PC, carry the internet.
+        assert!(!is_tunnel(ETHERNET, "vEthernet (External)", "Hyper-V Virtual Ethernet Adapter"));
+        assert!(!is_tunnel(ETHERNET, "Ethernet", "Microsoft Hyper-V Network Adapter"));
+        assert!(is_virtual("vEthernet (External)", "Hyper-V Virtual Ethernet Adapter"));
+    }
+
+    #[test]
+    fn mobile_broadband_isnt_wifi() {
+        assert_eq!(friendly_media("Wireless WAN", "Wireless WAN").as_deref(), Some("Mobile broadband"));
+        assert_eq!(friendly_media("Native 802.11", "Native 802.11").as_deref(), Some("Wi-Fi"));
+    }
 
     const SAMPLE: &str = r#"{"adapters":[
         {"name":"Wi-Fi","desc":"Intel(R) Wi-Fi 6 AX201 160MHz","status":"Up","speed":"866.7 Mbps","media":"Native 802.11","pmedia":"Native 802.11","mac":"AA-BB-CC-DD-EE-01","duplex":null,"driver":"22.250.1.2","idx":12,"virt":false,"hw":true},
@@ -823,47 +875,6 @@ mod tests {
         // And the built shape goes through parse.
         let doc = json!({ "adapters": a, "ips": [], "routes": [], "ifm": [], "dns": [] });
         assert_eq!(parse(&doc.to_string()).unwrap().len(), 2);
-    }
-
-    /// The PowerShell script this module used before 0.9.0, kept only to
-    /// check the in-process read against it.
-    const OLD_SCRIPT: &str = r#"
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$ErrorActionPreference = 'SilentlyContinue'
-$ad = @(Get-NetAdapter | ForEach-Object { [pscustomobject]@{
-  name = [string]$_.Name; desc = [string]$_.InterfaceDescription; status = [string]$_.Status
-  speed = [string]$_.LinkSpeed; media = [string]$_.MediaType; pmedia = [string]$_.PhysicalMediaType
-  mac = [string]$_.MacAddress; duplex = $_.FullDuplex; driver = [string]$_.DriverVersion
-  idx = [int]$_.ifIndex; virt = $_.Virtual; hw = $_.HardwareInterface } })
-$ip = @(Get-NetIPAddress | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; ip = [string]$_.IPAddress; fam = [int]$_.AddressFamily } })
-$rt = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0','::/0' | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; hop = [string]$_.NextHop; fam = [int]$_.AddressFamily; metric = [int]$_.RouteMetric } })
-$im = @(Get-NetIPInterface | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; fam = [int]$_.AddressFamily; metric = [int]$_.InterfaceMetric } })
-$dns = @(Get-DnsClientServerAddress | ForEach-Object { [pscustomobject]@{
-  idx = [int]$_.InterfaceIndex; fam = [int]$_.AddressFamily; servers = @($_.ServerAddresses) } })
-[pscustomobject]@{ adapters = $ad; ips = $ip; routes = $rt; ifm = $im; dns = $dns } | ConvertTo-Json -Depth 5 -Compress
-"#;
-    /// Parity check: the old PowerShell read and the new in-process read
-    /// must give the same adapter list on this PC. Read-only.
-    /// `cargo test parity_with_powershell -- --ignored --nocapture`
-    #[test]
-    #[ignore]
-    fn parity_with_powershell() {
-        let old = parse(&crate::util::powershell(OLD_SCRIPT).unwrap()).unwrap();
-        let new = list().unwrap();
-        println!("old: {} adapters, new: {} adapters", old.len(), new.len());
-        let show = |l: &[AdapterInfo]| l.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>();
-        let (o, n) = (show(&old), show(&new));
-        for (i, (a, b)) in o.iter().zip(n.iter()).enumerate() {
-            if a == b {
-                println!("[{i}] same: {a}");
-            } else {
-                println!("[{i}] DIFF\n  old: {a}\n  new: {b}");
-            }
-        }
-        assert_eq!(o, n);
     }
 
     /// `cargo test live_adapters -- --ignored --nocapture`

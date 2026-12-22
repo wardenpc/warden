@@ -255,7 +255,8 @@ fn read_gpu_prefs() -> Result<Vec<GpuPref>, String> {
     Ok(out)
 }
 
-fn read_windows_build() -> Option<u32> {
+/// The Windows build number, e.g. 26200.
+pub fn read_windows_build() -> Option<u32> {
     let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(CURRENT_VERSION, KEY_READ).ok()?;
     let s: String = key.get_value("CurrentBuildNumber").ok()?;
     s.trim().parse().ok()
@@ -271,7 +272,7 @@ pub const HAGS_BUILD: u32 = 19041;
 
 /// Read one DWORD through the shared read-only helper. A value of another
 /// type is an error (shown as "Unable to verify"), never a guess.
-fn reg_dword(root: &str, path: &str, name: &str) -> Result<Option<u32>, String> {
+pub(crate) fn reg_dword(root: &str, path: &str, name: &str) -> Result<Option<u32>, String> {
     match crate::backup::read_value(root, path, name)? {
         None => Ok(None),
         Some(crate::backup::RegValue::Dword(v)) => Ok(Some(v)),
@@ -713,10 +714,9 @@ fn eval_vrr(raw: Option<&AuditRaw>, ctx: &AuditCtx) -> AuditItem {
             } else if d.vrr_on + d.vrr_off > 0 {
                 "At least one connected display supports variable refresh rate.".to_string()
             } else if d.vrr_not_supported == d.monitors {
-                "Windows reports no VRR support on your display(s). This option has no effect there.".to_string()
+                "Windows reports no VRR support on your displays. This option has no effect there.".to_string()
             } else {
-                "VRR support of your display(s): unable to verify. Windows has no reliable way to report it."
-                    .to_string()
+                "VRR support of your displays: unable to verify. Windows has no reliable way to report it.".to_string()
             };
             if d.monitors > 1 {
                 s.push_str(" With several monitors, VRR applies to the monitor the game is on, and mixed refresh rates can interfere.");
@@ -960,7 +960,7 @@ fn eval_hags(raw: Option<&AuditRaw>, ctx: &AuditCtx) -> AuditItem {
     it.drawbacks = "Most games show no difference, and results vary by GPU, driver and game. Some combinations \
         stutter or run slightly slower. Needs a restart to change.";
     it.how_to_change = "Settings > System > Display > Graphics > Change default graphics settings > \
-        Hardware-accelerated GPU scheduling (or the switch on this page).";
+        Hardware-accelerated GPU scheduling (or Optimize > Tweaks).";
     it.relevance = "Depends on your GPU and driver. Neither setting is universally better.".into();
     let Some(raw) = raw else { return not_checked(it) };
     let v = match &raw.hags {
@@ -985,7 +985,7 @@ fn eval_game_mode(raw: Option<&AuditRaw>) -> AuditItem {
     it.benefits = "Windows prioritises the foreground game and holds back Windows Update work and some \
         notifications while you play.";
     it.drawbacks = "Rarely, background apps (streaming, recording) get less CPU time while a game runs.";
-    it.how_to_change = "Settings > Gaming > Game Mode (or the switch on this page).";
+    it.how_to_change = "Settings > Gaming > Game Mode (or Optimize > Tweaks).";
     it.relevance = "Applies to every game Windows recognises.".into();
     let Some(raw) = raw else { return not_checked(it) };
     let v = match &raw.game_mode {
@@ -1043,7 +1043,7 @@ fn eval_power_plan(raw: Option<&AuditRaw>, ctx: &AuditCtx) -> AuditItem {
     it.drawbacks = "Higher idle power, heat and fan noise, and shorter battery life on laptops. On Ryzen 9 X3D \
         processors with two CCDs it can make games slower, because AMD's driver needs the Balanced plan's core \
         parking.";
-    it.how_to_change = "Control Panel > Power Options (or the switch on this page).";
+    it.how_to_change = "Control Panel > Power Options (or Optimize > Tweaks).";
     it.relevance = "AMD and Intel tune current processors for the Balanced plan. Intel says Core Ultra 200S \
         processors get full performance on Balanced with an up-to-date Windows."
         .into();

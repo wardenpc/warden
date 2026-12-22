@@ -6,7 +6,7 @@ use eframe::egui::Ui;
 
 use super::super::theme::Theme;
 use super::super::widgets::{self, Tone};
-use crate::net_scanspike::{Summary, Verdict, MIN_SPIKES};
+use crate::net_scanspike::{Summary, Verdict, MIN_NEAR, MIN_SPIKES};
 
 /// What to show for a run's summary: (callout title, body), or a plain note.
 #[derive(Debug, PartialEq)]
@@ -27,6 +27,17 @@ fn line(s: &Summary, running: bool) -> Option<Line> {
             format!("{} of {} {} came right after a Wi-Fi scan", s.near_scan, s.spikes, spikes(s.spikes)),
             ADVICE.into(),
         )),
+        Verdict::Partly => Some(Line::Note(format!(
+            "Wi-Fi scan check: {} of {} {} came right after a Wi-Fi scan. {}",
+            s.near_scan,
+            s.spikes,
+            spikes(s.spikes),
+            if s.near_scan >= MIN_NEAR {
+                "That is more than chance would give, but not most of them: scans may be part of the cause."
+            } else {
+                "That is too few to tell from chance."
+            }
+        ))),
         Verdict::NotLinked => Some(Line::Note(format!(
             "Wi-Fi scan check: {} of {} {} came right after a Wi-Fi scan, about what chance alone would give. \
              Wi-Fi scans don't look like the cause.",
@@ -80,6 +91,10 @@ mod tests {
     fn other_verdicts() {
         let Some(Line::Note(n)) = line(&sum(6, 1, 5, Verdict::NotLinked), true) else { panic!() };
         assert!(n.contains("1 of 6 lag spikes") && n.contains("chance"));
+        let Some(Line::Note(n)) = line(&sum(10, 4, 10, Verdict::Partly), true) else { panic!() };
+        assert!(n.contains("4 of 10 lag spikes") && n.contains("more than chance"), "{n}");
+        let Some(Line::Note(n)) = line(&sum(6, 2, 10, Verdict::Partly), true) else { panic!() };
+        assert!(n.contains("too few to tell") && !n.contains("more than"), "{n}");
         let Some(Line::Note(n)) = line(&sum(1, 0, 2, Verdict::NotEnough), true) else { panic!() };
         assert!(n.contains("1 lag spike so far") && n.contains("at least 5"));
         let Some(Line::Note(n)) = line(&sum(6, 0, 0, Verdict::NotEnough), true) else { panic!() };

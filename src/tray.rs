@@ -1,4 +1,4 @@
-//! Notification-area (system tray) icon for "Minimize to tray" (v0.4).
+//! Notification-area (system tray) icon for "Close to tray" (v0.4).
 //!
 //! Design and safety rules: docs/design/v0.4-features.md section 2.I.
 //!
@@ -30,7 +30,9 @@
 //!       of the next frame (or from the fallback timer).
 //!     * Exit: remove the icon, queue `TrayEvent::ExitRequested`, and make the
 //!       app close even if no frame can run while hidden (see `Backend::close_now`).
-//!     * WM_ENDSESSION: same as Exit.
+//!       While a change is running, the first Exit shows the window and queues
+//!       `TrayEvent::ExitWaits` instead (see `Tray::set_exit_waits`).
+//!     * WM_ENDSESSION: closes at once, also during a change.
 //! - TaskbarCreated: NIM_DELETE then NIM_ADD (no duplicates).
 //! - WM_NCDESTROY: NIM_DELETE, RemoveWindowSubclass, mark destroyed. After
 //!   that the HWND is never used again (Drop only frees memory).
@@ -93,6 +95,9 @@ pub enum TrayEvent {
     Restored,
     /// "Exit" from the tray menu or Windows session end: the app must close.
     ExitRequested,
+    /// "Exit" from the tray menu while a change is running: the window is
+    /// shown, and the app says that it closes once the change is done.
+    ExitWaits,
 }
 
 /// Fixed subclass id ("WDTR"): a second `SetWindowSubclass` replaces, never adds.
@@ -340,8 +345,13 @@ struct Shared {
     destroyed: Cell<bool>,
     /// A subclass may still point at this block: it is never freed.
     pinned: Cell<bool>,
+    /// The icon's menu is open: `handle` is still using this block, so
+    /// closing the tray meanwhile never frees it.
+    in_menu: Cell<bool>,
     /// Exit already started (menu Exit or session end).
     exiting: Cell<bool>,
+    /// A change is running: the next menu Exit waits for it.
+    exit_waits: Cell<bool>,
     /// The window is hidden to the tray (cloaked, tool window, property set).
     hidden: Cell<bool>,
     /// `HIDDEN_PROP` is set on the window.
@@ -375,7 +385,9 @@ impl Shared {
             icon: Cell::new(false),
             destroyed: Cell::new(false),
             pinned: Cell::new(false),
+            in_menu: Cell::new(false),
             exiting: Cell::new(false),
+            exit_waits: Cell::new(false),
             hidden: Cell::new(false),
             prop: Cell::new(false),
             reveals: Cell::new(0),
@@ -698,6 +710,12 @@ impl Shared {
     fn command(&self, cmd: usize) {
         match cmd {
             CMD_OPEN if !self.exiting.get() => self.request_reveal(),
+            // Only once: choosing Exit again exits at once, even if the app
+            // never draws another frame.
+            CMD_EXIT if !self.exiting.get() && self.exit_waits.replace(false) => {
+                self.push(TrayEvent::ExitWaits);
+                self.request_reveal();
+            }
             CMD_EXIT => self.exit(),
             _ => {}
         }
@@ -779,8 +797,13 @@ impl Shared {
                         WM_CONTEXTMENU => {
                             let x = (wparam & 0xFFFF) as u16 as i16 as i32;
                             let y = ((wparam >> 16) & 0xFFFF) as u16 as i16 as i32;
+                            self.in_menu.set(true);
                             let cmd = self.backend.show_menu(self.hwnd, x, y, self.hidden.get());
-                            self.command(cmd);
+                            self.in_menu.set(false);
+                            // The tray may have been closed while the menu was open.
+                            if !self.destroyed.get() {
+                                self.command(cmd);
+                            }
                         }
                         _ => {}
                     }
@@ -914,6 +937,13 @@ impl Tray {
         }
     }
 
+    /// Should the next Exit from the menu wait for a running change?
+    pub fn set_exit_waits(&self, waits: bool) {
+        if let Some(s) = self.state() {
+            s.exit_waits.set(waits);
+        }
+    }
+
     /// False once the icon or subclass is gone (window destroyed, icon could
     /// not be re-added after an Explorer restart, ...). The app then treats
     /// the tray as failed and closes normally from then on.
@@ -962,7 +992,7 @@ impl Tray {
     pub fn shutdown(&mut self) {
         let Some(s) = self.state() else { return };
         s.teardown();
-        let may_free = !s.pinned.get();
+        let may_free = !s.pinned.get() && !s.in_menu.get();
         ACTIVE.with(|a| {
             if std::ptr::eq(a.get(), self.shared) {
                 a.set(std::ptr::null());
@@ -973,7 +1003,7 @@ impl Tray {
             // referenced it has been removed (or the window is gone).
             drop(unsafe { Box::from_raw(self.shared) });
         }
-        // Else deliberately leaked: a subclass might still reach it.
+        // Else deliberately leaked: a subclass or its open menu might still reach it.
         self.shared = std::ptr::null_mut();
     }
 }
@@ -1170,12 +1200,22 @@ impl Backend for Win32 {
         for (dst, src) in d.szTip.iter_mut().zip("Warden".encode_utf16()) {
             *dst = src;
         }
-        // SAFETY: fully initialised struct on our stack.
-        if unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0 {
-            Ok(())
-        } else {
-            Err(Self::last_error())
+        // While Explorer is still starting, an add can time out: try again
+        // before giving up. A timed-out add may have worked, so it is removed
+        // first (a second add of the same icon fails).
+        let mut error = 0;
+        for wait_ms in [0, 300, 700] {
+            if wait_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                self.delete_icon(hwnd);
+            }
+            // SAFETY: fully initialised struct on our stack.
+            if unsafe { Shell_NotifyIconW(NIM_ADD, &d) } != 0 {
+                return Ok(());
+            }
+            error = Self::last_error();
         }
+        Err(error)
     }
 
     fn set_icon_version(&self, hwnd: isize) -> Result<(), u32> {
@@ -1283,21 +1323,9 @@ impl Backend for Win32 {
         // No icon (or the balloon failed): a message box without an owner, on
         // its own thread so the UI thread keeps running. A failed spawn is
         // ignored (never panic: this can run from a Drop).
-        let text = crate::util::wide(text);
+        let text = text.to_string();
         let _ = std::thread::Builder::new().name("warden-notice".into()).spawn(move || {
-            use windows_sys::Win32::UI::WindowsAndMessaging::{
-                MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
-            };
-            let title = crate::util::wide("Warden");
-            // SAFETY: NUL-terminated strings owned by this thread; no owner.
-            unsafe {
-                MessageBoxW(
-                    std::ptr::null_mut(),
-                    text.as_ptr(),
-                    title.as_ptr(),
-                    MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
-                )
-            };
+            crate::util::message_box(&text, windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING)
         });
     }
 
@@ -2111,6 +2139,42 @@ mod tests {
         assert_clean(&w);
     }
 
+    /// Exit during a change shows the window and waits; choosing it again, or
+    /// the session ending, closes at once.
+    #[test]
+    fn exit_during_a_change_shows_the_window_first() {
+        for (again, wparam) in [(WM_COMMAND, CMD_EXIT), (WM_ENDSESSION, 1)] {
+            for hidden in [true, false] {
+                let w = world(&[10]);
+                let t = init(&w, 10).unwrap();
+                if hidden {
+                    t.hide().unwrap();
+                }
+                t.set_exit_waits(true);
+                assert_eq!(dispatch(&w, 10, WM_COMMAND, CMD_EXIT, 0), Some(0));
+                settle(&w, &t);
+                assert_shown(&w, 10);
+                assert_eq!(w.borrow().focused, Some(10), "brought to the front");
+                assert!(t.is_alive(), "still there while it waits");
+                assert_eq!(t.take_events(), vec![TrayEvent::ExitWaits, TrayEvent::Restored]);
+                // No frame ran since, so the app has told the tray nothing new.
+                assert_eq!(dispatch(&w, 10, again, wparam, 0), Some(0));
+                assert_eq!(t.take_events(), vec![TrayEvent::ExitRequested]);
+                assert!(w.borrow().dead.contains(&10));
+                drop(t);
+                assert_clean(&w);
+            }
+        }
+        // The session ends during a change: no waiting.
+        let w = world(&[10]);
+        let t = init(&w, 10).unwrap();
+        t.set_exit_waits(true);
+        assert_eq!(dispatch(&w, 10, WM_ENDSESSION, 1, 0), Some(0));
+        assert_eq!(t.take_events(), vec![TrayEvent::ExitRequested]);
+        drop(t);
+        assert_clean(&w);
+    }
+
     // ---- hide to tray (DWM cloak) ------------------------------------------
 
     #[test]
@@ -2422,6 +2486,18 @@ mod tests {
         assert_eq!(w.borrow().focused, Some(10));
         drop(t);
         assert_clean(&w);
+    }
+
+    /// Closing the tray while its menu is open (Explorer restarted meanwhile)
+    /// keeps the block the menu's handler is still using.
+    #[test]
+    fn closing_the_tray_under_its_open_menu_frees_nothing() {
+        let w = world(&[10]);
+        let t = init(&w, 10).unwrap();
+        t.state().unwrap().in_menu.set(true);
+        drop(t);
+        assert_eq!(live_states(), 1, "kept for the open menu");
+        assert!(w.borrow().subclass.is_empty() && w.borrow().icons.is_empty(), "the rest is still cleaned up");
     }
 
     #[test]

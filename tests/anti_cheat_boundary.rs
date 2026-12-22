@@ -74,6 +74,39 @@ const BANNED: &[(&str, &str)] = &[
     ("WTSEnumerateProcessesExW", "process listing"),
     ("EnumProcessModulesEx", "process inspection"),
     ("K32EnumProcessModulesEx", "process inspection"),
+    ("WTSEnumerateProcessesA", "process listing"),
+    ("WTSEnumerateProcessesExA", "process listing"),
+    ("RmGetList", "listing the programs that use a file"),
+    ("GetExtendedTcpTable", "listing programs by connection"),
+    ("GetExtendedUdpTable", "listing programs by connection"),
+    ("wmic process", "process listing"),
+    ("gps", "process listing"),
+    ("GPU Engine", "per-process performance counters"),
+    // Other programs' processes and threads.
+    ("GetModuleFileNameExW", "process inspection"),
+    ("K32GetModuleFileNameExW", "process inspection"),
+    ("GetProcessImageFileNameW", "process inspection"),
+    ("K32GetProcessImageFileNameW", "process inspection"),
+    ("QueryWorkingSet", "game memory"),
+    ("QueryWorkingSetEx", "game memory"),
+    ("NtQueryVirtualMemory", "game memory"),
+    ("NtMapViewOfSection", "injection"),
+    ("RtlCreateUserThread", "injection"),
+    ("NtOpenThread", "handles to other processes' threads"),
+    ("SuspendThread", "controlling other threads"),
+    ("SetThreadContext", "injection"),
+    ("NtSuspendProcess", "controlling other processes"),
+    ("AttachThreadInput", "another program's input"),
+    ("TerminateProcess", "ending other processes"),
+    ("SetPriorityClass", "changing a running program"),
+    ("SetProcessAffinityMask", "changing a running program"),
+    // Drivers and tracing.
+    ("StartServiceW", "starting services or drivers"),
+    ("New-Service", "installing services or drivers"),
+    ("sc.exe create", "installing services or drivers"),
+    ("StartTraceW", "event tracing"),
+    ("OpenTraceW", "event tracing"),
+    ("EnableTraceEx2", "event tracing"),
     // Input and graphics hooks.
     ("SetWindowsHookEx", "input or window hooks"),
     ("SetWindowsHookExW", "input or window hooks"),
@@ -105,6 +138,11 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     // Single instance: find and bring forward Warden's own window (matched by a window property).
     ("EnumWindows", "main.rs", 2, "find Warden's own window"),
     ("GetWindowThreadProcessId", "main.rs", 2, "Warden's own window"),
+    ("GetWindowTextW", "main.rs", 2, "the title of a window that carries Warden's own mark"),
+    ("FindWindowW", "main.rs", 2, "Warden's own window, by title"),
+    // The tray menu gives focus back to the window that had it. Only the window handle is used.
+    ("GetForegroundWindow", "tray.rs", 2, "give focus back after the tray menu"),
+    ("GetProcAddress", "priority/arch.rs", 2, "IsWow64Process2 for Warden itself"),
     // Starting a user-installed PresentMon that Warden verified (hidden, test builds only).
     ("CreateProcessW", "helper/pmtrust.rs", 2, "start the verified PresentMon copy"),
     // Security test of the helper's caller check: opens a child process the test itself started.
@@ -136,15 +174,23 @@ fn src_files() -> Vec<(String, String)> {
             }
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = top.join("src");
     let mut files = Vec::new();
     walk(&root, &mut files);
     assert!(files.len() > 50, "the source tree was found");
+    // The setup program and the build scripts too.
+    let setup = top.join("setup");
+    let before = files.len();
+    walk(&setup.join("src"), &mut files);
+    walk(&setup.join("examples"), &mut files);
+    assert!(files.len() > before, "the setup sources were found");
+    files.extend([top.join("build.rs"), setup.join("build.rs")].into_iter().filter(|p| p.is_file()));
     files
         .into_iter()
         .map(|p| {
-            let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-            (rel, std::fs::read_to_string(&p).unwrap())
+            let rel = p.strip_prefix(&root).or_else(|_| p.strip_prefix(top)).unwrap();
+            (rel.to_string_lossy().replace('\\', "/"), std::fs::read_to_string(&p).unwrap())
         })
         .collect()
 }
@@ -247,16 +293,19 @@ fn sensitive_apis_only_where_listed() {
 #[test]
 fn no_banned_windows_features_or_crates() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    for f in BANNED_FEATURES {
-        assert!(!toml.contains(&format!("\"{f}\"")), "Cargo.toml enables {f}");
-    }
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
-    for c in BANNED_CRATES {
-        assert!(
-            !lock.contains(&format!("name = \"{c}\"\n")) && !lock.contains(&format!("name = \"{c}\"\r\n")),
-            "Cargo.lock has the {c} crate"
-        );
+    for dir in [root.to_path_buf(), root.join("setup")] {
+        let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+        for f in BANNED_FEATURES {
+            assert!(!toml.contains(&format!("\"{f}\"")), "{}: Cargo.toml enables {f}", dir.display());
+        }
+        let lock = std::fs::read_to_string(dir.join("Cargo.lock")).unwrap();
+        for c in BANNED_CRATES {
+            assert!(
+                !lock.contains(&format!("name = \"{c}\"\n")) && !lock.contains(&format!("name = \"{c}\"\r\n")),
+                "{}: Cargo.lock has the {c} crate",
+                dir.display()
+            );
+        }
     }
 }
 

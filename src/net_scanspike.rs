@@ -34,7 +34,10 @@ pub const SCAN_AFTER: Duration = Duration::from_secs(2);
 /// Spikes needed before Warden says anything about scans.
 pub const MIN_SPIKES: usize = 5;
 /// Spikes near a scan needed for the "linked" verdict.
-const MIN_NEAR: usize = 3;
+pub const MIN_NEAR: usize = 3;
+/// A longer wait than this between two pings is time nothing was measured (the
+/// PC slept, or the address couldn't be looked up).
+const MAX_GAP: Duration = Duration::from_secs(10);
 /// Memory bound for long runs (hours of monitoring stay far below this).
 const MAX_EVENTS: usize = 20_000;
 
@@ -48,6 +51,8 @@ pub struct SpikeTracker {
     scans: Vec<Duration>,
     first: Option<Duration>,
     last: Option<Duration>,
+    /// Time inside gaps longer than `MAX_GAP`.
+    unmeasured: Duration,
 }
 
 /// What the run shows so far.
@@ -57,7 +62,10 @@ pub enum Verdict {
     NotEnough,
     /// Clearly more spikes near a scan than chance would give.
     Linked,
-    /// Spikes near scans no more often than chance would give.
+    /// More spikes near a scan than chance would give, but not most of them, or
+    /// too few to tell.
+    Partly,
+    /// Spikes near scans about as often as chance would give.
     NotLinked,
 }
 
@@ -69,7 +77,7 @@ pub struct Summary {
     pub near_scan: usize,
     /// Wi-Fi scans Windows reported during the run.
     pub scans: usize,
-    /// Share (0..1) of the run that lies near a scan: what chance would give.
+    /// Share (0..1) of the measured time that lies near a scan: what chance would give.
     pub chance: f64,
     pub verdict: Verdict,
 }
@@ -83,6 +91,10 @@ impl SpikeTracker {
     /// do not end one.
     pub fn add_sample(&mut self, t: Duration, rtt_ms: Option<f64>) {
         self.first.get_or_insert(t);
+        let gap = t.saturating_sub(self.last.unwrap_or(t));
+        if gap > MAX_GAP {
+            self.unmeasured += gap;
+        }
         self.last = Some(t);
         let Some(v) = rtt_ms else { return };
         let spike = self.recent.len() >= MIN_BASELINE && v > threshold(median(&self.recent));
@@ -108,7 +120,9 @@ impl SpikeTracker {
         scans.sort();
         let near_scan = self.spikes.iter().filter(|&&s| near_any(s, &scans)).count();
         let chance = match (self.first, self.last) {
-            (Some(a), Some(b)) if b > a => covered(&scans, a, b).as_secs_f64() / (b - a).as_secs_f64(),
+            (Some(a), Some(b)) if b > a + self.unmeasured => {
+                (covered(&scans, a, b).as_secs_f64() / (b - a - self.unmeasured).as_secs_f64()).min(1.0)
+            }
             _ => 0.0,
         };
         let spikes = self.spikes.len();
@@ -118,6 +132,8 @@ impl SpikeTracker {
             let share = near_scan as f64 / spikes as f64;
             if near_scan >= MIN_NEAR && share >= 0.5 && share >= 2.0 * chance {
                 Verdict::Linked
+            } else if near_scan > 0 && share >= 2.0 * chance {
+                Verdict::Partly
             } else {
                 Verdict::NotLinked
             }
@@ -224,6 +240,18 @@ mod tests {
     }
 
     #[test]
+    fn more_than_chance_but_not_most_is_said_as_that() {
+        // One scan a minute covers about 12% of the run; 4 of 10 spikes is 40%.
+        let scans: Vec<u64> = (1..=10).map(|k| k * 60_000).collect();
+        let mut spikes: Vec<u64> = (1..=4).map(|k| k * 60_000 - 1_000).collect();
+        spikes.extend((4..10).map(|k| k * 60_000 + 30_000));
+        let s = run(620, 12.0, &spikes, 150.0, &scans);
+        assert_eq!((s.spikes, s.near_scan), (10, 4));
+        assert!(s.chance < 0.15, "{}", s.chance);
+        assert_eq!(s.verdict, Verdict::Partly);
+    }
+
+    #[test]
     fn too_few_spikes_or_no_scans_says_nothing() {
         let scans = [60_000, 120_000];
         let s = run(200, 12.0, &[59_500, 119_500], 150.0, &scans);
@@ -298,6 +326,26 @@ mod tests {
         let spikes: Vec<u64> = (1..=8).map(|k| k * 35_000).collect();
         let s = run(310, 12.0, &spikes, 150.0, &scans);
         assert!(s.chance > 0.6, "{}", s.chance);
+        assert_eq!(s.verdict, Verdict::NotLinked);
+    }
+
+    /// Hours asleep in the middle of a run have no pings and no scans: they
+    /// must not make the scans look rare.
+    #[test]
+    fn time_asleep_does_not_lower_the_chance() {
+        let mut tr = SpikeTracker::new();
+        for start in [0, 8 * 3_600_000] {
+            for i in 0..310 {
+                let t = i * 500;
+                if t % 10_000 == 0 {
+                    tr.add_scan(ms(start + t));
+                }
+                tr.add_sample(ms(start + t), Some(if t > 0 && t % 35_000 == 0 { 150.0 } else { 12.0 }));
+            }
+        }
+        let s = tr.summary();
+        assert_eq!((s.spikes, s.near_scan), (8, 8));
+        assert!(s.chance > 0.6 && s.chance <= 1.0, "{}", s.chance);
         assert_eq!(s.verdict, Verdict::NotLinked);
     }
 

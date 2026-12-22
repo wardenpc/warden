@@ -72,6 +72,7 @@ const
   EXIT_APP_OPEN = 3;
   EXIT_KEPT = 11;
   EXIT_DATA_KEPT = 12;
+  EXIT_OTHER_ACCOUNT = 13;
   // Admin-only record of the warden.exe setup installed (audit M1): the
   // uninstaller runs only a copy that matches it.
   INSTALL_KEY = 'Software\Warden\Install';
@@ -262,36 +263,72 @@ begin
   DeleteFile(RevertResultFile());
 end;
 
+// Uninstall, no answers possible (/SILENT or /VERYSILENT): Warden's changes
+// and data (the records a reinstalled Warden undoes them with) stay; the log
+// and a notice in the kept data folder say so.
+// (The notice says changes are in effect, so only when that is known.)
+procedure KeepSilently(Known: Boolean; Why: String);
+var
+  Code: Integer;
+begin
+  ChangesKept := True;
+  SilentKept := True;
+  Log('Silent uninstall: ' + Why + ' Warden''s records are kept in ' + WardenDataDir() + ' and ' + ProtectedDir() +
+      '. To undo changes, install Warden again and choose Revert everything on its Overview page.');
+  if not Known then
+    Exit;
+  if Exec(TrustedExe, '--uninstall-notice', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Log('Notice written: Warden was uninstalled - changes still in effect.txt, in the kept data folder')
+  else
+    Log('No notice was written: no data folder was found, or it couldn''t be written to.');
+end;
+
 // Before anything is removed: offer to undo Warden's changes while its
-// backups still exist.
+// backups still exist. A silent uninstall shows nothing: no box in the
+// uninstall part comes before its silent case.
 function InitializeUninstall(): Boolean;
 var
   Exe, Summary: String;
   Code: Integer;
+  Checked: Boolean;
 begin
   Result := True;
   ChangesKept := False;
   SilentKept := False;
   TrustedExe := '';
+  // An antivirus may have taken it: then nothing can be checked or undone.
   if not FileExists(ExpandConstant('{app}\warden.exe')) then
+  begin
+    ChangesKept := True;
+    if UninstallSilent() then
+      KeepSilently(False, 'warden.exe is missing, so nothing was checked or undone.')
+    else if MsgBox('Warden''s program file (warden.exe) is missing, so the uninstaller can''t check for changes ' +
+         'still in effect or undo them.' + #13#10#13#10 +
+         'To undo them, choose No, install Warden again and use Revert everything on its Overview page. Warden''s ' +
+         'records of them stay in:' + #13#10 + WardenDataDir() + #13#10 + ProtectedDir() + #13#10#13#10 +
+         'Uninstall anyway?', mbError, MB_YESNO or MB_DEFBUTTON2) = IDNO then
+      Result := False;
     Exit;
+  end;
   TrustedExe := CheckedWarden();
   Exe := TrustedExe;
   if Exe = '' then
   begin
     // Nothing from the install folder runs. Warden's changes and data stay.
     ChangesKept := True;
-    if SuppressibleMsgBox('Warden''s program file has changed since it was installed, or setup couldn''t confirm ' +
+    if UninstallSilent() then
+      KeepSilently(False, 'warden.exe isn''t the one setup installed, so it wasn''t run and nothing was undone.')
+    else if MsgBox('Warden''s program file has changed since it was installed, or setup couldn''t confirm ' +
          'that its folder was safe, so the uninstaller won''t run it. Warden''s changes can''t be undone and its ' +
          'saved data can''t be deleted during this uninstall; they stay as they are.' + #13#10#13#10 +
-         'Continue uninstalling?', mbError, MB_YESNO, IDYES) = IDNO then
+         'Continue uninstalling?', mbError, MB_YESNO) = IDNO then
       Result := False;
     Exit;
   end;
-  if not Exec(Exe, '--uninstall-check', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
-    Exit;
+  Code := -1;
+  Checked := Exec(Exe, '--uninstall-check', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code);
 
-  if Code = EXIT_APP_OPEN then
+  if Checked and (Code = EXIT_APP_OPEN) then
   begin
     // A silent uninstall must not wait on a box nobody may see; Warden is
     // never closed for it. It stops, as Cancel does: nothing removed.
@@ -304,25 +341,43 @@ begin
     Exit;
   end;
 
-  if Code <> EXIT_HAS_CHANGES then
+  if Checked and (Code = 0) then
     Exit;
+  Log('--uninstall-check answered ' + IntToStr(Code));
+  // Any other answer isn't "nothing": the check itself failed.
+  Checked := Checked and ((Code = EXIT_HAS_CHANGES) or (Code = EXIT_OTHER_ACCOUNT));
 
-  // Silent uninstall: nobody to ask, so nothing on the PC is undone. The
-  // changes and Warden's data (the records a reinstalled Warden undoes them
-  // with) stay; the log and a notice in the kept data folder say so.
   if UninstallSilent() then
   begin
-    ChangesKept := True;
-    SilentKept := True;
-    Log('Silent uninstall: Warden''s changes to Windows were NOT undone and are still in effect. Warden''s ' +
-        'records of them are kept in ' + WardenDataDir() + ' and ' + ProtectedDir() + '. To undo them, ' +
-        'install Warden again and choose Revert everything on its Overview page.');
-    if not DirExists(WardenDataDir()) then
-      Log('No notice was written: ' + WardenDataDir() + ' doesn''t exist.')
-    else if Exec(Exe, '--uninstall-notice', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
-      Log('Notice written: ' + WardenDataDir() + '\Warden was uninstalled - changes still in effect.txt')
+    if Checked then
+      KeepSilently(True, 'Warden''s changes to Windows were NOT undone and are still in effect.')
     else
-      Log('The notice in ' + WardenDataDir() + ' couldn''t be written.');
+      KeepSilently(False, 'Warden couldn''t check for changes still in effect, so nothing was undone.');
+    Exit;
+  end;
+
+  if not Checked then
+  begin
+    ChangesKept := True;
+    if MsgBox('The uninstaller couldn''t check whether Warden still has changes in effect on this PC.' + #13#10#13#10 +
+         'To be sure, choose No, open Warden and use Revert everything on its Overview page, then uninstall ' +
+         'again.' + #13#10#13#10 +
+         'Uninstall anyway? Any changes stay as they are.', mbError, MB_YESNO or MB_DEFBUTTON2) = IDNO then
+      Result := False;
+    Exit;
+  end;
+
+  // Another administrator's password was typed: the signed-in account's own
+  // settings can't be changed from here, and undoing only the rest would
+  // leave half behind.
+  if Code = EXIT_OTHER_ACCOUNT then
+  begin
+    ChangesKept := True;
+    if MsgBox('Warden has changes in the Windows account that is signed in. This uninstaller runs as a different ' +
+         'administrator account, so it can''t undo them.' + #13#10#13#10 +
+         'Choose No, open Warden and use Revert everything on its Overview page, then uninstall again.' + #13#10#13#10 +
+         'Uninstall anyway? The changes stay as they are.', mbError, MB_YESNO or MB_DEFBUTTON2) = IDNO then
+      Result := False;
     Exit;
   end;
 
@@ -384,11 +439,14 @@ begin
   // Only the checked copy ever runs (CheckedWarden); without one the data stays.
   if (TrustedExe = '') or (CurUninstallStep <> usUninstall) or not (DirExists(WardenDataDir()) or DirExists(ProtectedDir())) then
     Exit;
-  // A silent uninstall that kept the changes keeps their records too, without
-  // asking (with /SILENT alone the prompt below would otherwise wait).
-  if SilentKept then
+  // A silent uninstall asks nothing, so it keeps the data (with /SILENT alone
+  // the prompt below would otherwise wait).
+  if UninstallSilent() then
   begin
-    Log('Silent uninstall with changes still in effect: Warden''s data was kept.');
+    if SilentKept then
+      Log('Silent uninstall: Warden''s data was kept, with its records of changes.')
+    else
+      Log('Silent uninstall: Warden''s data was kept. No changes were in effect.');
     Exit;
   end;
   Prompt := 'Also delete Warden''s saved data (settings, History and backups)?' + #13#10#13#10 +
@@ -400,16 +458,16 @@ begin
               'in these folders are what lets a reinstalled Warden undo them. Keeping them is recommended.';
     Default := MB_DEFBUTTON2;
   end;
-  if SuppressibleMsgBox(Prompt, mbConfirmation, MB_YESNO or Default, IDNO) <> IDYES then
+  if MsgBox(Prompt, mbConfirmation, MB_YESNO or Default) <> IDYES then
     Exit;
   Exe := TrustedExe;
   if not FileExists(Exe) or not Exec(Exe, '--delete-data', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
-    SuppressibleMsgBox('Warden''s data couldn''t be deleted, so it was left as it is:' + #13#10#13#10 +
-                       WardenDataDir() + #13#10 + ProtectedDir(), mbError, MB_OK, IDOK);
+    MsgBox('Warden''s data couldn''t be deleted, so it was left as it is:' + #13#10#13#10 +
+           WardenDataDir() + #13#10 + ProtectedDir(), mbError, MB_OK);
     Exit;
   end;
   Summary := ReadRevertResult();
   if Code <> 0 then
-    SuppressibleMsgBox('Some of Warden''s data was left as it is:' + #13#10#13#10 + Summary, mbInformation, MB_OK, IDOK);
+    MsgBox('Some of Warden''s data was left as it is:' + #13#10#13#10 + Summary, mbInformation, MB_OK);
 end;

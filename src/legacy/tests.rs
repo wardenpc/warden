@@ -13,7 +13,15 @@ const HAGS_KEY: &str = r"reg|hags|hklm\system\currentcontrolset\control\graphics
 const GAME_MODE_KEY: &str = r"reg|game_mode|hkcu\software\microsoft\gamebar\autogamemodeenabled";
 
 fn entry(root: &str, path: &str, name: &str, original: Option<RegValue>) -> RegEntry {
-    RegEntry { root: root.into(), path: path.into(), name: name.into(), original, written: None, origin: None }
+    RegEntry {
+        device: None,
+        root: root.into(),
+        path: path.into(),
+        name: name.into(),
+        original,
+        written: None,
+        origin: None,
+    }
 }
 
 /// A registry in a map, keyed case-insensitively.
@@ -829,6 +837,97 @@ fn a_save_failure_after_success_is_not_reported_again() {
     assert_eq!(fx2.records.len(), fx.records.len(), "nothing recorded again");
     assert!(fx2.registry_calls.is_empty() && fx2.reg.writes == 0);
     assert!(!lpath.exists(), "the clean-up still finishes");
+}
+
+/// Two network adapters changed by an older version: each record is its own.
+/// Dealing with the first (restored or kept) must not drop the second one,
+/// whose original would be lost without a word.
+#[test]
+fn the_same_setting_on_two_adapters_is_two_records() {
+    let _d = crate::util::scratch_data_dir("pre07-two-adapters");
+    let user = crate::backup::backup_path();
+    let lpath = user.with_file_name(LEGACY_FILE);
+    let class =
+        |n: &str| format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e972-e325-11ce-bfc1-08002be10318}}\{n}");
+    let ip = |g: &str| format!(r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{g}");
+    let (g1, g2) = ("{00000000-0000-0000-0000-0000000000A1}", "{00000000-0000-0000-0000-0000000000A2}");
+    let cases = [
+        ("nic_eee_off", "*EEE", class("0001"), class("0002"), RegValue::Sz("0".into()), Some(RegValue::Sz("1".into()))),
+        ("nagle_off", "TcpAckFrequency", ip(g1), ip(g2), RegValue::Dword(1), None),
+    ];
+    for (id, name, one, two, wardens, original) in cases {
+        for restore_first in [true, false] {
+            let mut f = LegacyFile { version: LEGACY_VERSION, set_aside_at: 5, ..Default::default() };
+            let entries = [&one, &two].map(|p| entry("HKLM", p, name, original.clone())).to_vec();
+            f.tweaks.insert(id.into(), entries);
+            save_legacy(&lpath, &f).unwrap();
+            let keys: Vec<String> = items(&f).iter().map(item_key).collect();
+            let mut fx = FakeFx::default();
+            for p in [&one, &two] {
+                fx.reg.set("HKLM", p, name, wardens.clone());
+            }
+
+            let (ok, text) = choose_with(&user, &mut fx, &keys[0], restore_first);
+            assert!(ok, "{text}");
+            // The next start: the second one still waits.
+            let n = run_with(&user, &mut fx).expect("something is still waiting");
+            assert_eq!(n.waiting.len(), 1, "{id}: {n:?}");
+            let left = load_legacy(&lpath).unwrap().unwrap();
+            assert_eq!(items(&left).iter().map(item_key).collect::<Vec<_>>(), [keys[1].clone()]);
+
+            let (ok, text) = choose_with(&user, &mut fx, &keys[1], true);
+            assert!(ok, "{text}");
+            assert_eq!(fx.reg.get("HKLM", &two, name), original, "{id}: the second adapter's original is back");
+            let first = if restore_first { original.clone() } else { Some(wardens.clone()) };
+            assert_eq!(fx.reg.get("HKLM", &one, name), first);
+            assert!(!lpath.exists(), "all done");
+        }
+    }
+}
+
+/// A result 0.9.0 recorded, under the name both adapters shared, doesn't
+/// count for the adapter still waiting after the update.
+#[test]
+fn a_result_recorded_by_0_9_0_drops_no_other_adapter() {
+    let path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\0002";
+    let mut f = LegacyFile::default();
+    f.tweaks.insert("nic_eee_off".into(), vec![entry("HKLM", path, "*EEE", None)]);
+    let shared = format!("{} (*EEE)", tweak_label("nic_eee_off"));
+    let mut fx = FakeFx::default();
+    fx.records.push(("nic_eee_off".into(), shared, Outcome::Restored("set back".into())));
+    let n = process(&mut f, &mut fx, |_| Ok(()), Pick::Nothing);
+    assert_eq!(n.waiting.len(), 1, "{n:?}");
+    assert_eq!(items(&f).len(), 1);
+}
+
+/// "Revert everything" leaves a game priority whose record doesn't say what
+/// Warden set: it may be the user's own. Choosing that game removes it.
+#[test]
+fn revert_everything_leaves_priorities_warden_cant_tell_from_the_users() {
+    let mut f = LegacyFile { game_priorities: vec!["old.exe".into()], ..Default::default() };
+    let mut fx = FakeFx::default();
+    let n = process(&mut f, &mut fx, |_| Ok(()), Pick::All);
+    assert_eq!((n.waiting.len(), n.undone.len()), (1, 0), "{n:?}");
+    assert_eq!(items(&f).len(), 1);
+    let n = process(&mut f, &mut fx, |_| Ok(()), Pick::One("priority|old.exe"));
+    assert_eq!(n.waiting.len(), 0, "{n:?}");
+    assert!(items(&f).is_empty());
+}
+
+/// Two older DNS records can carry the same connection name.
+#[test]
+fn two_dns_records_with_one_name_are_both_handled() {
+    let mut f = LegacyFile::default();
+    let other = LegacyDns { guid: "{00000000-0000-0000-0000-0000000000CD}".into(), ..dns_record(&[]) };
+    f.dns = vec![dns_record(&[]), other];
+    let mut fx = FakeFx::default();
+    let n = process(&mut f, &mut fx, |_| Ok(()), Pick::One(DNS_KEY));
+    assert_eq!(n.undone.len(), 1);
+    let n = process(&mut f, &mut fx, |_| Ok(()), Pick::Nothing);
+    assert_eq!(n.waiting, ["DNS servers (Ethernet)"], "the other one still waits");
+    let n = process(&mut f, &mut fx, |_| Ok(()), Pick::All);
+    assert_eq!((n.undone.len(), fx.dns_calls.len()), (1, 2));
+    assert!(items(&f).is_empty());
 }
 
 /// History's side of review F2: only the migration's own final results count,

@@ -24,6 +24,7 @@ impl WardenApp {
     /// Gaming & Display > Gaming configuration: the read-only Windows audit.
     pub(in crate::ui) fn page_gaming_setup(&mut self, ui: &mut Ui) {
         self.audit_section(ui);
+        self.driver_guide_card(ui);
         self.mouse_rate_card(ui);
     }
 
@@ -37,8 +38,7 @@ impl WardenApp {
             (i.time, n as u32, i.focused)
         });
         if let Some(s) = self.mouse.sampler.as_mut() {
-            let taken_at =
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let taken_at = crate::util::now();
             match s.frame(now, reports, focused, taken_at) {
                 Step::Running => ui.ctx().request_repaint(),
                 Step::Done(r) => {
@@ -188,7 +188,7 @@ impl WardenApp {
 
         let mut action = None;
         for (tier, title, note) in [
-            (Tier::Recommended, "Recommended", "Credible evidence, understood behaviour, reliable restoration."),
+            (Tier::Recommended, "Recommended", "Start here. Good evidence, clear effects and easy to undo."),
             (
                 Tier::Advanced,
                 "Advanced / Experimental",
@@ -261,7 +261,7 @@ impl WardenApp {
                 self.tour_mark(ui, Target::Tweaks, top);
             }
         }
-        if list.iter().all(|tw| !filter.keeps(tw, self.status_of(tw.id))) {
+        if list.iter().all(|tw| !self.tweak_listed(tw.id) || !filter.keeps(tw, self.status_of(tw.id))) {
             card(ui, &t, |ui| {
                 widgets::empty_state(ui, &t, "No settings match this filter", "Choose All to see every setting.")
             });
@@ -394,6 +394,14 @@ fn nothing_to_undo(id: &str) -> &'static str {
         "game_dvr_off" => {
             "Background recording is already off in Windows. Warden didn't turn it off, so there is nothing to undo \
              here. To turn it on, use \"Record what happened\" in Settings > Gaming > Captures."
+        }
+        "network_throttling" | "nagle_off" => {
+            "Already set this way, by another tool or by hand. Warden didn't change it, so there is nothing to undo \
+             here."
+        }
+        id if id.starts_with("nic_") => {
+            "Already set this way in the network driver. Warden didn't change it, so there is nothing to undo here. \
+             To change it, use the Advanced tab of the adapter's properties in Device Manager."
         }
         _ => {
             "Already set this way in Windows. Warden didn't change it, so there is nothing to undo here. To change \
@@ -534,17 +542,23 @@ fn state_caption(id: &str, on: bool, status: Status) -> &'static str {
     let driver_on = || {
         crate::tweaks::hags_caps_seen().is_some_and(|c| c.supported && !c.mixed && c.enabled && c.enabled_by_default)
     };
-    if id == "hags" && status == Status::WindowsDefault && driver_on() {
-        "On (driver default)"
-    } else {
-        switch_caption(id, on)
+    match (id, status) {
+        ("hags", Status::WindowsDefault) if driver_on() => "On (driver default)",
+        // No value stored: Windows decides, so "Off" would be a guess.
+        ("windowed_opt", Status::WindowsDefault) => "Not set by Warden",
+        // Two values that contradict each other.
+        ("game_mode", Status::Partial) => "Unclear",
+        _ => switch_caption(id, on),
     }
 }
+
+/// Width of the status column.
+pub(in crate::ui) const STATUS_COL: f32 = 112.0;
 
 /// Name | status | recommendation | admin / restart | ? | control.
 const ROW_COLS: [Col; 6] = [
     Col::Flex { weight: 1.0, min: 150.0 },
-    Col::Fixed(112.0),
+    Col::Fixed(STATUS_COL),
     Col::Fixed(120.0),
     // Fits "Admin" and "Restart" side by side: they need about 118 pt (114
     // overflowed; a cell now clips instead of widening the row).
@@ -563,9 +577,17 @@ fn tweak_row(ui: &mut Ui, t: &Theme, w: &[f32], tw: &TweakInfo, c: &RowCtx) -> O
     } else if c.busy {
         "Another action is running"
     } else if c.status == Status::Unsupported {
-        "No hardware in this PC offers this setting"
+        tweaks::unsupported_reason(tw.id)
     } else {
         "Current state could not be read, so it can't be changed safely"
+    };
+    // The switch can't show an undo then, but Warden still holds the original.
+    let undo_hint;
+    let hover = if c.has_backup && !c.busy && !c.loading && matches!(c.status, Status::Unsupported | Status::Unknown) {
+        undo_hint = format!("{hover}\n\nWarden changed this before. You can undo that on the History page.");
+        &undo_hint
+    } else {
+        hover
     };
     let row_h = 30.0;
     // Widths come from the caller, so the rows line up under its column header.
@@ -801,6 +823,14 @@ mod tests {
         assert!(!CatFilter::Applied.keeps(gm, Status::NotApplied));
         assert!(CatFilter::Available.keeps(gm, Status::WindowsDefault));
         assert!(!CatFilter::Available.keeps(gm, Status::Unsupported), "unsupported is not 'available'");
+        // A caption never says Off where Warden doesn't know that.
+        assert_eq!(state_caption("windowed_opt", false, Status::WindowsDefault), "Not set by Warden");
+        assert_eq!(state_caption("windowed_opt", false, Status::NotApplied), "Off");
+        assert_eq!(state_caption("game_mode", false, Status::Partial), "Unclear");
+        // Advice someone can follow: Windows Settings has no switch for these.
+        for id in ["network_throttling", "nagle_off", "nic_rss_on"] {
+            assert!(!nothing_to_undo(id).contains("Windows Settings"), "{id}");
+        }
         assert!(CatFilter::Restart.keeps(hags, Status::Applied));
         assert!(!CatFilter::Restart.keeps(gm, Status::NotApplied));
     }

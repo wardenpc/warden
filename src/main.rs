@@ -4,10 +4,12 @@
 mod admin_roundtrip;
 #[cfg(test)]
 mod adversarial_tests;
+mod app_update;
 mod audit;
 mod backup;
 mod bench;
 mod bios_guide;
+mod civil;
 mod corrections;
 mod crash;
 mod debloat;
@@ -15,6 +17,7 @@ mod display;
 mod display_modes;
 mod dll_hardening;
 mod drift;
+mod driver_guide;
 mod driver_history;
 mod drivers;
 mod elevated;
@@ -29,6 +32,7 @@ mod ident;
 mod investigate;
 mod knowledge;
 mod legacy;
+mod link_speed;
 mod monitor;
 mod mouse_rate;
 mod net_adapters;
@@ -152,8 +156,8 @@ fn claim_single_instance() -> bool {
 
 /// Find the running Warden's window: a top-level window titled "Warden" that
 /// carries Warden's instance property (set by the running instance, see
-/// ui/lifecycle.rs). Falls back to the first window titled "Warden" (v0.3
-/// behaviour) if none carries the property.
+/// ui/lifecycle.rs until it starts closing). Falls back to a message box
+/// titled "Warden": the notices shown before the window and after it.
 fn find_existing_window() -> windows_sys::Win32::Foundation::HWND {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, FindWindowW, GetPropW, GetWindowTextW};
@@ -166,12 +170,13 @@ fn find_existing_window() -> windows_sys::Win32::Foundation::HWND {
         // SAFETY: lp is the &mut Search passed to EnumWindows below, alive for
         // the whole enumeration; only read-only window queries are made.
         let s = &mut *(lp as *mut Search);
+        // Warden's own mark first, so no other program's title is read.
+        if GetPropW(hwnd, s.prop.as_ptr()).is_null() {
+            return 1;
+        }
         let mut buf = [0u16; 16];
         let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
-        if n > 0
-            && String::from_utf16_lossy(&buf[..n as usize]) == "Warden"
-            && !GetPropW(hwnd, s.prop.as_ptr()).is_null()
-        {
+        if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "Warden" {
             s.found = hwnd;
             return 0; // stop
         }
@@ -185,8 +190,10 @@ fn find_existing_window() -> windows_sys::Win32::Foundation::HWND {
         if !search.found.is_null() {
             return search.found;
         }
-        let title = util::wide("Warden");
-        FindWindowW(std::ptr::null(), title.as_ptr())
+        // The class Windows gives message boxes: no other program's window
+        // (an Explorer folder named Warden) is taken for this one.
+        let (class, title) = (util::wide("#32770"), util::wide("Warden"));
+        FindWindowW(class.as_ptr(), title.as_ptr())
     }
 }
 
@@ -194,15 +201,15 @@ fn find_existing_window() -> windows_sys::Win32::Foundation::HWND {
 /// notification area (not visible, carrying `tray::HIDDEN_PROP`, or still
 /// cloaked by itself: a cloaked window counts as visible), ask it to show
 /// itself (it must undo its own hiding); otherwise restore it directly as in
-/// v0.3.
-fn focus_existing_window() {
+/// v0.3. False when there is no window.
+fn focus_existing_window() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, GetPropW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+        AllowSetForegroundWindow, GetPropW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW,
         SetForegroundWindow, ShowWindow, SW_RESTORE,
     };
     let hwnd = find_existing_window();
     if hwnd.is_null() {
-        return;
+        return false;
     }
     let hidden_prop = util::wide(tray::HIDDEN_PROP);
     // SAFETY: hwnd came from a window enumeration a moment ago; every call
@@ -227,8 +234,35 @@ fn focus_existing_window() {
             }
             PostMessageW(hwnd, util::restore_message_id(), 0, 0);
         } else {
-            ShowWindow(hwnd, SW_RESTORE);
+            // Only from minimised: on a maximised window it would undo that.
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
             SetForegroundWindow(hwnd);
+        }
+    }
+    true
+}
+
+/// How long a start waits for a Warden that is just closing (it may still be
+/// saving, without a window) or just opening.
+const INSTANCE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Another Warden holds the single-instance claim. True when it ended within
+/// `wait`, so this one takes over; false when its window was brought forward
+/// or nothing changed. Generic over the two steps for tests.
+fn take_over(wait: std::time::Duration, mut focus: impl FnMut() -> bool, mut claim: impl FnMut() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if focus() {
+            return false;
+        }
+        if start.elapsed() >= wait {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200).min(wait));
+        if claim() {
+            return true;
         }
     }
 }
@@ -265,8 +299,9 @@ fn main() -> eframe::Result<()> {
             // Installer option while the app is open: never touch backups concurrently.
             std::process::exit(revert::EXIT_APP_OPEN);
         }
-        focus_existing_window();
-        return Ok(());
+        if !take_over(INSTANCE_WAIT, focus_existing_window, claim_single_instance) {
+            return Ok(());
+        }
     }
     // Elevated: set up the admin-only store before anything reads or changes
     // backups (A1). Records of Warden versions before 0.7.0 are set aside for
@@ -302,14 +337,19 @@ fn main() -> eframe::Result<()> {
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Warden")
         .with_icon(std::sync::Arc::new(icon))
-        .with_inner_size([1040.0, 700.0])
-        .with_min_inner_size([860.0, 580.0])
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size(MIN_WINDOW_SIZE)
         // Custom title bar (ui::chrome) replaces the native frame.
         .with_decorations(false)
         // Per-pixel alpha so Windows' backdrop material can show behind the
         // title bar and sidebar (ui::glass). Fully opaque unless glass is on.
         .with_transparent(true)
         .with_resizable(true);
+    // High display scaling on a small screen (175% on 1080p): the usual size
+    // would put the bottom of the window under the taskbar.
+    if let Some((size, min, at)) = work_area().and_then(fit_window) {
+        viewport = viewport.with_inner_size(size).with_min_inner_size(min).with_position(at);
+    }
     // On-screen test builds: size, position, opened without taking focus.
     #[cfg(feature = "test-instance")]
     if util::test_instance() {
@@ -327,10 +367,50 @@ fn main() -> eframe::Result<()> {
     // A window that never opened would otherwise end with no sign at all
     // (the error only goes to a console nobody sees).
     if let Err(e) = &result {
-        show_start_failure(&e.to_string());
+        show_window_failure(&e.to_string(), ui::window_opened());
     }
     release_single_instance();
     result
+}
+
+/// The window's size when it opens and its smallest size, in points.
+const WINDOW_SIZE: [f32; 2] = [1040.0, 700.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [860.0, 580.0];
+
+/// The main screen without the taskbar, in points: [left, top, width, height].
+/// The scale is read the same way as the area, so this is right whether or
+/// not Windows already treats this process as scaling-aware.
+fn work_area() -> Option<[f32; 4]> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: SPI_GETWORKAREA fills one RECT, which outlives the call.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut r).cast(), 0) } != 0;
+    // SAFETY: takes nothing and returns a number.
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() };
+    if !ok || dpi == 0 || r.right <= r.left || r.bottom <= r.top {
+        return None;
+    }
+    let pt = |v: i32| v as f32 * 96.0 / dpi as f32;
+    Some([pt(r.left), pt(r.top), pt(r.right - r.left), pt(r.bottom - r.top)])
+}
+
+/// Room around the window below which Windows' own placement, which moves
+/// each new window down and to the right, can end up under the taskbar.
+const PLACING_ROOM: f32 = 260.0;
+
+/// Size, smallest size and position (centred) for a work area the usual window
+/// doesn't fit in, or only just; None when Windows can place it as always (pure).
+fn fit_window([left, top, w, h]: [f32; 4]) -> Option<([f32; 2], [f32; 2], [f32; 2])> {
+    if w >= WINDOW_SIZE[0] + PLACING_ROOM && h >= WINDOW_SIZE[1] + PLACING_ROOM {
+        return None;
+    }
+    // Never so small that the pages can't be used, whatever Windows reports.
+    let fit = |want: f32, room: f32, least: f32| want.min(room).max(least).floor();
+    let min = [fit(MIN_WINDOW_SIZE[0], w, 640.0), fit(MIN_WINDOW_SIZE[1], h, 420.0)];
+    let size = [fit(WINDOW_SIZE[0], w, min[0]), fit(WINDOW_SIZE[1], h, min[1])];
+    let at = [left + ((w - size[0]) / 2.0).max(0.0), top + ((h - size[1]) / 2.0).max(0.0)];
+    Some((size, min, at))
 }
 
 /// The message shown when Warden's window couldn't be created (pure).
@@ -346,9 +426,18 @@ fn start_failure_text(err: &str) -> String {
     format!("Warden's window couldn't open, so Warden has closed. Nothing on your PC was changed.\n\n{likely}\n\nDetails: {err}")
 }
 
-fn show_start_failure(err: &str) {
+/// What the box says when the window was open and then failed, for example
+/// because the graphics driver was updated (pure, for the test).
+fn lost_window_text(err: &str) -> String {
+    format!(
+        "Warden's window stopped working, so Warden has closed. This can happen when the graphics driver is updated \
+         or restarts. Your changes and backups are kept: open Warden again.\n\nDetails: {err}"
+    )
+}
+
+fn show_window_failure(err: &str, opened: bool) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND};
-    let text = util::wide(&start_failure_text(err));
+    let text = util::wide(&if opened { lost_window_text(err) } else { start_failure_text(err) });
     let title = util::wide("Warden");
     // SAFETY: both are NUL-terminated UTF-16 buffers (util::wide) that live
     // until MessageBoxW returns; a null owner window is allowed.
@@ -359,7 +448,14 @@ fn show_start_failure(err: &str) {
 
 #[cfg(test)]
 mod start_failure_tests {
-    use super::start_failure_text;
+    use super::{lost_window_text, start_failure_text};
+
+    #[test]
+    fn a_window_lost_later_never_claims_nothing_changed() {
+        let t = lost_window_text("swap failed");
+        assert!(!t.contains("Nothing on your PC was changed") && t.contains("backups are kept"), "{t}");
+        assert!(t.ends_with("swap failed"));
+    }
 
     #[test]
     fn opengl_failure_explains_the_likely_cause() {
@@ -374,9 +470,30 @@ mod start_failure_tests {
 
 #[cfg(test)]
 mod instance_tests {
-    use super::{take_handle, test_mutex_name};
+    use super::{take_handle, take_over, test_mutex_name};
     use std::path::Path;
     use std::sync::atomic::AtomicIsize;
+
+    /// Started while another Warden is closing: waits and takes over. Its
+    /// window, now or later, is brought forward instead.
+    #[test]
+    fn a_start_waits_for_a_warden_that_is_closing() {
+        let long = std::time::Duration::from_secs(30);
+        assert!(!take_over(long, || true, || panic!("never claimed beside an open window")));
+        let mut tries = 0;
+        let claim = || {
+            tries += 1;
+            tries == 2
+        };
+        assert!(take_over(long, || false, claim));
+        let mut looks = 0;
+        let focus = || {
+            looks += 1;
+            looks == 2
+        };
+        assert!(!take_over(long, focus, || false));
+        assert!(!take_over(std::time::Duration::from_millis(1), || false, || false), "gives up");
+    }
 
     #[test]
     fn test_instances_never_share_the_real_data_folder() {
@@ -403,5 +520,37 @@ mod instance_tests {
         let slot = AtomicIsize::new(0x1234);
         assert_eq!(take_handle(&slot), Some(0x1234));
         assert_eq!(take_handle(&slot), None);
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn the_window_always_opens_inside_the_work_area() {
+        // 1080p, 1440p and 4K at 150% have room: placed by Windows as always.
+        for area in [[0.0, 0.0, 1920.0, 1032.0], [0.0, 0.0, 2560.0, 1392.0], [0.0, 0.0, 2560.0, 1392.0]] {
+            assert_eq!(fit_window(area), None, "{area:?}");
+        }
+        // 1080p at 125%, 150%, 175% and 200%, 1366x768, a taskbar on the left or top.
+        for area in [
+            [0.0, 0.0, 1536.0, 816.0],
+            [0.0, 0.0, 1280.0, 672.0],
+            [0.0, 0.0, 1097.0, 569.0],
+            [0.0, 0.0, 960.0, 492.0],
+            [0.0, 0.0, 1366.0, 720.0],
+            [62.0, 0.0, 898.0, 540.0],
+            [0.0, 48.0, 960.0, 492.0],
+        ] {
+            let (size, min, at) = fit_window(area).unwrap();
+            for i in 0..2 {
+                assert!(min[i] <= size[i] && size[i] <= WINDOW_SIZE[i], "{area:?}: {size:?} {min:?}");
+                assert!(at[i] >= area[i] && at[i] + size[i] <= area[i] + area[i + 2], "{area:?}: {size:?} at {at:?}");
+            }
+        }
+        // Nonsense from Windows still gives a usable window.
+        let (size, min, _) = fit_window([0.0, 0.0, 10.0, 10.0]).unwrap();
+        assert_eq!((size, min), ([640.0, 420.0], [640.0, 420.0]));
     }
 }

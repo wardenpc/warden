@@ -5,21 +5,8 @@
 //! registries: nothing on this PC is read or changed.
 
 use super::*;
+use crate::util::proptest_dir as dir;
 use std::path::{Path, PathBuf};
-
-struct Dir(PathBuf);
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn dir(tag: &str) -> Dir {
-    let d = std::env::temp_dir().join(format!("warden-adv-backup-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    Dir(d)
-}
 
 fn corrupt_copies(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir)
@@ -32,6 +19,7 @@ fn corrupt_copies(dir: &Path) -> Vec<PathBuf> {
 
 fn entry(name: &str, original: Option<RegValue>) -> RegEntry {
     RegEntry {
+        device: None,
         root: "HKCU".into(),
         path: r"Software\Microsoft\GameBar".into(),
         name: name.into(),

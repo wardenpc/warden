@@ -1,7 +1,7 @@
 //! System-wide resource monitor (no per-process inspection).
 //!
 //! Sources (all documented, read-only, system-wide): GetSystemTimes (CPU),
-//! GlobalMemoryStatusEx (RAM), PDH PhysicalDisk(_Total) counters (disk),
+//! GlobalMemoryStatusEx (RAM), PDH PhysicalDisk counters (disk),
 //! GetIfTable2 (network). One background thread, 1 sample per second.
 
 use std::collections::VecDeque;
@@ -31,7 +31,7 @@ pub struct ResourceSample {
     pub ram_total_bytes: u64,
     pub ram_avail_bytes: u64,
     pub ram_pct: f32,
-    /// Disk active time (0–100), all physical disks.
+    /// Active time (0–100) of the busiest physical drive.
     pub disk_active_pct: Option<f32>,
     pub disk_read_bps: Option<f64>,
     pub disk_write_bps: Option<f64>,
@@ -160,8 +160,10 @@ fn rate(prev: u64, now: u64, secs: f64) -> Option<f64> {
     Some((now - prev) as f64 / secs)
 }
 
-fn disk_active_from_idle(idle_pct: f64) -> f32 {
-    (100.0 - idle_pct).clamp(0.0, 100.0) as f32
+/// Active time of the busiest drive from every drive's idle time. `_Total` is
+/// the average over the drives: it hides one busy drive among idle ones.
+fn busiest_drive(idle: &[(String, f32)]) -> Option<f32> {
+    idle.iter().filter(|(name, _)| name != "_Total").map(|(_, idle)| (100.0 - idle).clamp(0.0, 100.0)).reduce(f32::max)
 }
 
 // ---------------------------------------------------------------------------
@@ -235,9 +237,10 @@ pub(crate) fn read_net_totals() -> Option<NetTotals> {
     Some(t)
 }
 
-/// PDH query over PhysicalDisk(_Total). English counter names (locale-independent).
+/// PDH query over the physical drives. English counter names (locale-independent).
 struct DiskQuery {
     query: isize,
+    /// One value per drive; PDH lists the drives again at every collection.
     idle: isize,
     read: isize,
     write: isize,
@@ -260,7 +263,7 @@ impl DiskQuery {
         };
         let q = DiskQuery {
             query,
-            idle: add(r"\PhysicalDisk(_Total)\% Idle Time"),
+            idle: add(r"\PhysicalDisk(*)\% Idle Time"),
             read: add(r"\PhysicalDisk(_Total)\Disk Read Bytes/sec"),
             write: add(r"\PhysicalDisk(_Total)\Disk Write Bytes/sec"),
         };
@@ -291,7 +294,7 @@ impl DiskQuery {
             return (None, None, None);
         }
         (
-            Self::value(self.idle).map(disk_active_from_idle),
+            (self.idle != 0).then(|| crate::investigate::pdh_array(self.idle)).and_then(|v| busiest_drive(&v)),
             Self::value(self.read).map(|v| v.max(0.0)),
             Self::value(self.write).map(|v| v.max(0.0)),
         )
@@ -418,9 +421,12 @@ mod tests {
         assert_eq!(rate(100, 1100, 2.0), Some(500.0));
         assert_eq!(rate(1100, 100, 1.0), None);
         assert_eq!(rate(0, 10, 0.0), None);
-        assert_eq!(disk_active_from_idle(97.5), 2.5);
-        assert_eq!(disk_active_from_idle(104.0), 0.0);
-        assert_eq!(disk_active_from_idle(-3.0), 100.0);
+        let drives = |v: &[(&str, f32)]| busiest_drive(&v.iter().map(|(n, i)| (n.to_string(), *i)).collect::<Vec<_>>());
+        // Measured with load on C: only. The average would read 35%.
+        assert_eq!(drives(&[("0 C:", 30.0), ("1 D:", 100.0), ("_Total", 65.0)]), Some(70.0));
+        assert_eq!(drives(&[("0 C:", 104.0)]), Some(0.0));
+        assert_eq!(drives(&[("0 C:", -3.0)]), Some(100.0));
+        assert_eq!(drives(&[("_Total", 65.0)]), None, "no drive listed: no reading");
     }
 
     #[test]

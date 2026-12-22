@@ -568,7 +568,7 @@ fn apply_cim(info: &mut SystemInfo, root: &Value, vram: &[(String, u64)]) {
         })
         .collect();
     info.ram_summary = ram_summary(&modules);
-    let text = |s: &Option<String>| s.as_deref().map(collapse_ws).filter(|s| !s.is_empty());
+    let text = |s: &Option<String>| meaningful(s.clone());
     let mts = |v: Option<u64>| v.filter(|v| *v > 0).map(|v| v.min(u32::MAX as u64) as u32);
     info.memory_modules = mods
         .iter()
@@ -694,8 +694,14 @@ fn dedupe_name(name: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
 
+/// Adapters that aren't a graphics card. Windows' basic display driver on an
+/// AMD, NVIDIA or Intel card is a real card without its driver, so it stays.
 fn is_virtual_gpu(name: &str, pnp: Option<&str>) -> bool {
     let n = name.to_ascii_lowercase();
+    let vendor = pnp.and_then(crate::knowledge::gpu::parse_pnp).map(|(v, _, _)| v);
+    if n.contains("microsoft basic display") && matches!(vendor, Some(0x1002 | 0x10DE | 0x8086)) {
+        return false;
+    }
     if n.contains("microsoft basic display")
         || n.contains("microsoft basic render")
         || n.contains("remote display")
@@ -1016,101 +1022,6 @@ fn memory_total() -> Option<u64> {
 mod tests {
     use super::*;
 
-    // ---- parity check against the old PowerShell query (test only) ----
-
-    const PS_TIMEOUT: Duration = Duration::from_secs(20);
-
-    /// The PowerShell script `collect` ran up to 0.9.0, kept only to check the
-    /// in-process WMI version against it. Constant script (nothing
-    /// interpolated). Each section is independent; failures are reported in
-    /// `err` and the rest still runs.
-    const PS_SCRIPT: &str = r#"
-    $ErrorActionPreference = 'Stop'
-    $ProgressPreference = 'SilentlyContinue'
-    try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
-    function ConvertTo-WDate($d) { if ($d -is [datetime]) { $d.ToUniversalTime().ToString('yyyy-MM-dd') } }
-    $o = [ordered]@{ err = @() }
-    try { $o.cpu = @(Get-CimInstance Win32_Processor -Property Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors | Select-Object Name,Manufacturer,NumberOfCores,NumberOfLogicalProcessors) } catch { $o.err += "CPU: $($_.Exception.Message)" }
-    try { $o.gpu = @(Get-CimInstance Win32_VideoController -Property Name,DriverVersion,DriverDate,PNPDeviceID | Select-Object Name,DriverVersion,@{n='DriverDate';e={ConvertTo-WDate $_.DriverDate}},PNPDeviceID) } catch { $o.err += "GPU: $($_.Exception.Message)" }
-    try { $o.cs = Get-CimInstance Win32_ComputerSystem -Property TotalPhysicalMemory,Manufacturer,Model,PCSystemType | Select-Object TotalPhysicalMemory,Manufacturer,Model,PCSystemType } catch { $o.err += "RAM total: $($_.Exception.Message)" }
-    try { $o.memarr = @(Get-CimInstance Win32_PhysicalMemoryArray -Property MemoryDevices,Use | Select-Object MemoryDevices,Use) } catch { $o.err += "Memory slots: $($_.Exception.Message)" }
-    try { $o.mem = @(Get-CimInstance Win32_PhysicalMemory -Property Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,Manufacturer,BankLabel,DeviceLocator,PartNumber,FormFactor | Select-Object Capacity,ConfiguredClockSpeed,Speed,SMBIOSMemoryType,Manufacturer,BankLabel,DeviceLocator,PartNumber,FormFactor) } catch { $o.err += "RAM modules: $($_.Exception.Message)" }
-    try { $o.board = Get-CimInstance Win32_BaseBoard -Property Manufacturer,Product | Select-Object Manufacturer,Product } catch { $o.err += "Motherboard: $($_.Exception.Message)" }
-    try { $o.bios = Get-CimInstance Win32_BIOS -Property Manufacturer,SMBIOSBIOSVersion,ReleaseDate | Select-Object Manufacturer,SMBIOSBIOSVersion,@{n='ReleaseDate';e={ConvertTo-WDate $_.ReleaseDate}} } catch { $o.err += "BIOS: $($_.Exception.Message)" }
-    try { $o.os = Get-CimInstance Win32_OperatingSystem -Property Caption,OSArchitecture | Select-Object Caption,OSArchitecture } catch { $o.err += "Windows edition: $($_.Exception.Message)" }
-    try { $o.pdisk = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -Property FriendlyName,Size,MediaType,BusType,HealthStatus | Select-Object FriendlyName,Size,MediaType,BusType,HealthStatus) } catch { $o.err += "Disks (storage): $($_.Exception.Message)" }
-    if (-not $o.pdisk) { try { $o.ddrive = @(Get-CimInstance Win32_DiskDrive -Property Model,Size | Select-Object Model,Size) } catch { $o.err += "Disks: $($_.Exception.Message)" } }
-    try { $o.net = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapter -Filter "ConnectorPresent=TRUE" -Property InterfaceDescription,DriverVersionString,DriverDate,DriverProvider | Select-Object InterfaceDescription,DriverVersionString,DriverDate,DriverProvider) } catch { $o.err += "Network adapters: $($_.Exception.Message)" }
-    try { $o.drv = @(Get-CimInstance Win32_PnPSignedDriver -Filter "(DeviceClass='MEDIA' AND (DeviceID LIKE 'HDAUDIO%' OR DeviceID LIKE 'PCI%' OR DeviceID LIKE 'USB%')) OR (DeviceClass='SYSTEM' AND (Manufacturer LIKE 'Advanced Micro%' OR Manufacturer LIKE 'AMD%' OR Manufacturer LIKE 'Intel%') AND (DeviceName LIKE '%Chipset%' OR DeviceName LIKE '%PCI Express Root%' OR DeviceName LIKE '%SMBus%' OR DeviceName LIKE '%GPIO%' OR DeviceName LIKE '%PSP%' OR DeviceName LIKE '%Management Engine%' OR DeviceName LIKE '%Serial IO%' OR DeviceName LIKE '%I2C%' OR DeviceName LIKE '%V-Cache%'))" -Property DeviceName,DriverVersion,DriverDate,DriverProviderName,DeviceClass | Select-Object DeviceName,DriverVersion,@{n='DriverDate';e={ConvertTo-WDate $_.DriverDate}},DriverProviderName,DeviceClass) } catch { $o.err += "Drivers: $($_.Exception.Message)" }
-    $o | ConvertTo-Json -Depth 4 -Compress
-    "#;
-
-    /// A section as `apply_cim` sees it: missing/null -> [], one object -> [it].
-    fn section_items(root: &Value, key: &str) -> Vec<Value> {
-        match root.get(key) {
-            None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(a)) => a.clone(),
-            Some(v) => vec![v.clone()],
-        }
-    }
-
-    /// Read-only. Runs the old PowerShell query and the new in-process WMI
-    /// query on this PC and checks they give the same results.
-    /// `cargo test parity_wmi_matches_powershell -- --ignored --nocapture`
-    ///
-    /// Allowed differences: WMI may return extra key properties next to the
-    /// selected ones (ignored by the parsers, so only the selected properties
-    /// are compared), and PowerShell writes a single object where WMI gives
-    /// a one-item array (`many` reads both the same way).
-    #[test]
-    #[ignore]
-    fn parity_wmi_matches_powershell() {
-        let vram = read_gpu_class_entries();
-        let t = Instant::now();
-        let text = crate::util::powershell_timeout(PS_SCRIPT, PS_TIMEOUT).expect("powershell output");
-        let ps_ms = t.elapsed().as_millis();
-        let old: Value = serde_json::from_str(text.trim()).expect("powershell json");
-        let t = Instant::now();
-        let new = query_cim(QUERY_TIMEOUT);
-        let wmi_ms = t.elapsed().as_millis();
-        println!("PowerShell: {ps_ms} ms, in-process WMI: {wmi_ms} ms");
-
-        let mut diffs = Vec::new();
-        for key in ["err", "cpu", "gpu", "cs", "memarr", "mem", "board", "bios", "os", "pdisk", "ddrive", "net", "drv"]
-        {
-            let a = section_items(&old, key);
-            let b = section_items(&new, key);
-            // Keep only the properties PowerShell selected.
-            let b: Vec<Value> = b
-                .into_iter()
-                .zip(a.iter().map(Some).chain(std::iter::repeat(None)))
-                .map(|(nv, ov)| match (nv, ov) {
-                    (Value::Object(n), Some(Value::Object(o))) => {
-                        Value::Object(n.into_iter().filter(|(k, _)| o.contains_key(k)).collect())
-                    }
-                    (nv, _) => nv,
-                })
-                .collect();
-            println!("{key}: PowerShell {} item(s), WMI {} item(s)", a.len(), b.len());
-            if a != b {
-                diffs.push(format!("{key}:\n  PowerShell: {}\n  WMI:        {}", Value::Array(a), Value::Array(b)));
-            }
-        }
-        for d in &diffs {
-            println!("DIFF {d}");
-        }
-
-        let a = from_cim(&old, &vram);
-        let b = from_cim(&new, &vram);
-        let (a, b) = (format!("{a:#?}"), format!("{b:#?}"));
-        if a != b {
-            println!("SystemInfo from PowerShell:\n{a}\nSystemInfo from WMI:\n{b}");
-        }
-        assert!(diffs.is_empty(), "{} section(s) differ", diffs.len());
-        assert_eq!(a, b, "parsed SystemInfo differs");
-        println!("parity: all sections and the parsed SystemInfo are equal");
-    }
-
     #[test]
     fn memory_type_mapping() {
         assert_eq!(memory_type_name(26), Some("DDR4"));
@@ -1195,7 +1106,7 @@ mod tests {
             ],
             "cs": {"TotalPhysicalMemory":"33694314496"},
             "mem": [
-                {"Capacity":17179869184,"ConfiguredClockSpeed":6000,"Speed":6000,"SMBIOSMemoryType":34,"Manufacturer":"Unknown"},
+                {"Capacity":17179869184,"ConfiguredClockSpeed":6000,"Speed":6000,"SMBIOSMemoryType":34,"Manufacturer":"Unknown","BankLabel":"None","DeviceLocator":"DIMM  0","PartNumber":"None"},
                 {"Capacity":17179869184,"ConfiguredClockSpeed":0,"Speed":6000,"SMBIOSMemoryType":34,"Manufacturer":null},
                 null
             ],
@@ -1219,6 +1130,9 @@ mod tests {
         assert_eq!(info.cpu.as_deref(), Some("AMD Ryzen 7 9800X3D 8-Core Processor"));
         assert_eq!(info.cpu_cores, Some(8));
         assert_eq!(info.cpu_threads, Some(16));
+        // Placeholder texts from the firmware aren't a bank or a part number.
+        let m = &info.memory_modules[0];
+        assert_eq!((m.device_locator.as_deref(), &m.bank_label, &m.part_number), (Some("DIMM 0"), &None, &None));
         assert_eq!(info.gpus.len(), 1);
         assert_eq!(info.gpus[0].vram_bytes, Some(17_095_983_104));
         assert_eq!(info.gpus[0].driver_date.as_deref(), Some("2026-07-23"));
@@ -1259,6 +1173,18 @@ mod tests {
         assert_eq!(dedupe_name("Intel(R) PCI Express Root Port #3 - 7AB8"), "intel(r) pci express root port");
         assert!(is_virtual_gpu("Microsoft Remote Display Adapter", None));
         assert!(!is_virtual_gpu("NVIDIA GeForce RTX 4090", Some("PCI\\VEN_10DE")));
+    }
+
+    #[test]
+    fn a_card_without_its_driver_is_listed() {
+        let basic = "Microsoft Basic Display Adapter";
+        for id in [r"PCI\VEN_1002&DEV_7550", r"PCI\VEN_10DE&DEV_2786&SUBSYS_0", r"pci\ven_8086&dev_e20b"] {
+            assert!(!is_virtual_gpu(basic, Some(id)), "{id}");
+        }
+        // Virtual machines, and an unreadable id.
+        for id in [Some(r"PCI\VEN_1414&DEV_5353"), Some(r"PCI\VEN_15AD&DEV_0405"), None] {
+            assert!(is_virtual_gpu(basic, id), "{id:?}");
+        }
     }
 
     /// `cargo test -- --ignored --nocapture live_collect`

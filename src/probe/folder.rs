@@ -45,10 +45,6 @@ pub struct FolderPlace {
     pub redirected: bool,
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-
 fn from_wide(buf: &[u16]) -> String {
     let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..n])
@@ -83,7 +79,7 @@ pub fn letter_of(p: &str) -> Option<String> {
 /// The volume path of a drive letter ("C:" -> `\\?\Volume{...}\`).
 fn volume_of_letter(letter: &str) -> Option<String> {
     use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
-    let root = wide(&format!(r"{letter}\"));
+    let root = crate::util::wide(&format!(r"{letter}\"));
     let mut buf = [0u16; 64];
     // SAFETY: valid strings; buffer length as documented (50 chars needed).
     let ok = unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
@@ -109,7 +105,7 @@ fn final_volume_path(path: &Path) -> Result<String, String> {
         CreateFileW, GetFinalPathNameByHandleW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, VOLUME_NAME_GUID,
     };
-    let w = wide(&path.to_string_lossy());
+    let w = crate::util::wide(&path.to_string_lossy());
     // SAFETY: valid path; the handle is closed below.
     let h = unsafe {
         CreateFileW(
@@ -137,60 +133,16 @@ fn final_volume_path(path: &Path) -> Result<String, String> {
     Ok(from_wide(&buf))
 }
 
-/// Physical drive number of a volume (`\\?\Volume{...}\`), or None if it
-/// spans several drives or isn't a physical one.
-fn disk_of_volume(volume: &str) -> Option<u32> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
-    use windows_sys::Win32::System::Ioctl::{IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER};
-    use windows_sys::Win32::System::IO::DeviceIoControl;
-    // The device itself: no trailing backslash.
-    let dev = wide(volume.trim_end_matches('\\'));
-    // SAFETY: valid path; access 0 = query only.
-    let h = unsafe {
-        CreateFileW(
-            dev.as_ptr(),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            std::ptr::null(),
-            OPEN_EXISTING,
-            0,
-            std::ptr::null_mut(),
-        )
-    };
-    if h == INVALID_HANDLE_VALUE {
-        return None;
-    }
-    let mut n: STORAGE_DEVICE_NUMBER = unsafe { std::mem::zeroed() };
-    let mut got = 0u32;
-    // SAFETY: valid handle and output struct.
-    let ok = unsafe {
-        DeviceIoControl(
-            h,
-            IOCTL_STORAGE_GET_DEVICE_NUMBER,
-            std::ptr::null(),
-            0,
-            &mut n as *mut _ as *mut _,
-            std::mem::size_of::<STORAGE_DEVICE_NUMBER>() as u32,
-            &mut got,
-            std::ptr::null_mut(),
-        )
-    } != 0;
-    // SAFETY: handle from CreateFileW.
-    unsafe { CloseHandle(h) };
-    ok.then_some(n.DeviceNumber)
-}
-
 fn drive_type(root: &str) -> u32 {
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    let w = wide(root);
+    let w = crate::util::wide(root);
     // SAFETY: valid string.
     unsafe { GetDriveTypeW(w.as_ptr()) }
 }
 
 fn volume_info(root: &str) -> (Option<String>, Option<u64>, Option<u64>) {
     use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationW};
-    let w = wide(root);
+    let w = crate::util::wide(root);
     let mut fs = [0u16; 64];
     // SAFETY: valid buffers; unused outputs are null.
     let ok = unsafe {
@@ -243,7 +195,8 @@ pub fn locate(path: &Path) -> Result<FolderPlace, String> {
         _ => false,
     };
     let (fs, free, total) = volume_info(&volume);
-    let location = match disk_of_volume(&volume) {
+    // The device itself: no trailing backslash.
+    let location = match super::storage::disk_number(volume.trim_end_matches('\\')) {
         Some(disk) => Location::Local { disk },
         None => Location::Virtual,
     };

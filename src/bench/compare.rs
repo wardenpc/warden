@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use super::metrics;
 use super::model::{Avail, MeasurementKind, Metrics, Session, SourceFormat};
 use crate::ident::Uuid;
+use crate::util::and_list;
 
 // ---------------------------------------------------------------------------
 // Fixed wording (shown on screen and in both exports)
@@ -33,6 +34,10 @@ pub const W_FORMAT: &str = "Different source formats:";
 pub const W_APP: &str = "Different application names:";
 /// Start of the warning for durations that differ by more than 20 %.
 pub const W_DURATION: &str = "Durations differ by more than 20%:";
+/// A run's file has no `FrameType` column: shown on the run.
+pub const NO_FRAME_TYPES: &str = "This file doesn't say whether any frames were generated.";
+/// As [`NO_FRAME_TYPES`], for a comparison where the other files do say it.
+pub const NO_FRAME_TYPES_SOME: &str = "Some of these files don't say whether any frames were generated.";
 /// Start of the warning for a possible shader warm-up run.
 pub const W_WARMUP: &str = "Possible warm-up run:";
 /// End of the warning for a metric that is Unavailable on one side.
@@ -101,6 +106,12 @@ pub const CHANGES_REVERSED: &str = "The compared runs were recorded before the b
      between them.";
 /// Shown when the two groups' runs were recorded interleaved in time.
 pub const CHANGES_INTERLEAVED: &str = "The runs of these two groups were recorded interleaved in time, so the list \
+     covers everything from the first run to the last.";
+
+/// As [`CHANGES_REVERSED`] and [`CHANGES_INTERLEAVED`], when import times are used.
+pub const CHANGES_REVERSED_IMPORT: &str = "The compared runs were imported before the baseline. The list covers the \
+     time between the imports.";
+pub const CHANGES_INTERLEAVED_IMPORT: &str = "The runs of these two groups were imported in mixed order, so the list \
      covers everything from the first run to the last.";
 
 /// Durations differ when the longer is more than this factor times the shorter.
@@ -296,6 +307,8 @@ pub struct RunInput {
     pub context: Option<crate::bench::context::RunContext>,
     /// Possible shader warm-up run (set by the caller from the whole library).
     pub warmup: Option<crate::bench::warmup::WarmupReason>,
+    /// The file has no `FrameType` column (set by the caller from the stored extras).
+    pub no_frame_types: bool,
 }
 
 impl RunInput {
@@ -319,6 +332,7 @@ impl RunInput {
             series,
             context: s.meta.context.clone(),
             warmup: None,
+            no_frame_types: false,
         }
     }
 
@@ -376,7 +390,7 @@ impl HistoryItem {
     /// Defender signature updates (several a day) are left out: they would bury
     /// the updates that can matter.
     pub fn from_update(u: &crate::probe::winhealth::UpdateResult) -> Option<HistoryItem> {
-        if u.title.contains("KB2267602") || u.title.contains("Security Intelligence Update") {
+        if u.defender_definitions() {
             return None;
         }
         Some(HistoryItem {
@@ -418,6 +432,8 @@ pub enum WarningKind {
     NoMetrics,
     /// A run may be a shader warm-up run (0.8).
     WarmUp,
+    /// A run's file doesn't say whether frames were generated.
+    FrameTypes,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -552,6 +568,9 @@ pub struct PairChanges {
     /// The two groups' runs were recorded interleaved in time.
     pub interleaved: bool,
     pub events: Vec<ChangeEvent>,
+    /// Changes made while one group's own runs were being recorded (so that
+    /// group's runs don't all have the same setup), not already in `events`.
+    pub within: Vec<ChangeEvent>,
     /// Windows settings that differed when the two groups' runs were imported.
     pub setup: Vec<crate::bench::context::SetupDiff>,
     /// Some run has no setup snapshot, or one taken long after its capture.
@@ -574,10 +593,10 @@ impl PairChanges {
             v.push(if self.uses_import_time { CHANGES_SHORT_IMPORT } else { CHANGES_SHORT });
         }
         if self.reversed {
-            v.push(CHANGES_REVERSED);
+            v.push(if self.uses_import_time { CHANGES_REVERSED_IMPORT } else { CHANGES_REVERSED });
         }
         if self.interleaved {
-            v.push(CHANGES_INTERLEAVED);
+            v.push(if self.uses_import_time { CHANGES_INTERLEAVED_IMPORT } else { CHANGES_INTERLEAVED });
         }
         v
     }
@@ -725,8 +744,8 @@ pub fn changes_between(items: &[HistoryItem], from: u64, to: u64) -> Vec<ChangeE
             if let Some(s) = e.since {
                 detail.push_str(&format!(
                     "; changed outside Warden, sometime between {} and {}",
-                    crate::history::format_local_unix(s),
-                    crate::history::format_local_unix(e.timestamp)
+                    crate::civil::local_stamp(s),
+                    crate::civil::local_stamp(e.timestamp)
                 ));
             }
             out.push(ChangeEvent {
@@ -770,6 +789,17 @@ fn changed_after_capture(
     !changes_between(history, cap + 1, ctx.recorded_at).is_empty()
 }
 
+/// Pure: the run's setup snapshot, if it describes the run: not stale, and
+/// nothing in History changed between the capture and the import (
+/// a "before" run imported after Warden's changes showed the new plan).
+pub(super) fn own_setup<'a>(
+    context: Option<&'a crate::bench::context::RunContext>,
+    captured_at: Option<u64>,
+    history: &[HistoryItem],
+) -> Option<&'a crate::bench::context::RunContext> {
+    context.filter(|c| !c.stale_for(captured_at) && !changed_after_capture(history, captured_at, c))
+}
+
 fn title_or_untitled(t: &str) -> String {
     if t.trim().is_empty() {
         "Untitled session".into()
@@ -799,15 +829,6 @@ pub fn unique_labels(titles: &[&str]) -> Vec<String> {
 
 fn quoted_list(labels: &[String], idx: &[usize]) -> String {
     idx.iter().map(|&i| format!("\"{}\"", labels[i])).collect::<Vec<_>>().join(", ")
-}
-
-/// "a", "a and b", "a, b and c".
-fn and_list(items: &[&str]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => (*one).to_string(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
 }
 
 fn push_unique(w: &mut Vec<Warning>, kind: WarningKind, text: String) {
@@ -974,6 +995,11 @@ pub fn compare(
         }
     }
 
+    // Most capture tools never say it: only a mix is worth a warning.
+    if runs.iter().any(|r| r.no_frame_types) && runs.iter().any(|r| !r.no_frame_types) {
+        warnings.push(Warning { kind: WarningKind::FrameTypes, text: NO_FRAME_TYPES_SOME.into() });
+    }
+
     // Tables.
     let members: Vec<Vec<&RunInput>> = groups.iter().map(|g| g.runs.iter().map(|&i| &runs[i]).collect()).collect();
     let mut tables = Vec::new();
@@ -1077,20 +1103,15 @@ pub fn compare(
             (b_lo.min(c_lo), b_hi.max(c_hi), false, true)
         };
         let uses_import_time = base.iter().chain(&spec.runs).any(|&i| runs[i].captured_at.is_none());
-        // Setup snapshots that describe their run: not stale, and nothing in
-        // History changed between the capture and the import (backlog B1: a
-        // "before" run imported after Warden's changes showed the new plan).
         let usable = |idx: &[usize]| -> Vec<&crate::bench::context::RunContext> {
-            idx.iter()
-                .filter_map(|&i| {
-                    runs[i].context.as_ref().filter(|c| {
-                        !c.stale_for(runs[i].captured_at) && !changed_after_capture(history, runs[i].captured_at, c)
-                    })
-                })
-                .collect()
+            idx.iter().filter_map(|&i| own_setup(runs[i].context.as_ref(), runs[i].captured_at, history)).collect()
         };
         let (b_ctx, c_ctx) = (usable(base), usable(&spec.runs));
         let setup_partial = b_ctx.len() + c_ctx.len() < base.len() + spec.runs.len();
+        let events = changes_between(history, from, to);
+        let mut within = changes_between(history, b_lo, b_hi);
+        within.extend(changes_between(history, c_lo, c_hi));
+        within.retain(|e| !events.contains(e));
         changes.push(PairChanges {
             group: g,
             from,
@@ -1098,7 +1119,8 @@ pub fn compare(
             uses_import_time,
             reversed,
             interleaved,
-            events: changes_between(history, from, to),
+            events,
+            within,
             setup: crate::bench::context::differences(&b_ctx, &c_ctx),
             setup_partial,
         });
@@ -1160,6 +1182,7 @@ pub(crate) mod tests {
             captured_at: None,
             context: None,
             warmup: None,
+            no_frame_types: false,
             series: series
                 .iter()
                 .map(|&(k, ms, n)| SeriesInput {
@@ -1707,6 +1730,7 @@ pub(crate) mod tests {
             reversed: false,
             interleaved: false,
             events: Vec::new(),
+            within: Vec::new(),
             setup: Vec::new(),
             setup_partial: false,
         };

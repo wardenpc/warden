@@ -41,6 +41,13 @@ pub struct RegEntry {
     /// store is loaded ([`classify_origin`]) and keep it from the next save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// Settings kept in a network adapter's driver key only: that adapter's
+    /// own id (`NetCfgInstanceId`). Driver keys are numbered (`0007`), and
+    /// Windows can give a removed adapter's number to another one, whose
+    /// settings must not get this record's value. `None`: not such a setting,
+    /// or recorded before 0.9.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 /// Where a backup record came from (review M2).
@@ -139,9 +146,10 @@ pub struct Backup {
     /// file are kept there untouched but never used (security model, A1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub protected_store: bool,
-    /// Machine-wide part as loaded, to tell whether a save changes it.
+    /// Machine-wide part as last loaded or saved, to tell whether a save
+    /// changes it, and whether another Warden changed it since.
     #[serde(skip)]
-    pub(crate) machine_loaded: Option<serde_json::Value>,
+    pub(crate) machine_loaded: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>>,
     /// The protected store can't be used (untrusted folder, damaged or newer
     /// file): changes to machine-wide records are refused with this message.
     #[serde(skip)]
@@ -282,7 +290,8 @@ pub(crate) fn tweak_is_machine(id: &str, entries: &[RegEntry]) -> bool {
 /// Pure: is this `extras` record machine-wide? Per-user startup switches are
 /// the only user records; unknown keys go to the protected store.
 pub(crate) fn extra_is_machine(key: &str) -> bool {
-    match key.strip_prefix("startup_approved:") {
+    // The original switch, and the note of what Warden set it to.
+    match key.strip_prefix("startup_approved:").or_else(|| key.strip_prefix("startup_written:")) {
         Some(rest) => !(rest.starts_with("RunUser|") || rest.starts_with("FolderUser|")),
         None => true,
     }
@@ -324,8 +333,8 @@ pub(crate) fn file_path() -> PathBuf {
 /// now if it isn't yet (A1). Best effort: on failure setup is retried the next
 /// time something needs it.
 pub fn set_up_protected_store() {
-    if util::is_admin() {
-        let _ = ensure_store();
+    if util::is_admin() && ensure_store().is_ok() {
+        crate::tweaks::note_adapters_of_older_records();
     }
 }
 
@@ -433,6 +442,17 @@ fn load_machine() -> Result<Option<Backup>, String> {
     }
 }
 
+/// The machine-wide records in the store right now, in comparable form.
+fn stored_machine_value() -> Result<serde_json::Value, String> {
+    Ok(match load_machine()? {
+        Some(m) => part_value(&m.split().1),
+        None => part_value(&Backup::default()),
+    })
+}
+
+const CHANGED_MEANWHILE: &str = "Another Warden (for example in another account on this PC) changed the protected \
+                                 backup at the same moment, so this change wasn't saved there. Try again.";
+
 /// Write the machine part to the protected store, then read it back.
 fn save_machine(machine: &Backup) -> Result<(), String> {
     let mut m = machine.clone();
@@ -474,7 +494,7 @@ pub(crate) fn damaged_message(path: &std::path::Path) -> String {
 /// `<stem>.corrupt-<unix seconds>.json`, never overwriting an earlier copy.
 /// Best effort: failures are ignored (the original is not touched here).
 pub(crate) fn preserve_damaged(path: &std::path::Path) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let secs = crate::util::now();
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "data".into());
     for n in 0..100u32 {
         let name =
@@ -491,10 +511,13 @@ pub(crate) fn preserve_damaged(path: &std::path::Path) {
 
 /// `preserve_damaged`, unless a `<stem>.corrupt-*.json` copy with exactly
 /// this content already exists (the file is loaded often while damaged).
-pub(crate) fn preserve_damaged_once(path: &std::path::Path, bytes: &[u8]) {
-    if !damaged_copy_exists(path, bytes) {
-        preserve_damaged(path);
+/// Returns whether such a copy exists now: only then may the file be replaced.
+pub(crate) fn preserve_damaged_once(path: &std::path::Path, bytes: &[u8]) -> bool {
+    if damaged_copy_exists(path, bytes) {
+        return true;
     }
+    preserve_damaged(path);
+    damaged_copy_exists(path, bytes)
 }
 
 /// Is there a `<stem>.corrupt-*.json` copy next to `path` with exactly `bytes`?
@@ -546,8 +569,7 @@ pub(crate) fn read_lenient<T: serde::de::DeserializeOwned>(path: &std::path::Pat
             return Lenient::Parsed(v);
         }
     }
-    preserve_damaged_once(path, &bytes);
-    Lenient::Damaged { kept: damaged_copy_exists(path, &bytes) }
+    Lenient::Damaged { kept: preserve_damaged_once(path, &bytes) }
 }
 
 /// Before a leniently read data file is replaced: may it be? Missing or
@@ -670,13 +692,14 @@ impl Backup {
             Self::load_from(user_path).split()
         };
         let empty = part_value(&Backup::default());
+        let seen = |v| std::sync::Arc::new(std::sync::Mutex::new(Some(v)));
         match load_machine() {
             Ok(Some(m)) => {
                 merged.repeated_extras.extend(m.repeated_extras.iter().cloned());
                 merged.repeated_extras.sort();
                 merged.repeated_extras.dedup();
                 let (_, machine) = m.split();
-                merged.machine_loaded = Some(part_value(&machine));
+                merged.machine_loaded = seen(part_value(&machine));
                 merged.absorb(&machine);
                 if !part_is_empty(&user_machine) {
                     merged.stray = Some(Box::new(user_machine));
@@ -685,14 +708,14 @@ impl Backup {
             Ok(None) => {
                 // Not set up yet: there are no machine-wide records. Any in the
                 // per-user file are never used (see `stray`).
-                merged.machine_loaded = Some(empty);
+                merged.machine_loaded = seen(empty);
                 if !part_is_empty(&user_machine) {
                     merged.stray = Some(Box::new(user_machine));
                 }
             }
             Err(reason) => {
                 merged.machine_blocked = Some(reason);
-                merged.machine_loaded = Some(empty);
+                merged.machine_loaded = seen(empty);
                 if !part_is_empty(&user_machine) {
                     merged.stray = Some(Box::new(user_machine));
                 }
@@ -760,6 +783,8 @@ impl Backup {
     /// Warden and only when its records changed. It is written first and read
     /// back; the user file follows. A failure in between leaves the old copy
     /// in the user file, which is then ignored because the store exists.
+    /// Refused when the store no longer holds what this backup was loaded
+    /// from (another account's Warden saved since): saving would drop its records.
     pub(crate) fn save_split(&self, path: &std::path::Path, elevated: bool) -> Result<(), String> {
         self.user_guard(path)?;
         // Loaded from a file of a Warden version before 0.7.0 that wasn't set
@@ -773,8 +798,8 @@ impl Backup {
         if sealed && (!part_is_empty(&user) || self.stray.is_some()) {
             return Err(HELPER_PER_USER.into());
         }
-        let empty = part_value(&Backup::default());
-        let changed = part_value(&machine) != *self.machine_loaded.as_ref().unwrap_or(&empty);
+        let mut loaded = self.machine_loaded.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = part_value(&machine) != loaded.clone().unwrap_or_else(|| part_value(&Backup::default()));
         let mut stray = self.stray.as_deref();
         if changed {
             if let Some(r) = &self.machine_blocked {
@@ -790,8 +815,13 @@ impl Backup {
                 ensure_store_with(path)?;
                 stray = None;
             }
+            if loaded.is_some() && *loaded != Some(stored_machine_value()?) {
+                return Err(CHANGED_MEANWHILE.into());
+            }
             save_machine(&machine)?;
+            *loaded = Some(stored_machine_value()?);
         }
+        drop(loaded);
         if let Some(s) = stray {
             user.absorb(s);
         }
@@ -822,21 +852,7 @@ impl Backup {
     }
 
     pub(crate) fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
-        if self.damaged {
-            return Err(damaged_message(path));
-        }
-        if self.unreadable {
-            return Err(format!(
-                "Warden couldn't read its backup file (another program may be using it), so nothing was changed. \
-                 Try again in a moment. If this keeps happening, check {}.",
-                path.display()
-            ));
-        }
-        if self.read_only {
-            return Err("Warden's backup file was written by a newer version of Warden. This version won't change \
-                        it, so no settings can be changed until the newer version is used."
-                .into());
-        }
+        self.user_guard(path)?;
         let mut out = self.clone();
         out.version = out.version.max(BACKUP_VERSION);
         let json = serde_json::to_string_pretty(&out).map_err(|e| format!("backup encode: {e}"))?;
@@ -873,11 +889,93 @@ impl Backup {
                     original,
                     written: None,
                     origin: Some(Origin::Current),
+                    device: None,
                 });
             }
         }
         self.tweaks.entry(id.to_string()).or_default().extend(new_entries);
         Ok(())
+    }
+
+    /// Drop the entries of `id` whose registry key no longer exists (a removed
+    /// service or adapter took it along): nothing is left to put back, and
+    /// Warden never recreates it. Returns those keys; keys that can't be read
+    /// are left for the restore.
+    pub(crate) fn drop_missing_keys(
+        &mut self,
+        id: &str,
+        mut exists: impl FnMut(&str, &str) -> Result<bool, String>,
+    ) -> Vec<String> {
+        let Some(entries) = self.tweaks.get_mut(id) else {
+            return Vec::new();
+        };
+        let mut gone = Vec::new();
+        entries.retain(|e| {
+            let missing = exists(&e.root, &e.path) == Ok(false);
+            if missing {
+                gone.push(format!("{}\\{}\\{}", e.root, e.path, e.name));
+            }
+            !missing
+        });
+        if entries.is_empty() {
+            self.tweaks.remove(id);
+        }
+        gone
+    }
+
+    /// Follow a network adapter whose driver key got another number: `moved`
+    /// gives an entry's new key (None: it's where it was, or can't be found).
+    pub(crate) fn follow_devices(&mut self, id: &str, moved: impl FnMut(&RegEntry) -> Option<String>) {
+        let Some(entries) = self.tweaks.get_mut(id) else {
+            return;
+        };
+        // All looked up first: two adapters may have swapped numbers.
+        let new: Vec<Option<String>> = entries.iter().map(moved).collect();
+        for (e, path) in entries.iter_mut().zip(new) {
+            e.path = path.unwrap_or_else(|| std::mem::take(&mut e.path));
+        }
+    }
+
+    /// Drop the entries of `id` that belong to a network adapter whose driver
+    /// key is gone or now belongs to another adapter: there is nothing left
+    /// to put back. Returns those keys. `device` reads the adapter id in a
+    /// key (`Ok(None)`: none there); entries without an adapter id, and keys
+    /// that can't be read, are left as they are.
+    pub(crate) fn drop_other_devices(
+        &mut self,
+        id: &str,
+        mut device: impl FnMut(&RegEntry) -> Result<Option<String>, String>,
+    ) -> Vec<String> {
+        let Some(entries) = self.tweaks.get_mut(id) else {
+            return Vec::new();
+        };
+        let mut gone = Vec::new();
+        entries.retain(|e| {
+            let Some(own) = &e.device else {
+                return true;
+            };
+            match device(e) {
+                Ok(now) if !now.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(own)) => {
+                    gone.push(format!("{}\\{}\\{}", e.root, e.path, e.name));
+                    false
+                }
+                _ => true,
+            }
+        });
+        if entries.is_empty() {
+            self.tweaks.remove(id);
+        }
+        gone
+    }
+
+    /// [`Backup::note_written`] just before the write, for values without a
+    /// note: one of an earlier write is still true until the new one is made.
+    pub(crate) fn note_planned(&mut self, id: &str, planned: &[(&str, &str, &str, &RegValue)]) {
+        for e in self.tweaks.get_mut(id).into_iter().flatten().filter(|e| e.written.is_none()) {
+            if let Some((.., v)) = planned.iter().find(|(r, p, n, _)| e.same_target(r, p, n)) {
+                e.written = Some((*v).clone());
+            }
+        }
     }
 
     /// Note the values Warden wrote for `id` (audit C3), so Revert can tell
@@ -895,9 +993,11 @@ impl Backup {
 
     /// Before a Revert (audit C3): drop the entries of `id` whose value is no
     /// longer what Warden wrote. That later choice is kept and Warden stops
-    /// managing it. Returns the names of those values. Entries with no recorded
-    /// write, entries `allowed` rejects (reported by the restore instead), and
-    /// values that can't be read are left for the restore, as before.
+    /// managing it. Returns the names of those values. Entries whose value is
+    /// the original again (or never changed), entries with no recorded write,
+    /// entries `allowed` rejects (reported by the restore instead), and
+    /// values that can't be read are left for the restore, as before; a value
+    /// of a kind Warden never writes was changed.
     pub(crate) fn drop_changed_since_write(
         &mut self,
         id: &str,
@@ -915,13 +1015,14 @@ impl Backup {
             if !allowed(&e.root, &e.path, &e.name) {
                 return true;
             }
-            match read(&e.root, &e.path, &e.name) {
-                Ok(now) if now.as_ref() != Some(w) => {
-                    changed.push(format!("{}\\{}\\{}", e.root, e.path, e.name));
-                    false
-                }
-                _ => true,
+            let same = match read(&e.root, &e.path, &e.name) {
+                Ok(now) => now.as_ref() == Some(w) || now == e.original,
+                Err(why) => !why.contains(OTHER_FORM),
+            };
+            if !same {
+                changed.push(format!("{}\\{}\\{}", e.root, e.path, e.name));
             }
+            same
         });
         if entries.is_empty() {
             self.tweaks.remove(id);
@@ -1058,6 +1159,9 @@ fn read_raw(root: &str, path: &str, name: &str) -> Result<Option<winreg::RegValu
     }
 }
 
+/// In the error of a value that was read but isn't of a kind Warden writes.
+pub(crate) const OTHER_FORM: &str = "not modifying";
+
 /// Pure: a raw registry value as one Warden can write back exactly, or why
 /// not. A DWORD must be exactly 4 bytes: a longer one would be restored
 /// shortened, so its data would change. `exact` (backups, and the values a
@@ -1075,9 +1179,9 @@ pub(crate) fn decode_value(
             let b = &raw.bytes;
             Ok(RegValue::Dword(u32::from_le_bytes([b[0], b[1], b[2], b[3]])))
         }
-        REG_DWORD => Err(format!("{root}\\{path}\\{name}: malformed DWORD")),
+        REG_DWORD => Err(format!("{root}\\{path}\\{name}: malformed DWORD; {OTHER_FORM}")),
         REG_EXPAND_SZ if exact => Err(format!(
-            "{root}\\{path}\\{name}: is an expandable string, which Warden can't restore exactly. Not modifying"
+            "{root}\\{path}\\{name}: is an expandable string, which Warden can't restore exactly; {OTHER_FORM}"
         )),
         REG_SZ | REG_EXPAND_SZ => {
             // As winreg's String decoding (UTF-16, trailing NULs dropped), but
@@ -1090,7 +1194,7 @@ pub(crate) fn decode_value(
             }
             Ok(RegValue::Sz(s))
         }
-        other => Err(format!("{root}\\{path}\\{name}: unexpected value type {other:?}; not modifying")),
+        other => Err(format!("{root}\\{path}\\{name}: unexpected value type {other:?}; {OTHER_FORM}")),
     }
 }
 
@@ -1126,6 +1230,11 @@ pub fn write_existing_value(root: &str, path: &str, name: &str, value: &RegValue
     r.map_err(|e| format!("{root}\\{path}\\{name}: {e}"))
 }
 
+/// Does this registry key exist?
+pub fn key_exists(root: &str, path: &str) -> Result<bool, String> {
+    open_read(root, path).map(|k| k.is_some())
+}
+
 /// Delete a value. Missing key/value is not an error.
 pub fn delete_value(root: &str, path: &str, name: &str) -> Result<(), String> {
     let key = match root_key(root)?.open_subkey_with_flags(path, KEY_READ | KEY_WRITE | KEY_WOW64_64KEY) {
@@ -1140,16 +1249,10 @@ pub fn delete_value(root: &str, path: &str, name: &str) -> Result<(), String> {
     }
 }
 
-/// True if the key exists (admin round-trip test only; key cleanup for game
-/// priorities lives in crate::priority::reg).
-#[cfg(test)]
-pub fn key_exists(root: &str, path: &str) -> Result<bool, String> {
-    open_read(root, path).map(|k| k.is_some())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::proptest_dir as temp_dir;
 
     #[test]
     fn record_is_first_write_wins() {
@@ -1181,6 +1284,7 @@ mod tests {
     /// The five MMCSS values Warden 0.3 wrote, as a 0.3 backup would hold them.
     fn legacy_mmcss_backup() -> Backup {
         let e = |name: &str, original: Option<RegValue>| RegEntry {
+            device: None,
             root: "HKLM".into(),
             path: "Games".into(),
             name: name.into(),
@@ -1244,13 +1348,6 @@ mod tests {
         assert_eq!((left[0].name.as_str(), &left[0].original), ("Priority", &Some(RegValue::Dword(2))));
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("warden-backup-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
-    }
-
     #[test]
     fn v03_backup_loads_and_upgrades_version_on_save() {
         let dir = temp_dir("v03");
@@ -1273,7 +1370,6 @@ mod tests {
         assert_eq!(again.version, BACKUP_VERSION);
         assert_eq!(again.game_priorities, b.game_priorities, "nothing lost on re-save");
         assert_eq!(again.tweaks["game_mode"][0].original, Some(RegValue::Dword(0)));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1285,7 +1381,7 @@ mod tests {
         assert!(b.tweaks.is_empty());
         // Load again: the same damaged content is kept once, never overwritten.
         let _ = Backup::load_from(&p);
-        let copies: Vec<_> = std::fs::read_dir(&dir)
+        let copies: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("backup.corrupt-"))
@@ -1298,7 +1394,7 @@ mod tests {
         // Different damaged content gets its own copy; the first is kept.
         std::fs::write(&p, "{ also broken").unwrap();
         let _ = Backup::load_from(&p);
-        let n = std::fs::read_dir(&dir)
+        let n = std::fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("backup.corrupt-"))
@@ -1315,7 +1411,6 @@ mod tests {
         let b = Backup::load_from(&p);
         assert!(!b.damaged);
         b.save_to(&p).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1331,14 +1426,13 @@ mod tests {
             assert!(!b.read_only);
             assert!(matches!(&b.priority.entries[0], crate::priority::Entry::Unclear { exe, .. } if exe == "bad.exe"));
         }
-        let copies: Vec<_> = std::fs::read_dir(&dir)
+        let copies: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("backup.corrupt-"))
             .collect();
         assert_eq!(copies.len(), 1, "one copy of the original, not one per load");
         assert_eq!(std::fs::read_to_string(copies[0].path()).unwrap(), text);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A backup.json in the exact shape v0.3 wrote (no "version"), holding the
@@ -1413,13 +1507,12 @@ mod tests {
             assert!(!b.has("mmcss_games") && b.has("game_mode"), "{label}");
         }
         assert!(
-            !std::fs::read_dir(&dir)
+            !std::fs::read_dir(&dir.0)
                 .unwrap()
                 .filter_map(|e| e.ok())
                 .any(|e| e.file_name().to_string_lossy().starts_with("backup.corrupt-")),
             "no valid file was treated as damaged"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1437,7 +1530,6 @@ mod tests {
         std::fs::write(&p, r#"{"version":1}"#).unwrap();
         let b = Backup::load_from(&p);
         assert!(b.from_file && !b.unversioned);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1449,7 +1541,7 @@ mod tests {
             let b = Backup::load_from(&p);
             assert!(!b.unreadable && !b.from_file && b.damaged);
         }
-        let copies: Vec<_> = std::fs::read_dir(&dir)
+        let copies: Vec<_> = std::fs::read_dir(&dir.0)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with("backup.corrupt-"))
@@ -1458,7 +1550,6 @@ mod tests {
         assert_eq!(std::fs::read(copies[0].path()).unwrap(), vec![0xFFu8, 0xFE, 0x00]);
         assert!(Backup::load_from(&p).save_to(&p).is_err(), "never saved over (audit C6)");
         assert_eq!(std::fs::read(&p).unwrap(), vec![0xFFu8, 0xFE, 0x00]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1469,8 +1560,7 @@ mod tests {
         let b = Backup::load_from(&p);
         assert!(b.from_file && !b.unversioned);
         assert_eq!(b.extras["k"], "v");
-        assert!(std::fs::read_dir(&dir).unwrap().count() == 1, "no corrupt copy");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(std::fs::read_dir(&dir.0).unwrap().count() == 1, "no corrupt copy");
     }
 
     #[test]
@@ -1483,7 +1573,6 @@ mod tests {
         assert!(b.unreadable && !b.from_file);
         assert!(b.save_to(&p).is_err());
         assert!(p.is_dir(), "untouched");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1496,7 +1585,6 @@ mod tests {
         assert!(b.read_only);
         assert!(b.save_to(&p).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1517,8 +1605,7 @@ mod tests {
         assert!(b.read_only);
         assert!(b.save_to(&p).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no corrupt copy for a newer file");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "no corrupt copy for a newer file");
     }
 
     #[test]
@@ -1528,8 +1615,7 @@ mod tests {
         assert!(Backup::load_from(&p).tweaks.is_empty());
         std::fs::write(&p, "  ").unwrap();
         assert!(Backup::load_from(&p).tweaks.is_empty());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no corrupt copy for empty/missing");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "no corrupt copy for empty/missing");
     }
 
     #[test]
@@ -1546,7 +1632,15 @@ mod restore_guard_tests {
     use super::*;
 
     fn entry(root: &str, path: &str, name: &str, v: Option<RegValue>) -> RegEntry {
-        RegEntry { root: root.into(), path: path.into(), name: name.into(), original: v, written: None, origin: None }
+        RegEntry {
+            device: None,
+            root: root.into(),
+            path: path.into(),
+            name: name.into(),
+            original: v,
+            written: None,
+            origin: None,
+        }
     }
 
     #[test]
@@ -1625,6 +1719,7 @@ mod protected_store_tests {
 
     fn dword(root: &str, path: &str, name: &str, v: u32) -> RegEntry {
         RegEntry {
+            device: None,
             root: root.into(),
             path: path.into(),
             name: name.into(),
@@ -1729,11 +1824,46 @@ mod protected_store_tests {
         assert!(tweak_is_machine("game_mode", &[dword(GAME.0, GAME.1, GAME.2, 1), dword(HAGS.0, HAGS.1, HAGS.2, 1)]));
         assert!(!extra_is_machine("startup_approved:RunUser|X"));
         assert!(!extra_is_machine("startup_approved:FolderUser|X"));
+        assert!(!extra_is_machine("startup_written:RunUser|X"));
+        assert!(!extra_is_machine("startup_written:FolderUser|X"));
+        assert!(extra_is_machine("startup_written:RunMachine|X"));
         assert!(extra_is_machine("startup_approved:RunMachine|X"));
         assert!(extra_is_machine("startup_approved:FolderCommon|X"));
         assert!(extra_is_machine("power_plan.created"));
         assert!(extra_is_machine("ifeo_orig:game.exe"));
         assert!(extra_is_machine("anything_else"));
+    }
+
+    /// Two people signed in, each with Warden open: the second save of the
+    /// two is refused instead of dropping the first one's records.
+    #[test]
+    fn a_save_never_drops_what_another_warden_saved_since() {
+        let _d = util::scratch_data_dir("two-wardens");
+        saved_records();
+        let hags = |v| vec![dword(HAGS.0, HAGS.1, "Other", v)];
+        let (mut a, mut b) = (Backup::load(), Backup::load());
+        a.tweaks.insert("fix_trim".into(), hags(1));
+        a.save_split(&backup_path(), true).unwrap();
+        b.tweaks.insert("network_throttling".into(), hags(2));
+        let e = b.save_split(&backup_path(), true).unwrap_err();
+        assert!(e.contains("Try again"), "{e}");
+        let now = machine_file().unwrap();
+        assert!(now.has("fix_trim") && now.has("hags") && !now.has("network_throttling"));
+        // The same Warden saves twice in one change (originals, then what it wrote).
+        a.tweaks.insert("nagle_off".into(), hags(3));
+        a.save_split(&backup_path(), true).unwrap();
+        // Trying again starts from what is there now.
+        let mut b = Backup::load();
+        b.tweaks.insert("network_throttling".into(), hags(2));
+        b.save_split(&backup_path(), true).unwrap();
+        let now = machine_file().unwrap();
+        assert!(["fix_trim", "hags", "nagle_off", "network_throttling"].iter().all(|id| now.has(id)));
+        // Per-user changes don't depend on it.
+        let mut c = Backup::load();
+        b.tweaks.remove("nagle_off");
+        b.save_split(&backup_path(), true).unwrap();
+        c.tweaks.remove("game_mode");
+        c.save_split(&backup_path(), false).unwrap();
     }
 
     /// A saved change splits into the two files: machine-wide records only in
@@ -2026,6 +2156,7 @@ mod proptests {
             proptest::option::of(reg_value()),
         )
             .prop_map(|(root, path, name, original, written)| RegEntry {
+                device: None,
                 root: root.into(),
                 path,
                 name,

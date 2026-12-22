@@ -447,3 +447,23 @@ fn after_a_board_swap_the_guide_describes_only_the_new_board() {
     // No report (first start): no notes.
     assert!(build(cat, &input(&old)).changes.is_empty());
 }
+
+/// The guide and Diagnostics judge four DDR5 modules the same way.
+#[test]
+fn four_ddr5_modules_below_their_rating_are_left_as_they_are() {
+    let cat = super::built_in_catalogue();
+    let mut snap = snapshot("reference-9800x3d-msi-b650m-a.json");
+    for m in &mut snap.inventory.memory_modules {
+        m.configured_mts = Some(4800);
+    }
+    let status = |s: &crate::snapshot::SystemSnapshot| {
+        let g = build(cat, &input(s));
+        let a = g.advice.iter().find(|a| a.setting.id == "memory_profile").unwrap();
+        (a.class, a.status.clone())
+    };
+    assert_eq!(snap.inventory.memory_modules.len(), 2);
+    assert!(matches!(status(&snap), (Class::Recommended, Status::Suggested(_))));
+    let two = snap.inventory.memory_modules.clone();
+    snap.inventory.memory_modules.extend(two);
+    assert!(matches!(status(&snap), (Class::LeaveAsIs, Status::Keep(s)) if s.contains("four")));
+}

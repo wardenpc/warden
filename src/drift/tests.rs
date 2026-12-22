@@ -68,7 +68,7 @@ fn nothing_changed_and_unknown_fields_are_not_updates() {
 }
 
 #[test]
-fn driver_changes_are_new_versions_dates_packages_moves_and_new_devices() {
+fn driver_changes_are_new_versions_dates_packages_and_moves() {
     let old = vec![drv("Intel I226-V", "0001", "2.1.4.3"), drv("Realtek Wi-Fi", "0002", "6001.1")];
     let same = old.clone();
     assert!(driver_changes(Some(&old), Some(&same)).is_empty());
@@ -90,10 +90,23 @@ fn driver_changes_are_new_versions_dates_packages_moves_and_new_devices() {
     moved[0].key = "0007".into();
     assert_eq!(driver_changes(Some(&old), Some(&moved)), vec!["Intel I226-V".to_string()]);
 
-    // A new device counts; a removed one doesn't.
+    // The driver renamed the device.
+    let mut named = old.clone();
+    named[1].name = "Realtek Wi-Fi 7".into();
+    assert_eq!(driver_changes(Some(&old), Some(&named)), vec!["Realtek Wi-Fi 7".to_string()]);
+    assert!(new_devices(Some(&old), Some(&moved)).is_empty() && new_devices(Some(&old), Some(&named)).is_empty());
+
+    // A new device (a dock) had no driver updated; nor did a removed one.
     let mut added = old.clone();
     added.push(drv("USB Ethernet", "0009", "1.0"));
-    assert_eq!(driver_changes(Some(&old), Some(&added)), vec!["USB Ethernet".to_string()]);
+    assert!(driver_changes(Some(&old), Some(&added)).is_empty());
+    assert_eq!(new_devices(Some(&old), Some(&added)), vec!["USB Ethernet".to_string()]);
+    // A second adapter of the same name is new too.
+    let mut twin = old.clone();
+    twin.push(drv("Intel I226-V", "0009", "2.1.4.3"));
+    assert!(driver_changes(Some(&old), Some(&twin)).is_empty());
+    assert_eq!(new_devices(Some(&old), Some(&twin)), vec!["Intel I226-V".to_string()]);
+    assert!(new_devices(None, Some(&old)).is_empty() && new_devices(Some(&old), None).is_empty());
     assert!(driver_changes(Some(&old), Some(&old[..1])).is_empty());
 
     // Not read on either side: no comparison.
@@ -128,6 +141,40 @@ fn graphics_scheduling_blames_the_graphics_driver() {
     assert_eq!(relevance("nic_eee_off"), Relevance::Network);
     assert_eq!(relevance("nagle_off"), Relevance::Network);
     assert_eq!(relevance("game_mode"), Relevance::Other);
+}
+
+/// Wi-Fi power saving is a power plan value: a network driver install can't
+/// have reset it, also when 0.9.0 saved that as the cause.
+#[test]
+fn wifi_power_saving_never_blames_the_network_driver() {
+    let id = crate::corrections::WIFI_POWER;
+    let old = env(26100, 4349, "24H2");
+    let mut new = old.clone();
+    new.nics.as_mut().unwrap()[0].version = Some("99.0".into());
+    let observed = [(id.to_string(), Status::NotApplied), ("nic_eee_off".to_string(), Status::NotApplied)];
+    let mut p = Prev { env: old, ..Default::default() };
+    let (r, _) = evaluate(Some(&p), &new, &observed, 9);
+    assert_eq!(r.items[0].cause, Cause::Outside);
+    assert!(!r.items[0].cause.sentence().contains("the same"), "a driver did change");
+    assert!(matches!(r.items[1].cause, Cause::NetworkDriver { .. }), "an adapter setting still names it");
+    p.drifted.insert(id.into(), Seen { since: 5, cause: r.items[1].cause.clone() });
+    let (r, keep) = evaluate(Some(&p), &new, &observed, 9);
+    assert_eq!((&r.items[0].cause, r.items[0].since), (&Cause::Outside, 5));
+    assert_eq!(keep.drifted[id].cause, Cause::Outside);
+}
+
+#[test]
+fn a_new_device_is_named_as_new() {
+    let old = env(26100, 4349, "24H2");
+    let mut new = old.clone();
+    new.nics.as_mut().unwrap().push(drv("Dock Ethernet", "0009", "1.0"));
+    assert_eq!(cause_for(Relevance::Network, Some(&old), &new), Cause::Outside);
+    assert_eq!(env_lines(&old, &new), ["New network adapter since Warden's last start: Dock Ethernet."]);
+    // A new card's driver install can reset graphics scheduling.
+    new.gpus.as_mut().unwrap().push(drv("Intel(R) Arc(TM) B580", "0001", "32.0.101.1"));
+    let c = cause_for(Relevance::Graphics, Some(&old), &new);
+    assert_eq!(c, Cause::GraphicsDriver { adapters: vec!["Intel(R) Arc(TM) B580".into()] });
+    assert!(!c.sentence().contains("reinstalled"));
 }
 
 #[test]

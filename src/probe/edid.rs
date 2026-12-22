@@ -32,8 +32,6 @@ pub struct Edid {
     pub timings: Vec<Timing>,
     /// Range limits descriptor: maximum vertical rate, an upper bound (often the VRR range), not a mode.
     pub range_max_hz: Option<u32>,
-    /// Extension blocks the header announced but the copy didn't contain.
-    pub missing_blocks: usize,
 }
 
 impl Edid {
@@ -174,7 +172,6 @@ pub fn parse(bytes: &[u8]) -> Result<Edid, String> {
         preferred,
         timings,
         range_max_hz,
-        missing_blocks: announced - present,
     })
 }
 
@@ -231,7 +228,6 @@ mod tests {
         let e = parse(&aw2524hf()).expect("valid EDID");
         assert_eq!(e.manufacturer_id, 0xAC10, "DEL, as DisplayConfig reports it");
         assert_eq!(e.product_code, 0xA238);
-        assert_eq!(e.missing_blocks, 0);
         assert_eq!(e.range_max_hz, Some(500));
         let p = e.preferred.as_ref().unwrap();
         assert_eq!((p.width, p.height), (1920, 1080));
@@ -251,7 +247,6 @@ mod tests {
         assert!(parse(&[0u8; 128]).is_err(), "no header");
         // Truncated: only the base block of an EDID announcing extensions.
         let base = parse(&aw2524hf()[..128]).unwrap();
-        assert_eq!(base.missing_blocks, 2);
         assert!(base.max_at_native().unwrap().refresh_hz < 100.0, "base block alone under-states, never over-states");
     }
 

@@ -51,12 +51,14 @@ software disliking a Windows setting (please open a normal issue for that).
 - The Warden window always runs as the signed-in user. Changes that need
   administrator rights go to a small helper started through Windows' normal
   prompt. It accepts only Warden's own listed changes with values from each
-  setting's allowed set, never reads per-user files, and ends when Warden
-  closes or after a few idle minutes. See
+  setting's allowed set, and ends when Warden closes, after 5 idle minutes,
+  or after 30 minutes. It never reads per-user files, except once to set
+  aside records left by Warden versions before 0.7. See
   [docs/admin-helper.md](docs/admin-helper.md).
 - Backups of machine-wide changes live in a protected folder under
   `%ProgramData%\Warden` that only SYSTEM and Administrators can change;
-  per-user backups stay in `%LOCALAPPDATA%\Warden`. Elevated writes never
-  follow links or junctions. See [docs/security-model.md](docs/security-model.md).
+  per-user backups stay in `%LOCALAPPDATA%\Warden`. Elevated writes check for
+  links and junctions first and refuse them. What is tested and what isn't is
+  listed in [docs/security-model.md](docs/security-model.md).
 - Warden installs no service or driver, never opens or reads game processes,
   and sends no telemetry.

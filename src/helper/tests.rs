@@ -162,6 +162,7 @@ fn helper_lifetime_is_limited_even_when_kept_active() {
     let born = now - MAX_LIFETIME - Duration::from_secs(1);
     assert!(idle_exit_due(&Gate { started: born, last: now, busy: false }), "recent request doesn't extend it");
     assert!(!idle_exit_due(&Gate { started: born, last: now, busy: true }), "a running request finishes");
+    assert!(too_old(&Gate { started: born, last: now, busy: true }), "and the helper leaves after its answer");
     assert!(MAX_LIFETIME > IDLE_EXIT);
 }
 
@@ -200,12 +201,12 @@ fn repairs_need_the_helpers_own_check() {
         let mut state = State::default();
         // A repair before any check (whatever a file in the user's folder says): refused, nothing runs.
         let r = dispatch(Request::Repair { job: Job::RepairStore }, &mut state, &mut NoRun);
-        assert!(r.result.unwrap_err().contains("No check has found"));
+        assert!(r.result.unwrap_err().contains("no check has found"));
         // The helper's own check says Healthy: still refused.
         let mut healthy = Store("Healthy", vec![]);
         let r = dispatch(Request::Repair { job: Job::CheckStore }, &mut state, &mut healthy);
         assert!(r.result.is_ok());
-        assert_eq!(r.repair.as_ref().unwrap().0, Some(Finished::Store(StoreHealth::Healthy)));
+        assert_eq!(r.repair.as_ref().unwrap().0, Some(Finished::Store { state: StoreHealth::Healthy, restart: false }));
         let r = dispatch(Request::Repair { job: Job::RepairStore }, &mut state, &mut NoRun);
         assert!(r.result.is_err());
         // Its own check found it repairable: now allowed, and only that repair.
@@ -215,6 +216,27 @@ fn repairs_need_the_helpers_own_check() {
         let mut fix = Store("Healthy", vec![]);
         dispatch(Request::Repair { job: Job::RepairStore }, &mut state, &mut fix).result.unwrap();
         assert!(fix.1[0].contains("RestoreHealth"), "{:?}", fix.1);
+    });
+}
+
+/// The order `repair::check_again` names is one the helper accepts, and the
+/// time it gives is the helper's own.
+#[test]
+fn the_named_check_order_allows_the_file_repair() {
+    let text = crate::repair::check_again(Job::RepairFiles);
+    assert!(text.contains("Run System file check, then Quick component store check"), "{text}");
+    assert!(text.contains("within 5 minutes") && IDLE_EXIT.as_secs() == 300, "{text}");
+    assert!(crate::repair::check_again(Job::RepairStore).contains("Run Quick component store check, and"));
+    with_sealed(|| {
+        let mut state = State::default();
+        let mut found = Store("Windows Resource Protection found integrity violations.", vec![]);
+        dispatch(Request::Repair { job: Job::VerifyFiles }, &mut state, &mut found).result.unwrap();
+        let mut healthy = Store("Healthy", vec![]);
+        dispatch(Request::Repair { job: Job::CheckStore }, &mut state, &mut healthy).result.unwrap();
+        let mut fixed =
+            Store("Windows Resource Protection found corrupt files and successfully repaired them.", vec![]);
+        dispatch(Request::Repair { job: Job::RepairFiles }, &mut state, &mut fixed).result.unwrap();
+        assert!(fixed.1[0].contains("/scannow"), "{:?}", fixed.1);
     });
 }
 

@@ -48,11 +48,19 @@ pub struct StartupEntry {
     pub enabled: bool,
     /// None = could not determine.
     pub exe_exists: Option<bool>,
-    /// Why Warden refuses to toggle it (security, anti-cheat, Windows component).
+    /// Why Warden refuses to turn it off (security, anti-cheat, Windows component).
     pub protected: Option<&'static str>,
     /// Why the entry is uncertain (unparseable command, missing file, ...).
     pub uncertain: Option<String>,
     pub needs_admin: bool,
+}
+
+impl StartupEntry {
+    /// Why Warden won't turn this entry off. One that is off already can be
+    /// turned on again.
+    pub fn keeps_on(&self) -> Option<&'static str> {
+        self.protected.filter(|_| self.enabled)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -360,8 +368,18 @@ const PROTECTED: &[(&[&str], &[&str], &str)] = &[
             "emsisoft",
             "gdata",
             "g data",
+            "qhsafetray",
+            "360 total security",
+            "\\360\\total security\\",
+            "totalav",
+            "spideragent",
+            "\\drweb\\",
+            "k7tsecurity",
+            "k7 computing",
+            "sbamtray",
+            "quick heal",
         ],
-        &["avg", "eset", "egui", "ekrn", "sentinel"],
+        &["avg", "eset", "egui", "ekrn", "sentinel", "vipre"],
         SECURITY,
     ),
     (
@@ -389,7 +407,7 @@ const PROTECTED: &[(&[&str], &[&str], &str)] = &[
     (&["ctfmon", "userinit", "\\windows\\explorer.exe", "rthdvcpl"], &[], WINDOWS),
 ];
 
-fn protected_reason(name: &str, command: &str) -> Option<&'static str> {
+pub fn protected_reason(name: &str, command: &str) -> Option<&'static str> {
     let hay = format!("{} {}", name.to_lowercase(), command.to_lowercase());
     PROTECTED.iter().find_map(|(subs, words, reason)| {
         let hit = subs.iter().any(|n| hay.contains(n)) || words.iter().any(|w| contains_word(&hay, w));
@@ -397,8 +415,9 @@ fn protected_reason(name: &str, command: &str) -> Option<&'static str> {
     })
 }
 
-/// A short note for well-known Microsoft entries people often ask about,
-/// shown on hover in Startup apps. Matched on the program's file name only.
+/// A short note for well-known entries people often ask about, shown on hover
+/// in Startup apps and before one is turned off. Matched on the program's file
+/// name only.
 pub fn known_note(e: &StartupEntry) -> Option<&'static str> {
     let path = e.exe_path.as_deref().unwrap_or(&e.command);
     let file = path.trim().trim_matches('"').rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
@@ -412,6 +431,10 @@ pub fn known_note(e: &StartupEntry) -> Option<&'static str> {
             "Microsoft Edge starting in the background so it opens faster (Startup boost). Turning it off is \
              safe. Edge has its own switch, under Settings > System and performance > Startup boost, and may \
              turn this entry back on while that is on.",
+        ),
+        "rtkauduservice64.exe" => Some(
+            "Realtek audio. With this off, headphone detection, microphone effects and the Realtek Audio Console \
+             may stop working.",
         ),
         _ => None,
     }
@@ -683,14 +706,14 @@ fn stored_original(b: &Backup, id: &str) -> Result<Option<Option<Vec<u8>>>, Stri
 }
 
 /// Enable/disable via StartupApproved; backs up the original value first and
-/// records history. Refuses protected entries and requires admin for machine entries.
+/// records history. Refuses to turn off protected entries; requires admin for machine entries.
 pub fn set_enabled(id: &str, enabled: bool) -> Result<(), String> {
     let (loc, value_name) = split_id(id).ok_or_else(|| format!("Invalid startup entry id '{id}'"))?;
     let entry = list()
         .into_iter()
         .find(|e| e.id == id)
         .ok_or_else(|| "Startup entry not found (it may have been removed)".to_string())?;
-    if let Some(reason) = entry.protected {
+    if let Some(reason) = entry.keeps_on().filter(|_| !enabled) {
         return Err(format!("Warden does not change startup entries of {} ({reason})", entry.name));
     }
     require_rights(loc)?;
@@ -710,14 +733,21 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<(), String> {
         return Ok(()); // already in the requested state; nothing to change or record
     }
 
-    // Back up the original (first write wins) and persist BEFORE writing.
-    if backup_original_once(&mut b.extras, id, current.as_deref()) {
-        b.save()?;
-    }
-    let new_bytes = approved_bytes(enabled, filetime_now());
-    write_approved(loc, value_name, Some(&new_bytes))?;
+    // Back up the original (first write wins) and what Warden sets, and
+    // persist BEFORE writing.
+    let first = backup_original_once(&mut b.extras, id, current.as_deref());
     b.extras.insert(format!("{WRITTEN_PREFIX}{id}"), if enabled { "1" } else { "0" }.to_string());
-    let _ = b.save();
+    b.save()?;
+    let new_bytes = approved_bytes(enabled, filetime_now());
+    if let Err(e) = write_approved(loc, value_name, Some(&new_bytes)) {
+        // Nothing was changed, so there is nothing to undo either.
+        if first && read_approved(loc, value_name).is_ok_and(|now| now == current) {
+            b.extras.remove(&format!("{EXTRA_PREFIX}{id}"));
+            b.extras.remove(&format!("{WRITTEN_PREFIX}{id}"));
+            let _ = b.save();
+        }
+        return Err(e);
+    }
 
     let orig_desc = match &original {
         Some(o) => describe_state(o.as_deref()),
@@ -790,7 +820,10 @@ pub(crate) fn restore_original(id: &str) -> Result<(), String> {
         Ok((loc, name, mut b, orig)) => {
             let written = b.extras.get(&format!("{WRITTEN_PREFIX}{id}")).cloned();
             match read_approved(loc, &name) {
-                Ok(current) if changed_since_write(written.as_deref(), current.as_deref()) => keep_changed(id, &mut b),
+                // `orig`: already as it was, or the change was cut off before it was made.
+                Ok(current) if current != orig && changed_since_write(written.as_deref(), current.as_deref()) => {
+                    keep_changed(id, &mut b)
+                }
                 _ => restore_with(loc, &name, id, &mut b, orig),
             }
         }
@@ -929,6 +962,8 @@ mod tests {
         assert!(known_note(&od).unwrap().starts_with("OneDrive."));
         let edge = entry(None, r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --no-startup-window"#);
         assert!(known_note(&edge).unwrap().contains("Startup boost"));
+        let realtek = entry(None, r#""C:\Windows\System32\RtkAudUService64.exe" -background"#);
+        assert!(known_note(&realtek).unwrap().contains("may stop working"));
         assert!(known_note(&entry(Some(r"C:\Tools\notonedrive.exe"), "")).is_none());
         assert!(known_note(&entry(Some(r"C:\OneDrive.exe.bak\other.exe"), "")).is_none());
     }
@@ -1118,6 +1153,18 @@ mod tests {
         assert_eq!(protected_reason("ESEA Client", "x"), Some(ANTI_CHEAT));
         assert_eq!(protected_reason("Avast", "AvastUI.exe /nogui"), Some(SECURITY));
         assert_eq!(protected_reason("egui", r"C:\Program Files\ESET\ESET Security\egui.exe /hide"), Some(SECURITY));
+        for (name, command) in [
+            ("QHSafeTray", r#""C:\Program Files (x86)\360\Total Security\safemon\QHSafeTray.exe" /start"#),
+            ("Tray", r"C:\Program Files (x86)\360\Total Security\other.exe"),
+            ("TotalAV", r"C:\Program Files (x86)\TotalAV\TotalAV.exe"),
+            ("SpIDerAgent", r"C:\Program Files\DrWeb\spideragent.exe"),
+            ("K7", r"C:\Program Files (x86)\K7 Computing\K7TSecurity\K7TSMain.exe"),
+            ("SBAMTray", r"C:\Program Files (x86)\VIPRE\SBAMTray.exe"),
+            ("Quick Heal Total Security", "x"),
+        ] {
+            assert_eq!(protected_reason(name, command), Some(SECURITY), "{name}");
+        }
+        assert_eq!(protected_reason("Camera 360", r"C:\Program Files\Insta360 Studio\Insta360.exe"), None);
         assert_eq!(protected_reason("ctfmon", r"C:\Windows\system32\ctfmon.exe"), Some(WINDOWS));
         // No false positives from short needles inside other words.
         assert_eq!(protected_reason("Research Tool", r"C:\Research\tool.exe"), None);

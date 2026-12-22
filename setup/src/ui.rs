@@ -286,7 +286,10 @@ impl SetupApp {
             return;
         }
         if install::warden_running() {
-            self.notice = Some("Warden is open. Close it (also from its tray icon), then click Install again.".into());
+            self.notice = Some(format!(
+                "Warden is open. Close it (also from its tray icon), then click {} again.",
+                self.primary_label()
+            ));
             return;
         }
         let dir = if self.upgrading() {
@@ -732,7 +735,7 @@ impl SetupApp {
         let (heading, sub) = if self.upgrading() {
             ("Update Warden", "Your settings, History and backups are kept.")
         } else {
-            ("Install Warden", "A better way to optimize.\nEvery change Warden makes can be undone.")
+            ("Install Warden", "A better way to optimize.\nYou choose every change, and settings can be undone.")
         };
         let area = content_area(full);
         let (x, w) = column(area);
@@ -743,6 +746,17 @@ impl SetupApp {
         // setup adds besides the folder.
         let (hint, hint_color) = if let Some(e) = &self.path_error {
             (e.clone(), pal().danger)
+        } else if let Some(newer) = self
+            .existing
+            .as_ref()
+            .and_then(|e| e.version.as_deref())
+            .filter(|v| install::is_newer(v, crate::WARDEN_VERSION))
+        {
+            let this = crate::WARDEN_VERSION;
+            (
+                format!("Warden v{newer} is installed here. This setup is older (v{this}) and would replace it."),
+                pal().warning,
+            )
         } else if let Some(ex) = &self.existing {
             let v = ex.version.as_deref().map(|v| format!(" (v{v})")).unwrap_or_default();
             (format!("Warden{v} is installed here and will be updated in place."), pal().text_muted)

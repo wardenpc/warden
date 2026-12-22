@@ -4,7 +4,6 @@
 //! PCIe link) always wins over this table. Research and the full notes:
 //! research_notes/hardware-knowledge-tables.md, section 1 (sources read
 //! 2026-12-13). Consumers arrive with hardware intelligence phases 4 and 6.
-#![allow(dead_code)]
 
 /// Whether the chipset maker allows something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -19,14 +19,17 @@ const GAMING_ONLY: &str = "Debloating is for PCs used only for gaming. It frees 
 #[derive(Default)]
 pub(in crate::ui) struct DebloatState {
     loader: Loader<State>,
+    /// Warden changed something since the lists were read.
+    pub(in crate::ui) stale: bool,
 }
 
 impl WardenApp {
     pub(in crate::ui) fn debloat_enter(&mut self, force: bool) {
         self.debloat.loader.poll();
-        if self.debloat.loader.loading || (self.debloat.loader.data.is_some() && !force) {
+        if self.debloat.loader.loading || (self.debloat.loader.data.is_some() && !force && !self.debloat.stale) {
             return;
         }
+        self.debloat.stale = false;
         let ctx = self.ctx.clone();
         self.debloat.loader.request(&ctx, "apps and services", debloat::probe::read);
     }
@@ -135,9 +138,15 @@ impl WardenApp {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn debloat_test_confirm(&mut self, id: &str, restore: bool) {
+        self.debloat_confirm(CATALOGUE.iter().find(|i| i.id == id).unwrap(), restore);
+    }
+
     /// Ask first, listing exactly what changes and what stops working.
     fn debloat_confirm(&mut self, item: &'static Item, restore: bool) {
-        let refresh = After { then: Some(|app: &mut WardenApp| app.debloat_enter(true)), ..Default::default() };
+        let refresh =
+            After { tweaks: true, then: Some(|app: &mut WardenApp| app.debloat_enter(true)), ..Default::default() };
         let name = item.name;
         let id = item.id;
         let when = takes_effect(&item.kind);

@@ -24,7 +24,7 @@ fn tone(s: Step) -> Tone {
 }
 
 fn day(secs: u64) -> String {
-    super::bench::format_local(secs)
+    crate::civil::local_stamp(secs)
 }
 
 fn period_text(p: &scenario::Period) -> String {
@@ -44,7 +44,7 @@ pub(super) fn as_text(name: &str, h: &History) -> String {
     for (i, p) in h.periods.iter().enumerate() {
         s.push_str(&format!("Period {}: {}\n", i + 1, period_text(p)));
         if p.context.is_none() {
-            s.push_str("  Setup not recorded.\n");
+            s.push_str("  Setup not known.\n");
         }
         if let Some(b) = h.boundaries.get(i) {
             s.push_str(&format!("  Then: {}\n", b.step.label()));
@@ -99,10 +99,13 @@ impl WardenApp {
             );
             ComboBox::from_id_salt("scenario_pick")
                 .icon(widgets::combo_icon)
-                .selected_text(format!("{name} ({} runs)", h_runs(&h)))
+                .selected_text(format!("{name} ({})", crate::util::count(h_runs(&h), "run", "runs")))
                 .show_ui(ui, |ui| {
                     for (k, n, c) in &list {
-                        if ui.selectable_label(*k == chosen, format!("{n} ({c} runs)")).clicked() {
+                        if ui
+                            .selectable_label(*k == chosen, format!("{n} ({})", crate::util::count(*c, "run", "runs")))
+                            .clicked()
+                        {
                             self.scenariop.chosen = Some(k.clone());
                         }
                     }
@@ -122,7 +125,7 @@ impl WardenApp {
             for (i, p) in h.periods.iter().enumerate() {
                 ui.label(RichText::new(format!("Period {}: {}", i + 1, period_text(p))).color(t.text));
                 if p.context.is_none() {
-                    widgets::note(ui, &t, "Setup not recorded (imported before Warden kept it).");
+                    widgets::note(ui, &t, "Setup not known for these runs.");
                 }
                 if let Some(b) = h.boundaries.get(i) {
                     ui.horizontal_wrapped(|ui| {

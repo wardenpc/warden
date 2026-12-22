@@ -5,16 +5,11 @@
 //! generations and laptop chips added in 0.9.0 were checked 2026-12-17 against
 //! pci.ids (chip) and, for NVIDIA, the README (every id listed there too), for
 //! AMD amdgpu.ids, for Intel the dGPU documentation and the kernel's pciids.h.
-#![allow(dead_code)] // consumed by the capabilities view (phase 4)
-
-/// PCI ID Repository (pci.ids), checked 2026-12-14 and 2026-12-17.
-pub const SRC_PCI_IDS: &str = "https://pci-ids.ucw.cz/v2.2/pci.ids";
-/// libdrm amdgpu.ids (AMD device + revision -> product).
-pub const SRC_AMDGPU_IDS: &str = "https://gitlab.freedesktop.org/mesa/drm/-/raw/main/data/amdgpu.ids";
-/// NVIDIA driver 620.73.04 README, supported products appendix.
-pub const SRC_NVIDIA: &str = "https://download.nvidia.com/XFree86/Linux-x86_64/620.73.04/README/supportedchips.html";
-/// Intel dGPU documentation and the Linux kernel's pciids.h.
-pub const SRC_INTEL: &str = "https://dgpu-docs.intel.com/legacy/supported-hardware/i915-driver-gpus.html";
+//!
+//! - <https://pci-ids.ucw.cz/v2.2/pci.ids>
+//! - <https://gitlab.freedesktop.org/mesa/drm/-/raw/main/data/amdgpu.ids>
+//! - <https://download.nvidia.com/XFree86/Linux-x86_64/620.73.04/README/supportedchips.html>
+//! - <https://dgpu-docs.intel.com/legacy/supported-hardware/i915-driver-gpus.html>
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arch {
@@ -199,13 +194,6 @@ const CHIPS: &[(u16, u16, &str, Arch)] = &[
     (INTEL, 0xE20B, "BMG-G21", Arch::Battlemage), (INTEL, 0xE20C, "BMG-G21", Arch::Battlemage),
 ];
 
-/// AMD names one product per revision of the same chip (amdgpu.ids).
-#[rustfmt::skip]
-const AMD_PRODUCTS: &[(u16, u8, &str)] = &[
-    (0x7550, 0xC0, "Radeon RX 9070 XT"), (0x7550, 0xC3, "Radeon RX 9070"), (0x7550, 0xC2, "Radeon RX 9070 GRE"),
-    (0x7590, 0xC0, "Radeon RX 9060 XT"), (0x7590, 0xC7, "Radeon RX 9060"), (0x7590, 0xCF, "Radeon RX 9050"),
-];
-
 /// Chip and architecture of `vendor:device`, if listed.
 pub fn lookup(vendor: u16, device: u16) -> Option<Chip> {
     CHIPS.iter().find(|c| c.0 == vendor && c.1 == device).map(|c| Chip { codename: c.2, arch: c.3 })
@@ -273,11 +261,6 @@ pub fn intel_arc_model_number(name: &str) -> bool {
             && (2..=3).contains(&digits)
             && (rest.is_empty() || rest == b"m" || rest == b"e")
     })
-}
-
-/// AMD product name from device and revision, where they differ per revision.
-pub fn amd_product(device: u16, revision: u8) -> Option<&'static str> {
-    AMD_PRODUCTS.iter().find(|p| p.0 == device && p.1 == revision).map(|p| p.2)
 }
 
 /// (vendor, device, revision) from a PNP id such as
@@ -357,8 +340,7 @@ mod tests {
         let (v, d, r) = parse_pnp(id).unwrap();
         assert_eq!((v, d, r), (AMD, 0x7550, Some(0xC0)));
         assert_eq!(lookup(v, d), Some(Chip { codename: "Navi 48", arch: Arch::Rdna4 }));
-        assert_eq!(amd_product(d, r.unwrap()), Some("Radeon RX 9070 XT"));
-        assert_eq!(amd_product(0x7550, 0xC3), Some("Radeon RX 9070"));
+
         assert_eq!(lookup(NVIDIA, 0x2684).unwrap().arch, Arch::Ada);
         assert_eq!(lookup(NVIDIA, 0x2C02).unwrap().codename, "GB203");
         assert_eq!(lookup(INTEL, 0xE20B).unwrap().arch, Arch::Battlemage);

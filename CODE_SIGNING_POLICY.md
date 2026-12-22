@@ -49,17 +49,26 @@ Warden sends no information about you or your PC to any other system. It has
 no account, no telemetry, no analytics and no crash reporting.
 
 The connections it does make, all listed in
-[Privacy and network](README.md#privacy-and-network):
+[the FAQ](docs/FAQ.md#does-warden-collect-data-do-i-need-an-account):
 
 - **Only after you press Start** on Network > DNS and latency: an ICMP ping
   every half second to a public address, Cloudflare's `1.1.1.1` by default, to
   show live latency, while the Overview or DNS and latency page is open. Each
-  ping is an empty 32-byte packet. It pauses when you leave the page or
-  minimise Warden, and Stop turns it off again.
+  ping is a fixed 32-byte packet with nothing about you in it. It pauses when
+  you leave the page or minimise Warden. Warden remembers that it's on, also
+  after a restart, until you press Stop.
 - **Only when you run them**: the connection check, traceroute, DNS benchmark
   and the opt-in bufferbloat test (Cloudflare's speed test). The traceroute
   (alone or inside the connection check) also asks your normal DNS for each
   router's name (a reverse lookup).
+- **Only when you press "Check for updates"** in Settings (0.9.1 and later):
+  one HTTPS request to GitHub (`api.github.com`) for the public list of
+  Warden's releases, carrying Warden's version number and nothing about you
+  or your PC. Nothing is downloaded or installed.
+- **When you switch DNS** (0.9.1 and later): up to three lookups to the
+  server you chose, to check that it answers.
+- **When you confirm a component store repair**: Windows itself downloads
+  good copies of its files from Windows Update.
 - **Links** to sources and documentation open in your browser only when you
   click them.
 

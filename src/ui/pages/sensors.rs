@@ -41,9 +41,14 @@ fn run_window(m: &SessionMeta) -> Option<RunWindow> {
 fn quality_text(q: &Quality) -> String {
     match q {
         Quality::EmptyWindow => "No samples during the run.".into(),
-        Quality::TooFewSamples { samples } => format!("Only {samples} samples: too few to rely on."),
+        Quality::TooFewSamples { samples } => {
+            format!("Only {}: too few to rely on.", crate::util::count(*samples, "sample", "samples"))
+        }
         Quality::IrregularInterval => "Samples were taken at uneven intervals.".into(),
-        Quality::Gaps { count, longest_s } => format!("{count} gaps in the log (longest {longest_s:.0} s)."),
+        Quality::Gaps { count, longest_s } => {
+            let gaps = crate::util::count(*count, "gap", "gaps");
+            format!("{gaps} in the log (longest {longest_s:.0} s).")
+        }
         Quality::WindowNotCovered { coverage } => format!("The log covers {:.0}% of the run.", coverage * 100.0),
     }
 }
@@ -67,7 +72,7 @@ impl WardenApp {
         let (tx, rx) = channel();
         let id = meta.id;
         let run = run_window(meta);
-        let offset = super::bench::local_offset_secs();
+        let offset = sensor_link::run_offset(run);
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let path = chosen.or_else(|| {
@@ -84,10 +89,7 @@ impl WardenApp {
             let r = std::panic::catch_unwind(|| {
                 let log = sensors::read_file(&path)?;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
+                let now = crate::util::now();
                 let a = sensor_link::attach_from(&log, &name, run, offset, whole, now)?;
                 sensor_link::save(&store::bench_dir(&crate::util::data_dir()), &id, &a)?;
                 Ok(a)
@@ -242,11 +244,19 @@ fn attachment_view(ui: &mut Ui, t: &super::super::theme::Theme, a: &Attachment) 
         Some(th) if th.samples_flagged > 0 => widgets::bullet(
             ui,
             t,
-            &format!("A throttling or limit flag was set in {} of {} samples.", th.samples_flagged, th.samples_checked),
+            &format!(
+                "A temperature or power limit was reached in {} of {} samples. Reaching the graphics card's power \
+                 limit is normal in demanding games.",
+                th.samples_flagged, th.samples_checked
+            ),
             t.warning,
         ),
         Some(th) => {
-            widgets::note(ui, t, format!("No throttling or limit flag was set ({} samples).", th.samples_checked));
+            widgets::note(
+                ui,
+                t,
+                format!("No temperature or power limit was reached ({} samples).", th.samples_checked),
+            );
         }
         None => {
             widgets::note(ui, t, "Throttling: not in this log.");

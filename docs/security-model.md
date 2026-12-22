@@ -187,7 +187,7 @@ to a known value or the Windows default (`legacy::screen_moved_records`). An ent
 catalogue rule for the value, its live value can't be read, or an unknown original with no Windows default)
 is set aside under an `older_record_unchecked:` key in the protected store's `extras`: kept for reference,
 never restored by any path, and named as unresolved in the Revert's History line (review F1). Every Revert
-of a registry tweak (Revert button, History undo, Undo everything, the uninstaller's `--revert-all`) goes
+of a registry tweak (Revert button, History undo, Revert everything, the uninstaller's `--revert-all`) goes
 through `tweaks::revert_registry_records`, and Apply screens the same way before noting Warden's write, so an
 unchecked original can't be adopted as this version's own. DNS entries only go back to automatic
 while the adapter still uses a preset (`net_dns::restore_dns`). Limit: 0.7.0 also leaves `written` out when
@@ -224,8 +224,15 @@ copies and the ledger, network reports, damaged-file copies, and the uninstaller
 
 Copies and renames never replace anything. Elevated reads of the per-user `backup.json` refuse links.
 
+These are checks made around each write, not a guarantee against every program already running under the
+same account. That is why Warden's window runs without administrator rights, and why backups of machine-wide
+changes live in the protected folder instead.
+
 Exports to a file the user picks in a save dialog are not covered: that's the user's chosen path, and an
 elevated save dialog is part of A2.
+
+If the user starts the window itself as administrator, web links are copied instead of opened, so Warden never
+starts the browser with administrator rights.
 
 ## Uninstall
 
@@ -236,16 +243,26 @@ runs `warden.exe --delete-data` before the program files are removed. That optio
   Otherwise it deletes only `machine-backup.json`, `dns-backup.json` and their `.tmp` files, by handle and
   only as ordinary files. Anything unexpected at one of those names (a link, a junction, a hard link, a
   folder) stops it, with nothing more deleted. The folder itself is removed only if it is then empty, so
-  damaged-file copies are kept, and the user is told.
+  damaged-file copies are kept, and the user is told. It first takes the lock every machine-wide change
+  holds, without waiting: while Warden makes a change in another signed-in account, nothing in the store is
+  deleted and the user is told why.
 - **Per-user folder:** locks the folder above it, checks (elevated) that every folder above is real, and
   refuses if the folder itself is a link. It then deletes the tree with Rust's `remove_dir_all`, which removes
   links inside it rather than following them.
 
-Anything left is listed to the user. If `warden.exe` is missing, nothing is deleted and both folders are
-named.
+Anything left is listed to the user. If `warden.exe` is missing or isn't the one setup installed, nothing is
+checked, undone or deleted, and the user is told before anything is removed.
 
-A silent uninstall (`UninstallSilent()`) shows no box. With changes in effect it undoes nothing, never
-reaches the data prompt (both folders are kept as they are), and logs that the changes remain. It then runs
+Before anything is removed, `warden.exe --uninstall-check` says whether changes are in effect. Only its
+"nothing" (exit code 0) goes on without a word. If it can't be run, or answers anything unknown, the user is told
+the check failed and asked whether to go on (default No), and the data is kept. Running as another
+administrator than the signed-in account, the check also reads (never writes) that account's own
+`backup.json` and `legacy-backup.json`, with the folder locked and no link followed; if they hold records, or
+can't be read, it answers 13 and the uninstaller suggests undoing the changes in Warden first. If it can't
+tell who is signed in, it checks its own account as usual and never answers "nothing".
+
+A silent uninstall (`UninstallSilent()`) shows no box. With changes in effect, or a check that failed, it undoes
+nothing; it never asks about the data (both folders are kept as they are), and logs why. If changes are known to be in effect, it then runs
 `warden.exe --uninstall-notice`, which writes one new file, `Warden was uninstalled - changes still in
 effect.txt`, in the per-user folder through `safe_fs::write_new_file` (never by path from Pascal, and never
 replacing anything: an existing entry at that name is left as it is). If Warden is open, a silent uninstall
@@ -278,7 +295,7 @@ logs it and stops with nothing removed, as Cancel does.
 | Hard links in the store are neither read nor deleted | **Test** | `store_round_trip_temp_files_and_links_inside` |
 | Setup is all or nothing and never reuses an existing folder | **Test** | `setup_is_one_step_and_never_reuses_an_existing_folder`, `a_failed_setup_leaves_no_store` |
 | Interrupted writes leave the old file intact; a leftover temp file is ignored or replaced | **Test** | `store_round_trip_temp_files_and_links_inside`, `replace_file_round_trip_and_stale_temp_entries`, `interruption_between_the_two_files_loses_nothing` |
-| Elevated writes to user folders: junctions at the temp name or the final name, or above the file, never redirect the write | **Test** (elevated checks forced on) | `a_junction_at_the_temp_name_is_removed_not_followed`, `a_junction_at_the_final_name_fails_the_write_safely`, `a_junction_above_the_file_is_refused_when_elevated`, `reads_and_deletes_refuse_links_and_extra_names`, `copies_and_renames_never_replace` |
+| Elevated writes to user folders: junctions already at the temp name or the final name, or above the file, don't redirect the write | **Test** (elevated checks forced on) | `a_junction_at_the_temp_name_is_removed_not_followed`, `a_junction_at_the_final_name_fails_the_write_safely`, `a_junction_above_the_file_is_refused_when_elevated`, `reads_and_deletes_refuse_links_and_extra_names`, `copies_and_renames_never_replace` |
 | Damaged, newer or missing protected files pause machine-wide changes, are never overwritten, and never fall back | **Test** | `a_damaged_protected_backup_pauses_machine_changes_and_is_never_overwritten`, `a_newer_protected_backup_is_left_alone`, `a_damaged_backup_is_reported_and_kept`, `a_store_missing_its_backup_file_pauses_and_never_falls_back` |
 | Failed restores keep their records in the protected store | **Test** | `a_partly_failed_restore_keeps_its_records_in_the_protected_store` |
 

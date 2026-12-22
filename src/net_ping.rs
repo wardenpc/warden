@@ -588,6 +588,8 @@ mod tests {
         assert!(m.running());
         // Stale workers from the quick restarts exit; exactly the current one remains.
         assert!(wait_until(Duration::from_secs(2), || m.live_workers() == 1), "workers: {}", m.live_workers());
+        // On a busy PC the worker may not have got this far yet.
+        assert!(wait_until(Duration::from_secs(2), || m.error().is_some()));
         m.stop();
         assert!(!m.running(), "stop must take effect immediately for the UI");
         // The worker exits within a sleep step or two (25 ms each), not after a full interval.

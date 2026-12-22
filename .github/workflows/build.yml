@@ -68,14 +68,14 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Tests
         shell: pwsh
         run: |
           # On failure, the failing tests and their messages also go into an
           # error annotation, which shows on the run page without the full log.
-          cargo test --no-fail-fast 2>&1 | Tee-Object -FilePath test-output.txt
+          cargo test --locked --no-fail-fast 2>&1 | Tee-Object -FilePath test-output.txt
           if ($LASTEXITCODE -ne 0) {
             $lines = Select-String -Path test-output.txt -Pattern "panicked at|^test .* FAILED|^---- |error(\[|:)" -Context 0,2 | Select-Object -First 25 | ForEach-Object { $_.Line; $_.Context.PostContext }
             $msg = ($lines -join "%0A") -replace "::", ": :"
@@ -85,7 +85,7 @@ jobs:
 
       - name: Setup tests
         working-directory: setup
-        run: cargo test
+        run: cargo test --locked
 
       # installer\warden.iss needs Inno Setup 6.7.3 or later; the runner's own
       # copy is older. The official release, pinned by its published SHA-256,

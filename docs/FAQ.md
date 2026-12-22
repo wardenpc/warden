@@ -19,7 +19,7 @@ instead:
 2. Compare its SHA-256 with the one listed on the release:
 
    ```powershell
-   Get-FileHash .\Warden-Setup-0.9.0.exe -Algorithm SHA256
+   Get-FileHash .\Warden-Setup-0.9.1.exe -Algorithm SHA256
    ```
 
 3. Only if the two match, choose **More info > Run anyway**.
@@ -77,12 +77,17 @@ Until Warden is signed, it can't run on those PCs
 
 ## Can Warden get me banned?
 
-Warden only changes documented Windows settings: registry values, power
-plans, DNS, startup approval, display modes, and per-app options that Windows
-applies itself. It never lists, opens, reads, writes, injects into or hooks a
-game process, installs no driver and no background service, and doesn't touch
-game files or anti-cheat software. Frame-time data comes only from files you
-record with other tools.
+Warden only changes Windows' own settings: registry values, power plans,
+network adapter settings, DNS, startup approval, display modes, and per-app
+options that Windows applies itself. Debloat can also remove preinstalled
+apps. A few of the registry values aren't documented by Microsoft; Warden's
+[evidence review](optimizations.md) says which.
+
+Warden never lists, opens, reads, writes, injects into or hooks a game
+process, installs no driver and no background service, and never changes game
+files or touches anti-cheat software. When you pick a game for CPU
+priority, it reads the start of that .exe file to check that it is 64-bit.
+Frame-time data comes only from files you record with other tools.
 
 That keeps the risk low, but no tool can promise that every anti-cheat will
 accept every Windows setting, and Warden doesn't. Some anti-cheat software
@@ -108,11 +113,14 @@ started by you except the last:
 
 | What | When | Where it connects |
 | --- | --- | --- |
-| Live ping | Only after you press **Start** on Network > DNS and latency (0.9.0 and later), and only while the Overview or DNS and latency page is open and Warden isn't minimised | One ICMP echo (an empty 32-byte packet) every half second to `1.1.1.1` (Cloudflare) by default, or Google, Quad9 or a target you type |
-| Connection check | When you run it on Network > Connection diagnostics | ICMP echoes to your router and the public target; in 0.9.0 also a short traceroute to find your ISP's first router, echoes to it once a second, and ten echoes to Cloudflare's IPv6 address `2606:4700:4700::1111` |
+| Check for updates | Only when you press **Check for updates** in Settings (0.9.1 and later) | One HTTPS request to GitHub (`api.github.com`) for the public list of Warden's releases. It carries Warden's version number and nothing about you or your PC. Nothing is downloaded: a new version is something you get yourself from the releases page |
+| Live ping | Only after you press **Start** on Network > DNS and latency (0.9.0 and later), again at later launches until you press **Stop**, and only while the Overview or DNS and latency page is open and Warden isn't minimised | One ICMP echo (a fixed 32-byte packet with nothing about you in it) every half second to `1.1.1.1` (Cloudflare) by default, or Google, Quad9 or a target you type |
+| Connection check | When you run it on Network > Connection diagnostics | ICMP echoes to your router and the public target; from 0.9.0 also a short traceroute to find your ISP's first router, echoes to it once a second, and ten echoes to Cloudflare's IPv6 address `2606:4700:4700::1111` |
 | Traceroute | When you run it | ICMP echoes with increasing hop limits to the target you pick (Cloudflare, Google, Quad9 or your own) |
 | DNS benchmark | When you run it | DNS lookups of common domains (google.com, youtube.com, cloudflare.com, microsoft.com, amazon.com) and of random names, sent to public resolvers (Cloudflare, Google, Quad9, OpenDNS, AdGuard and others) and to your current one |
+| DNS switch | When you switch DNS in Warden | Up to three lookups of the same common domains, sent to the server you chose, to see whether it answers |
 | Bufferbloat test | When you run it, after it explains what it does | Pings to the latency target, plus downloads and uploads to `speed.cloudflare.com` with Windows' own `curl.exe`, capped at 500 MB down and 150 MB up per phase |
+| Repair the component store | When you confirm it on System > Windows health, and only after a check found damage | Windows itself downloads good copies of its files from Windows Update |
 | Hardware knowledge updates | Never in the builds on GitHub Releases | Only builds compiled with a catalogue address check for updates (at most once a day, at startup): HTTPS requests for fixed file names of a signed catalogue of BIOS and hardware facts, with nothing about the PC in them, and it can be turned off in Settings > Hardware knowledge. The published builds have no address, so they make no such requests. |
 
 If you type a host name instead of an address as a ping or traceroute target,
@@ -121,8 +129,9 @@ or inside the connection check) also asks your normal DNS for the name of each
 router on the way (a reverse lookup), to show your ISP's name.
 
 Links in the app (sources, documentation) open in your browser only when you
-click them. Warden doesn't check for new versions of itself: watch the
-GitHub releases or the Discord for those.
+click them. Warden never checks for new versions of itself on its own: press
+**Check for updates** in Settings (0.9.1 and later), or watch the GitHub
+releases or the Discord.
 
 ## Is it really free?
 

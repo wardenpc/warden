@@ -26,6 +26,6 @@
     "gpus": ["NVIDIA GeForce RTX 4070", "Intel(R) UHD Graphics 770"], "integrated": [false, true],
     "board_brand": null, "board_model": "0H2N4R", "chipset": null, "socket": null,
     "bios_version": "2.12.0", "memory_gb": 32, "modules": 2, "slots": 4, "channels": null, "kind": "DDR5",
-    "rated_mts": 4800, "running_mts": 4400, "form_factor": "Desktop", "system_model": "XPS 8960"
+    "rated_mts": null, "running_mts": 4400, "form_factor": "Desktop", "system_model": "XPS 8960"
   }
 }

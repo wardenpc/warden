@@ -9,10 +9,11 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::net_trace::{resolve_v4, EchoOutcome, Icmp};
+use crate::util::lock;
 
 /// Shown to the user before the test runs.
 pub const EXPLANATION: &str = "\
@@ -65,6 +66,8 @@ pub struct BloatConfig {
     /// Run a fourth phase that downloads and uploads at the same time (same caps
     /// and per-phase data limits as the single-direction phases).
     pub combined: bool,
+    /// This PC was downloading or uploading just before the test (Run anyway).
+    pub started_busy: bool,
 }
 
 impl Default for BloatConfig {
@@ -75,6 +78,7 @@ impl Default for BloatConfig {
             up_limit_mbps: None,
             ping_target: "1.1.1.1".into(),
             combined: true,
+            started_busy: false,
         }
     }
 }
@@ -195,10 +199,6 @@ fn phase_from_code(c: u8) -> Option<BloatPhase> {
 
 fn phase_code(p: Option<BloatPhase>) -> u8 {
     p.map(|p| phase_index(p) as u8 + 1).unwrap_or(0)
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 struct Shared {
@@ -350,10 +350,25 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
         None
     };
     drop(file);
+    grade_run(sh, cfg, &idle, &download, &upload, both.as_ref());
+    Ok(())
+}
 
+/// Notes, caveats and the grade from the measured phases.
+fn grade_run(
+    sh: &Shared,
+    cfg: &BloatConfig,
+    idle: &PhaseResult,
+    download: &PhaseOutcome,
+    upload: &PhaseOutcome,
+    both: Option<&PhaseOutcome>,
+) {
     // Was the line actually full? Caveats only; they never lower the grade.
-    let mut may_understate = false;
-    for (o, cap, label) in [(&download, cfg.down_limit_mbps, "Download"), (&upload, cfg.up_limit_mbps, "Upload")] {
+    let mut may_understate = cfg.started_busy;
+    if cfg.started_busy {
+        sh.note(BUSY_START_NOTE);
+    }
+    for (o, cap, label) in [(download, cfg.down_limit_mbps, "Download"), (upload, cfg.up_limit_mbps, "Upload")] {
         if o.load_ok && cap_limited(cap, o.result.throughput_mbps) {
             may_understate = true;
             sh.note(format!(
@@ -363,7 +378,7 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
             ));
         }
     }
-    if let Some(b) = both.as_ref().filter(|b| b.load_ok) {
+    if let Some(b) = both.filter(|b| b.load_ok) {
         let down_share = load_share(download.result.throughput_mbps, b.result.throughput_mbps);
         let up_share = load_share(upload.result.throughput_mbps, b.result.upload_mbps);
         match combined_line_full(down_share, up_share) {
@@ -386,13 +401,31 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
     }
 
     // Grade (median-based, as before) plus the 95th-percentile rise for context.
-    let graded: Vec<&PhaseOutcome> =
-        [Some(&download), Some(&upload), both.as_ref()].into_iter().flatten().filter(|o| o.load_ok).collect();
+    let loads: Vec<(&PhaseOutcome, &str)> =
+        [Some((download, "Download")), Some((upload, "Upload")), both.map(|b| (b, "Combined"))]
+            .into_iter()
+            .flatten()
+            .filter(|(o, _)| o.load_ok)
+            .collect();
+    for (_, label) in loads.iter().filter(|(o, _)| !o.long_enough) {
+        may_understate = true;
+        sh.note(format!("{label} phase: the load ended in under {} s, too short to grade.", MIN_LOADED_MS / 1000.0));
+    }
+    let graded: Vec<&PhaseOutcome> = loads.iter().map(|(o, _)| *o).filter(|o| o.long_enough).collect();
     // A data or request limit stopped the load early (already explained in a note).
     if graded.iter().any(|o| o.limited) {
         may_understate = true;
     }
-    let loaded: Vec<Option<f64>> = graded.iter().map(|o| o.result.median_ms).collect();
+    // Pings lost only while the line was busy are the worst case of
+    // bufferbloat, so they count in the grade as the full wait for a reply.
+    let loaded: Vec<Option<f64>> = graded.iter().map(|o| graded_median(&o.replies, &o.result, idle.loss_pct)).collect();
+    if graded.iter().any(|o| excess_lost(&o.result, idle.loss_pct) > 0) {
+        let worst = graded.iter().map(|o| o.result.loss_pct).fold(0.0, f64::max);
+        sh.note(format!(
+            "Up to {worst:.0}% of pings got no reply within {PROBE_TIMEOUT_MS} ms under load, more than at idle. The \
+             grade counts the time without a reply as {PROBE_TIMEOUT_MS} ms; the table's median and 95th percentile use replies only."
+        ));
+    }
     let loaded_p95: Vec<Option<f64>> = graded.iter().map(|o| o.result.p95_ms).collect();
     let grade = compute_grade(idle.median_ms, &loaded);
     let added = added_latency(idle.median_ms, &loaded);
@@ -400,8 +433,10 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
     if grade.is_none() {
         if idle.median_ms.is_none() {
             sh.note("No ping replies at idle, so no grade could be computed (is ICMP to the target blocked?).");
-        } else if loaded.is_empty() {
+        } else if loads.is_empty() {
             sh.note("No load could be generated, so no grade was computed.");
+        } else if loaded.is_empty() {
+            sh.note("No load ran long enough, so no grade was computed.");
         } else {
             sh.note("No ping replies under load, so no grade could be computed.");
         }
@@ -409,10 +444,10 @@ fn run_test(sh: &Arc<Shared>, cfg: &BloatConfig) -> Result<(), String> {
     sh.update(|p| {
         p.grade = grade.map(str::to_string);
         p.added_ms = added;
-        p.added_p95_ms = if grade.is_some() { added_p95 } else { None };
+        // From replies only, so it says nothing when lost pings make the median worse.
+        p.added_p95_ms = added_p95.filter(|p95| grade.is_some() && added.is_none_or(|a| *p95 >= a));
         p.may_understate = grade.is_some() && may_understate;
     });
-    Ok(())
 }
 
 /// Upper bound of the bytes one load phase can move: the speed cap × phase length
@@ -570,8 +605,12 @@ struct PhaseOutcome {
     result: PhaseResult,
     /// Every load of the phase actually moved data (idle: always true).
     load_ok: bool,
-    /// A data or request limit stopped a load before the phase ended.
+    /// A data or request limit, or an error, stopped a load before the phase ended.
     limited: bool,
+    /// The pings cover at least MIN_LOADED_MS.
+    long_enough: bool,
+    /// The replies' times, in order.
+    replies: Vec<f64>,
 }
 
 #[derive(Default)]
@@ -727,6 +766,8 @@ struct LoadRun<'a> {
     spawn_err: Option<String>,
     runs_exhausted: bool,
     data_limit_hit: bool,
+    /// A stream ended with an error (refused, dropped) well before the phase did.
+    cut_short: bool,
     /// Bytes reserved / used against the phase budget (see `next_run_bytes`).
     committed: u64,
     last_end: Instant,
@@ -741,6 +782,7 @@ impl<'a> LoadRun<'a> {
             spawn_err: None,
             runs_exhausted: false,
             data_limit_hit: false,
+            cut_short: false,
             committed: 0,
             last_end: start,
         };
@@ -782,6 +824,9 @@ impl<'a> LoadRun<'a> {
             let ok = r.exit_code == Some(0);
             self.results.push(r);
             let remaining = total.saturating_sub(start.elapsed()).as_secs_f64();
+            if !ok && remaining >= MIN_RESTART_SECS {
+                self.cut_short = true;
+            }
             if ok && remaining >= MIN_RESTART_SECS {
                 if s.runs >= spec.max_runs {
                     self.runs_exhausted = true;
@@ -801,6 +846,11 @@ impl<'a> LoadRun<'a> {
                 }
             }
         }
+    }
+
+    /// Nothing is running and nothing was restarted: this load is over.
+    fn ended(&self) -> bool {
+        self.streams.iter().all(|s| s.child.is_none())
     }
 
     fn any_running(&mut self) -> bool {
@@ -845,16 +895,29 @@ impl<'a> LoadRun<'a> {
         };
         if self.data_limit_hit {
             sh.note(format!(
-                "Data limit reached: {label} stopped before the phase ended at the {} MB per-phase limit. On very fast links bufferbloat may be under-reported.",
+                "Data limit reached: {label} stopped before the phase ended at the {} MB per-phase limit. Only pings sent until then count. On very fast links bufferbloat may be under-reported.",
                 self.spec.budget() / 1_000_000
             ));
         } else if self.runs_exhausted {
             sh.note(format!(
-                "{label} stopped before the phase ended because the per-phase request limit was reached. On very fast links bufferbloat may be under-reported."
+                "{label} stopped before the phase ended because the per-phase request limit was reached. Only pings sent until then count. On very fast links bufferbloat may be under-reported."
             ));
         }
-        (true, throughput, self.data_limit_hit || self.runs_exhausted)
+        if self.cut_short {
+            sh.note(format!(
+                "{label}: at least one transfer ended with an error before the phase did, so the line may not have \
+                 been full for all of it. Bufferbloat may be under-reported."
+            ));
+        }
+        (true, throughput, self.data_limit_hit || self.runs_exhausted || self.cut_short)
     }
+}
+
+/// Pure: with `ended` of a phase's `loads` over, (stop its pings, end it).
+/// Pings sent after a load ended would dilute the ones under load. The other
+/// load of the combined phase still runs to its end, for its speed.
+fn after_loads_ended(ended: usize, loads: usize) -> (bool, bool) {
+    (ended > 0, loads > 0 && ended == loads)
 }
 
 /// Runs one phase with zero (idle), one or two (combined) loads at once.
@@ -888,6 +951,14 @@ fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, loads: &[&Loa
         }
         for l in runs.iter_mut() {
             l.poll(total, start);
+        }
+        let ended = runs.iter().filter(|l| l.ended()).count();
+        let (stop_pings, stop_phase) = after_loads_ended(ended, runs.len());
+        if stop_pings {
+            sh.cur_phase.store(0, Ordering::SeqCst);
+        }
+        if stop_phase {
+            break;
         }
         if last_ui.elapsed() >= Duration::from_millis(200) {
             last_ui = Instant::now();
@@ -939,19 +1010,34 @@ fn run_phase(sh: &Arc<Shared>, phase: BloatPhase, phase_secs: u32, loads: &[&Loa
     if phase == BloatPhase::Both {
         result.upload_mbps = throughputs.get(1).copied().flatten();
     }
-    Some(PhaseOutcome { result, load_ok, limited })
+    Some(PhaseOutcome { result, ..phase_outcome(&samples, load_ok, limited) })
+}
+
+fn phase_outcome(samples: &[Option<f64>], load_ok: bool, limited: bool) -> PhaseOutcome {
+    PhaseOutcome {
+        result: phase_stats(samples),
+        load_ok,
+        limited,
+        long_enough: covered_ms(samples) >= MIN_LOADED_MS,
+        replies: samples.iter().flatten().copied().collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Statistics and grading
 // ---------------------------------------------------------------------------
 
-fn median(sorted: &[f64]) -> Option<f64> {
-    let n = sorted.len();
-    if n == 0 {
-        return None;
-    }
-    Some(if n % 2 == 1 { sorted[n / 2] } else { (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0 })
+/// A load that ended before its pings covered this long isn't graded.
+const MIN_LOADED_MS: f64 = 2000.0;
+
+/// Shown when the test was started while this PC was busy.
+const BUSY_START_NOTE: &str = "This PC was downloading or uploading just before the test, so the idle ping may \
+                               include that traffic. Bufferbloat may be understated.";
+
+/// The time a phase's pings cover: the next one waits for the reply (or the
+/// timeout), and at least PROBE_INTERVAL_MS.
+fn covered_ms(samples: &[Option<f64>]) -> f64 {
+    samples.iter().map(|s| s.unwrap_or(PROBE_TIMEOUT_MS as f64).max(PROBE_INTERVAL_MS as f64)).sum()
 }
 
 /// Nearest-rank 95th percentile.
@@ -976,7 +1062,7 @@ fn phase_stats(samples: &[Option<f64>]) -> PhaseResult {
     let loss_pct =
         if samples.is_empty() { 0.0 } else { (samples.len() - ok.len()) as f64 * 100.0 / samples.len() as f64 };
     PhaseResult {
-        median_ms: median(&sorted),
+        median_ms: crate::util::median(&sorted),
         p95_ms: p95(&sorted),
         jitter_ms,
         loss_pct,
@@ -1036,6 +1122,26 @@ fn fmt_share(share: Option<f64>) -> String {
     }
 }
 
+/// How many of a loaded phase's pings were lost beyond the share lost at idle
+/// (a server or line that drops pings anyway doesn't count as bufferbloat).
+fn excess_lost(r: &PhaseResult, idle_loss_pct: f64) -> usize {
+    (((r.loss_pct - idle_loss_pct) / 100.0 * r.samples as f64).round().max(0.0)) as usize
+}
+
+/// How many pings fit in the time one lost ping takes: the next one is only
+/// sent after the full wait.
+const LOST_PING_SLOTS: usize = (PROBE_TIMEOUT_MS as u64 / PROBE_INTERVAL_MS) as usize;
+
+/// The loaded median the grade uses: replies, plus each ping lost beyond the
+/// idle share as a full timeout for the time it took, so a line that is dead
+/// for most of the phase can't be judged by the few replies in between.
+fn graded_median(replies: &[f64], r: &PhaseResult, idle_loss_pct: f64) -> Option<f64> {
+    let mut v = replies.to_vec();
+    v.resize(v.len() + excess_lost(r, idle_loss_pct) * LOST_PING_SLOTS, PROBE_TIMEOUT_MS as f64);
+    v.sort_by(f64::total_cmp);
+    crate::util::median(&v)
+}
+
 fn grade_for(added_ms: f64) -> &'static str {
     if added_ms < 5.0 {
         "A+"
@@ -1081,6 +1187,80 @@ mod tests {
         assert!(s.throughput_mbps.is_none());
     }
 
+    fn shared() -> Arc<Shared> {
+        Arc::new(Shared {
+            progress: Arc::default(),
+            cancel: Arc::default(),
+            on_update: Arc::new(|| {}),
+            cur_phase: AtomicU8::new(0),
+            prober_busy: AtomicBool::new(false),
+            stop_prober: AtomicBool::new(false),
+            samples: Mutex::default(),
+        })
+    }
+
+    /// A fast line uses up the data limit early: the pings after that ran on a
+    /// quiet line and must not count as under load. No curl, no pings here.
+    #[test]
+    fn a_phase_ends_when_its_load_does() {
+        let over = LoadSpec { streams: 0, max_runs: 1, kind: LoadKind::Download { rate: None } };
+        let sh = shared();
+        let t0 = Instant::now();
+        let out = run_phase(&sh, BloatPhase::Download, 4, &[&over]).unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+        assert!(!out.long_enough);
+        // The idle phase has no load to wait for and runs its full length.
+        let t0 = Instant::now();
+        run_phase(&sh, BloatPhase::Idle, 1, &[]).unwrap();
+        assert!(t0.elapsed() >= Duration::from_secs(1));
+        // (stop the pings, end the phase)
+        assert_eq!(after_loads_ended(0, 1), (false, false));
+        assert_eq!(after_loads_ended(1, 1), (true, true));
+        assert_eq!(after_loads_ended(1, 2), (true, false));
+        assert_eq!(after_loads_ended(2, 2), (true, true));
+        assert_eq!(after_loads_ended(0, 0), (false, false));
+    }
+
+    fn outcome(samples: &[Option<f64>]) -> PhaseOutcome {
+        phase_outcome(samples, true, false)
+    }
+
+    #[test]
+    fn a_load_that_ended_too_soon_isnt_graded() {
+        let idle = phase_stats(&[Some(12.0); 40]);
+        let cfg = BloatConfig { combined: false, ..Default::default() };
+        // Five pings (1 s): no grade from that phase, and it says so.
+        let (sh, short, full) = (shared(), outcome(&[Some(250.0); 5]), outcome(&[Some(30.0); 40]));
+        grade_run(&sh, &cfg, &idle, &full, &short, None);
+        let p = lock(&sh.progress).clone();
+        assert_eq!((p.grade.as_deref(), p.added_ms), (Some("A"), Some(18.0)));
+        assert!(p.notes.iter().any(|n| n == "Upload phase: the load ended in under 2 s, too short to grade."));
+        assert!(p.may_understate);
+        let sh = shared();
+        grade_run(&sh, &cfg, &idle, &short, &short, None);
+        let p = lock(&sh.progress).clone();
+        assert!(p.grade.is_none() && p.notes.iter().any(|n| n.contains("No load ran long enough")), "{:?}", p.notes);
+        // Slow or lost pings take longer, so fewer of them cover the same time.
+        assert!(outcome(&[Some(900.0); 3]).long_enough && outcome(&[None, None]).long_enough);
+        assert!(outcome(&[Some(12.0); 10]).long_enough && !outcome(&[Some(12.0); 9]).long_enough);
+    }
+
+    /// Run anyway on a busy line: the idle ping may already be raised.
+    #[test]
+    fn a_busy_start_is_named_and_may_understate() {
+        let (idle, load) = (phase_stats(&[Some(80.0); 40]), outcome(&[Some(90.0); 40]));
+        for started_busy in [true, false] {
+            let sh = shared();
+            let cfg = BloatConfig { combined: false, started_busy, ..Default::default() };
+            grade_run(&sh, &cfg, &idle, &load, &load, None);
+            let p = lock(&sh.progress).clone();
+            assert_eq!(p.grade.as_deref(), Some("A"));
+            assert_eq!(p.may_understate, started_busy);
+            assert_eq!(p.notes.iter().any(|n| n == BUSY_START_NOTE), started_busy, "{:?}", p.notes);
+        }
+        assert!(!BloatConfig::default().started_busy);
+    }
+
     #[test]
     fn stats_even_and_empty() {
         let s = phase_stats(&[Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
@@ -1107,6 +1287,25 @@ mod tests {
         assert_eq!(grade_for(200.0), "D");
         assert_eq!(grade_for(399.0), "D");
         assert_eq!(grade_for(400.0), "F");
+    }
+
+    #[test]
+    fn pings_lost_only_under_load_count_in_the_grade() {
+        let grade = |samples: &[Option<f64>], idle_loss: f64| {
+            let r = phase_stats(samples);
+            let replies: Vec<f64> = samples.iter().flatten().copied().collect();
+            compute_grade(Some(10.0), &[graded_median(&replies, &r, idle_loss)])
+        };
+        assert_eq!(grade(&[None; 20], 0.0), Some("F"), "every ping lost under load");
+        let mostly: Vec<Option<f64>> = (0..20).map(|i| (i < 8).then_some(12.0)).collect();
+        assert_eq!(grade(&mostly, 0.0), Some("F"));
+        assert_eq!(grade(&mostly, 60.0), Some("A+"), "the same loss at idle isn't bufferbloat");
+        let few: Vec<Option<f64>> = (0..20).map(|i| (i > 0).then_some(12.0)).collect();
+        assert_eq!(grade(&few, 0.0), Some("A+"), "a stray loss doesn't move the median");
+        // 10 s with the line dead for 8: eight lost pings, ten replies.
+        let dead: Vec<Option<f64>> = (0..18).map(|i| (i >= 8).then_some(12.0)).collect();
+        assert_eq!(grade(&dead, 0.0), Some("F"), "judged by time, not by the number of pings");
+        assert_eq!(graded_median(&[], &phase_stats(&[]), 0.0), None);
     }
 
     #[test]
@@ -1369,6 +1568,7 @@ mod tests {
             up_limit_mbps: Some(5),
             ping_target: "1.1.1.1".into(),
             combined: true,
+            started_busy: false,
         };
         let _h = start(cfg, Arc::clone(&p), || {});
         let t0 = Instant::now();
@@ -1400,6 +1600,7 @@ mod tests {
             up_limit_mbps: Some(2),
             ping_target: "1.1.1.1".into(),
             combined: true,
+            started_busy: false,
         };
         let h = start(cfg, Arc::clone(&p), || {});
         std::thread::sleep(Duration::from_millis(6500)); // into the download phase

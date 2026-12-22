@@ -64,7 +64,6 @@ impl MeasurementKind {
     }
 
     /// Source column in the CSV.
-    #[allow(dead_code)] // compare/report name the source column
     pub fn column(self) -> &'static str {
         match self {
             MeasurementKind::PresentInterval => "MsBetweenPresents",
@@ -216,7 +215,6 @@ pub enum Avail<T> {
 }
 
 impl<T: Copy> Avail<T> {
-    #[allow(dead_code)] // compare/report read metric values
     pub fn value(&self) -> Option<T> {
         match self {
             Avail::Value(v) => Some(*v),

@@ -32,6 +32,7 @@ pub fn read() -> State {
         })
         .collect();
     s.edition = read_edition();
+    s.windows_build = crate::audit::read_windows_build();
     s.changed_by_warden = CATALOGUE
         .iter()
         .filter(|i| !matches!(i.kind, Kind::App { .. }) && crate::tweaks::has_backup(i.id))
@@ -49,7 +50,7 @@ fn read_dword(path: &str, name: &str) -> Option<u32> {
 }
 
 /// `EditionID`: Core (Home), Professional, Enterprise, Education and so on.
-fn read_edition() -> Option<String> {
+pub(crate) fn read_edition() -> Option<String> {
     hklm().open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok()?.get_value::<String, _>("EditionID").ok()
 }
 
@@ -185,8 +186,7 @@ fn printers(timeout: Duration) -> Result<Vec<Value>, String> {
         .collect())
 }
 
-/// Pure: the probe's JSON text into state (the parity test reads the old
-/// PowerShell probe's output with it).
+/// Pure: the probe's JSON text into state.
 #[cfg(test)]
 pub(crate) fn parse(out: &str) -> State {
     match serde_json::from_str::<Value>(out.trim()) {
@@ -261,110 +261,4 @@ pub(crate) fn is_virtual_printer(name: &str, port: &str, driver: &str) -> bool {
     let builtin_name = matches!(name, "Microsoft Print to PDF" | "Microsoft XPS Document Writer" | "Fax")
         || name.starts_with("OneNote");
     builtin_driver || (builtin_port && builtin_name)
-}
-
-/// The old PowerShell probe against the new in-process one, on this PC.
-/// Read-only. `cargo test debloat_probe_parity -- --ignored --nocapture`
-#[cfg(test)]
-mod parity_tests {
-    use super::*;
-
-    /// The probe as it was before 0.9 (PowerShell), kept only to compare.
-    fn old_script() -> String {
-        let quote = |v: Vec<&str>| v.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(",");
-        let apps = quote(
-            CATALOGUE
-                .iter()
-                .filter_map(|i| match i.kind {
-                    Kind::App { package, .. } => Some(package),
-                    _ => None,
-                })
-                .collect(),
-        );
-        let svcs = quote(
-            CATALOGUE
-                .iter()
-                .flat_map(|i| match i.kind {
-                    Kind::Service { names, .. } => names.to_vec(),
-                    _ => Vec::new(),
-                })
-                .collect(),
-        );
-        format!(
-            r#"$ErrorActionPreference = 'Stop'
-$o = [ordered]@{{ apps = $null; appsErr = $null; svc = $null; svcErr = $null; prn = $null; prnErr = $null }}
-$appNames = @({apps})
-try {{ $o.apps = @(Get-AppxPackage | Where-Object {{ $appNames -contains $_.Name }} | ForEach-Object {{ $_.Name }}) }} catch {{ $o.appsErr = $_.Exception.Message }}
-try {{
-  $o.svc = @(foreach ($n in @({svcs})) {{
-    $x = Get-Service -Name $n -ErrorAction SilentlyContinue
-    if ($x) {{
-      $k = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -ErrorAction SilentlyContinue
-      [pscustomobject]@{{ n = $x.Name; s = [int]$k.Start; r = ($x.Status -eq 'Running'); d = [int]$k.DelayedAutostart }}
-    }}
-  }})
-}} catch {{ $o.svcErr = $_.Exception.Message }}
-try {{ $o.prn = @(Get-CimInstance Win32_Printer -Property Name,PortName,DriverName | Select-Object Name,PortName,DriverName) }} catch {{ $o.prnErr = $_.Exception.Message }}
-$o | ConvertTo-Json -Depth 3 -Compress
-"#
-        )
-    }
-
-    /// Order and letter case of app names don't matter to callers (`assess`
-    /// compares without case); the old probe printed the package's own
-    /// spelling, the new one the catalogue's.
-    fn apps(s: &State) -> Result<Vec<String>, String> {
-        let mut a: Vec<String> = s.apps.clone().expect("read")?.into_iter().map(|a| a.to_ascii_lowercase()).collect();
-        a.sort();
-        a.dedup();
-        Ok(a)
-    }
-
-    fn services(s: &State) -> Result<Vec<Svc>, String> {
-        let mut v = s.services.clone().expect("read")?;
-        v.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(v)
-    }
-
-    fn printers(s: &State) -> Result<Vec<String>, String> {
-        let mut v = s.real_printers.clone().expect("read")?;
-        v.sort();
-        Ok(v)
-    }
-
-    #[test]
-    #[ignore]
-    fn debloat_probe_parity() {
-        let t = Instant::now();
-        let out = crate::util::powershell_timeout(&old_script(), READ_TIMEOUT).expect("old probe ran");
-        let old = parse(&out);
-        let old_ms = t.elapsed().as_millis();
-        let t = Instant::now();
-        let new = parse_value(&collect(READ_TIMEOUT));
-        let new_ms = t.elapsed().as_millis();
-        println!("old (PowerShell, {old_ms} ms): {old:?}");
-        println!("new (in-process, {new_ms} ms): {new:?}");
-        assert_eq!(apps(&new), apps(&old), "apps");
-        assert_eq!(services(&new), services(&old), "services");
-        assert_eq!(printers(&new), printers(&old), "real printers");
-        // The raw printer list too, virtual ones included.
-        let raw = |v: &Value| {
-            let mut p: Vec<String> = v["prn"]
-                .as_array()
-                .map(|a| a.iter().map(|p| format!("{}|{}|{}", p["Name"], p["PortName"], p["DriverName"])).collect())
-                .unwrap_or_default();
-            p.sort();
-            p
-        };
-        let old_v: Value = serde_json::from_str(out.trim()).unwrap();
-        let new_v = collect(READ_TIMEOUT);
-        println!("printers (old): {:?}", raw(&old_v));
-        assert_eq!(raw(&new_v), raw(&old_v), "raw printers");
-        println!(
-            "PARITY OK: apps {:?}, services {}, real printers {:?}",
-            apps(&new),
-            services(&new).unwrap().len(),
-            printers(&new)
-        );
-    }
 }

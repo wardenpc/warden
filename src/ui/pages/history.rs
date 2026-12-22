@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, vec2, Align, Color32, FontId, Layout, RichText, Ui};
 
@@ -12,8 +12,9 @@ use super::super::theme::{semibold, Theme};
 use super::super::widgets::{
     self, card, card_title, chip, danger_button, header_row, secondary_button, small_button, status_badge, Tone,
 };
-use super::super::{After, GenericConfirm, WardenApp};
+use super::super::{After, GenericConfirm, Msg, ReadKind, WardenApp};
 use crate::history::{self, ChangeKind, HistoryEntry, HistoryStatus};
+use crate::util::lock;
 
 /// Entries rendered before "Show more".
 const PAGE_SIZE: usize = 100;
@@ -42,8 +43,8 @@ impl Filter {
     }
 }
 
-/// (entries newest first, backup info rows, UTC offset seconds)
-type Loaded = Result<(Vec<HistoryEntry>, Vec<(String, String)>, i64), String>;
+/// (entries newest first, backup info rows)
+type Loaded = Result<(Vec<HistoryEntry>, Vec<(String, String)>), String>;
 
 /// Everything the History page owns (lives on `WardenApp::hist`).
 #[derive(Default)]
@@ -51,7 +52,7 @@ pub(in crate::ui) struct HistoryState {
     slot: Arc<Mutex<Option<Loaded>>>,
     entries: Vec<HistoryEntry>,
     backups: Vec<(String, String)>,
-    utc_offset: i64,
+
     loaded: bool,
     loading: bool,
     /// A reload was requested while one was running.
@@ -61,8 +62,10 @@ pub(in crate::ui) struct HistoryState {
     expanded: HashSet<u64>,
     /// Extra pages revealed via "Show more".
     extra_pages: usize,
-    /// Path of the last successful export (written by the worker).
-    last_export: Arc<Mutex<Option<PathBuf>>>,
+    /// The Save dialog is open.
+    exporting: bool,
+    /// Path of the last successful export.
+    last_export: Option<PathBuf>,
 }
 
 enum UiAct {
@@ -75,10 +78,6 @@ enum UiAct {
     Filter(Filter),
     ShowMore,
     Older,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl WardenApp {
@@ -94,7 +93,7 @@ impl WardenApp {
         let total = h.entries.len();
         let active = h.entries.iter().filter(|e| filter_matches(Filter::Active, e.status)).count();
         let restorable = h.entries.iter().filter(|e| can_restore(e)).count();
-        let last_export = lock(&h.last_export).clone();
+        let last_export = h.last_export.clone();
         let older_waiting = self.older.waiting;
         let mut act: Option<UiAct> = None;
 
@@ -104,7 +103,7 @@ impl WardenApp {
             header_row(
                 ui,
                 |ui| {
-                    card_title(ui, &t, &format!("{total} change{}", s(total)));
+                    card_title(ui, &t, &crate::util::count(total, "change", "changes"));
                     widgets::muted(ui, &t, format!("{active} active"));
                 },
                 |ui| {
@@ -116,9 +115,13 @@ impl WardenApp {
                         act = Some(UiAct::Refresh);
                     }
                     if ui
-                        .add_enabled(!busy, secondary_button(&t, "Export"))
-                        .on_hover_text("Save history + backups as JSON in your Documents folder")
-                        .on_disabled_hover_text("Another action is running")
+                        .add_enabled(!busy && !h.exporting, secondary_button(&t, "Export"))
+                        .on_hover_text("Save history and backups as a JSON file")
+                        .on_disabled_hover_text(if busy {
+                            "Another action is running"
+                        } else {
+                            "The Save dialog is open"
+                        })
                         .clicked()
                     {
                         act = Some(UiAct::Export);
@@ -206,7 +209,7 @@ impl WardenApp {
                             if i > 0 {
                                 widgets::group_rule(ui, &t);
                             }
-                            let ctx = RowCtx { t: &t, busy, offset: h.utc_offset };
+                            let ctx = RowCtx { t: &t, busy };
                             if let Some(a) = entry_row(ui, &ctx, e, h.expanded.contains(&e.id)) {
                                 act = Some(a);
                             }
@@ -281,7 +284,7 @@ impl WardenApp {
         let slot = self.hist.slot.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
-            let r: Loaded = std::panic::catch_unwind(|| (history::list(), history::backup_info(), local_utc_offset()))
+            let r: Loaded = std::panic::catch_unwind(|| (history::list(), history::backup_info()))
                 .map_err(|_| "Could not read the history".to_string());
             *lock(&slot) = Some(r);
             ctx.request_repaint();
@@ -304,10 +307,10 @@ impl WardenApp {
         let Some(r) = polled else { return };
         self.hist.loading = false;
         match r {
-            Ok((entries, backups, offset)) => {
+            Ok((entries, backups)) => {
                 self.hist.entries = entries;
                 self.hist.backups = backups;
-                self.hist.utc_offset = offset;
+
                 self.hist.loaded = true;
                 self.hist.error = None;
                 let ids: HashSet<u64> = self.hist.entries.iter().map(|e| e.id).collect();
@@ -320,31 +323,39 @@ impl WardenApp {
         }
     }
 
+    /// Not an action: nothing Warden changes is touched, so the other buttons
+    /// keep working while the Save dialog is open.
     fn history_export(&mut self) {
-        let slot = self.hist.last_export.clone();
+        self.hist.exporting = true;
         // V1: the user picks the place; the text has personal details replaced.
-        self.spawn_action("Exporting history", After::default(), move || {
-            let (json, name) = match history::export_document() {
-                Ok(v) => v,
-                Err(e) => return (false, format!("Export failed: {e}")),
-            };
-            let Some(p) = crate::util::pick_save_file(
-                "Export history (user name, device ids and local addresses are replaced)",
-                &name,
-                &[("JSON (*.json)", "*.json")],
-                "json",
-            ) else {
-                return (true, "Export cancelled".to_string());
-            };
-            match std::fs::write(&p, json) {
-                Ok(()) => {
-                    let text = format!("History exported to {}", p.display());
-                    *lock(&slot) = Some(p);
-                    (true, text)
-                }
-                Err(e) => (false, format!("Export failed: could not write {}: {e}", p.display())),
-            }
+        self.spawn_read(ReadKind::HistoryExport, || {
+            let saved = history::export_document().and_then(|(json, name)| {
+                let picked = crate::util::pick_save_file(
+                    "Export history (user name, device ids and local addresses are replaced)",
+                    &name,
+                    &[("JSON (*.json)", "*.json")],
+                    "json",
+                );
+                let Some(p) = picked else { return Ok(None) };
+                crate::util::write_export(&p, json.as_ref())
+                    .map_err(|e| format!("could not write {}: {e}", p.display()))?;
+                Ok(Some(p))
+            });
+            Msg::HistoryExported(saved.transpose())
         });
+    }
+
+    /// The export ended (None: cancelled, nothing to say).
+    pub(in crate::ui) fn history_exported(&mut self, r: Option<Result<PathBuf, String>>) {
+        self.hist.exporting = false;
+        match r {
+            Some(Ok(p)) => {
+                self.toast(true, format!("History exported to {}", p.display()));
+                self.hist.last_export = Some(p);
+            }
+            Some(Err(e)) => self.toast(false, format!("Export failed: {e}")),
+            None => {}
+        }
     }
 
     fn history_after() -> After {
@@ -366,7 +377,8 @@ impl WardenApp {
         let name = e.name.clone();
         let mut lines = vec![name.clone(), format!("Original: {}", one_line(&e.original))];
         if !e.new_value.trim().is_empty() {
-            lines.push(format!("Currently: {}", one_line(&e.new_value)));
+            // What Warden wrote; it isn't read again here.
+            lines.push(format!("Warden set: {}", one_line(&e.new_value)));
         }
         let note = if e.kind == ChangeKind::Startup {
             "The startup entry goes back to the state it had before Warden changed it."
@@ -381,9 +393,13 @@ impl WardenApp {
             danger: false,
             busy_label: format!("Restoring {name}"),
             after: Self::history_after(),
-            action: Box::new(move || match history::revert(id) {
-                Ok(()) => (true, format!("Restored: {name}")),
-                Err(err) => (false, format!("{name}: {err}")),
+            action: Box::new(move || {
+                let (r, restart) = crate::restart_pending::collect(|| history::revert(id));
+                let (ok, text) = match r {
+                    Ok(()) => (true, format!("Restored: {name}")),
+                    Err(err) => (false, format!("{name}: {err}")),
+                };
+                (ok, crate::restart_pending::with_note(text, &restart))
             }),
         });
     }
@@ -409,23 +425,29 @@ impl WardenApp {
             busy_label: "Restoring all changes".into(),
             after: Self::history_after(),
             action: Box::new(|| {
-                let results = history::revert_all();
+                let (results, restart) =
+                    crate::restart_pending::collect(|| crate::elevated::batch(history::revert_all));
                 if results.is_empty() {
                     return (true, "Nothing to restore".into());
                 }
                 let mut ok = 0usize;
                 let mut errors = Vec::new();
+                let mut left = Vec::new();
                 for (name, r) in results {
                     match r {
-                        Ok(()) => ok += 1,
-                        Err(e) => errors.push(format!("{name}: {e}")),
+                        history::Undo::Restored => ok += 1,
+                        history::Undo::Left(why) => left.push((name, why)),
+                        history::Undo::Failed(e) => errors.push(format!("{name}: {e}")),
                     }
                 }
-                let mut text = format!("Restored {ok} change{}", s(ok));
-                if !errors.is_empty() {
-                    text.push_str(&format!(". {} error(s): {}", errors.len(), errors[0]));
+                let mut text = format!("Restored {}", crate::util::count(ok, "change", "changes"));
+                if let Some(l) = crate::revert::left_text(&left) {
+                    text.push_str(&format!(", {l}"));
                 }
-                (errors.is_empty(), text)
+                if !errors.is_empty() {
+                    text.push_str(&format!(". {}: {}", crate::util::count(errors.len(), "error", "errors"), errors[0]));
+                }
+                (errors.is_empty(), crate::restart_pending::with_note(text, &restart))
             }),
         });
     }
@@ -438,7 +460,6 @@ impl WardenApp {
 struct RowCtx<'a> {
     t: &'a Theme,
     busy: bool,
-    offset: i64,
 }
 
 fn status_pill(ui: &mut Ui, t: &Theme, s: HistoryStatus) {
@@ -459,6 +480,14 @@ fn tag_width(ui: &Ui, text: &str) -> f32 {
     w + 16.0 + 8.0
 }
 
+/// Why Restore is off for `e`: a change still in place says what to do instead.
+fn why_no_restore(e: &HistoryEntry) -> &str {
+    match &e.note {
+        Some(n) if e.status == HistoryStatus::Applied => n,
+        _ => "No backup available (already restored or superseded)",
+    }
+}
+
 /// One change: name and tags on the left; time, status and actions on the
 /// right. The name is cut with an ellipsis rather than running under the
 /// actions on narrow windows. Details open in an inset well underneath.
@@ -473,11 +502,7 @@ fn entry_row(ui: &mut Ui, c: &RowCtx<'_>, e: &HistoryEntry, expanded: bool) -> O
             ui.spacing_mut().item_spacing.x = 8.0;
             {
                 let restorable = can_restore(e);
-                let hover = if !restorable {
-                    "No backup available (already restored or superseded)"
-                } else {
-                    "Another action is running"
-                };
+                let hover = if restorable { "Another action is running" } else { why_no_restore(e) };
                 let r = ui
                     .add_enabled(restorable && !c.busy, small_button(t, "Restore", t.text))
                     .on_disabled_hover_text(hover);
@@ -488,7 +513,7 @@ fn entry_row(ui: &mut Ui, c: &RowCtx<'_>, e: &HistoryEntry, expanded: bool) -> O
                     act = Some(UiAct::Toggle(e.id));
                 }
                 status_pill(ui, t, e.status);
-                widgets::note(ui, t, format_timestamp(e.timestamp, c.offset));
+                widgets::note(ui, t, crate::civil::local_stamp(e.timestamp));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 let mut tags_w = tag_width(ui, kind_label(e.kind));
@@ -532,7 +557,7 @@ fn entry_row(ui: &mut Ui, c: &RowCtx<'_>, e: &HistoryEntry, expanded: bool) -> O
                 ui.add(egui::Label::new(RichText::new(n).size(12.5).color(color)).selectable(true));
             }
             if let Some(at) = e.restored_at {
-                widgets::note(ui, t, format!("Restored {}", format_timestamp(at, c.offset)));
+                widgets::note(ui, t, format!("Restored {}", crate::civil::local_stamp(at)));
             }
         });
     }
@@ -553,14 +578,6 @@ fn open_in_explorer(app: &mut WardenApp, path: &std::path::Path) {
 // ---------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------
-
-fn s(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
-}
 
 fn kind_label(k: ChangeKind) -> &'static str {
     match k {
@@ -599,59 +616,6 @@ fn one_line(s: &str) -> String {
     }
 }
 
-/// Days since 1970-01-01 -> (year, month, day) (Howard Hinnant's algorithm).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
-}
-
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = m as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// "YYYY-MM-DD HH:MM" for unix seconds shifted by `offset_secs` (local time).
-fn format_timestamp(secs: u64, offset_secs: i64) -> String {
-    let t = secs as i64 + offset_secs;
-    let (y, mo, d) = civil_from_days(t.div_euclid(86_400));
-    let rem = t.rem_euclid(86_400);
-    format!("{y:04}-{mo:02}-{d:02} {:02}:{:02}", rem / 3600, rem % 3600 / 60)
-}
-
-/// Current local offset from UTC in seconds, rounded to 15 minutes
-/// (today's offset is applied to all timestamps).
-fn local_utc_offset() -> i64 {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-    let secs = |st: &SYSTEMTIME| {
-        days_from_civil(st.wYear as i64, st.wMonth as u32, st.wDay as u32) * 86_400
-            + st.wHour as i64 * 3600
-            + st.wMinute as i64 * 60
-            + st.wSecond as i64
-    };
-    // SAFETY: plain out-structs filled by the OS.
-    let (l, u) = unsafe {
-        let mut l: SYSTEMTIME = std::mem::zeroed();
-        let mut u: SYSTEMTIME = std::mem::zeroed();
-        GetLocalTime(&mut l);
-        GetSystemTime(&mut u);
-        (l, u)
-    };
-    ((secs(&l) - secs(&u)) as f64 / 900.0).round() as i64 * 900
-}
-
 /// A read is running (the page header disables Refresh meanwhile).
 impl HistoryState {
     pub(super) fn reading(&self) -> bool {
@@ -682,25 +646,6 @@ mod tests {
     }
 
     #[test]
-    fn timestamp_formatting() {
-        assert_eq!(format_timestamp(0, 0), "1970-01-01 00:00");
-        assert_eq!(format_timestamp(1_700_000_000, 0), "2023-11-14 22:13");
-        assert_eq!(format_timestamp(1_700_000_000, 3600), "2023-11-14 23:13");
-        assert_eq!(format_timestamp(1_700_000_000, 2 * 3600), "2023-11-15 00:13");
-        assert_eq!(format_timestamp(1_700_000_000, -23 * 3600), "2023-11-13 23:13");
-        // Leap day.
-        let leap = days_from_civil(2024, 2, 29) as u64 * 86_400 + 12 * 3600 + 34 * 60;
-        assert_eq!(format_timestamp(leap, 0), "2024-02-29 12:34");
-        assert_eq!(civil_from_days(days_from_civil(2000, 12, 31)), (2000, 12, 31));
-    }
-
-    #[test]
-    fn local_offset_is_sane() {
-        let o = local_utc_offset();
-        assert!(o.abs() <= 14 * 3600 && o % 900 == 0, "{o}");
-    }
-
-    #[test]
     fn filters() {
         use HistoryStatus::*;
         for s in [Applied, Restored, RestoreFailed, Inactive] {
@@ -714,6 +659,15 @@ mod tests {
         assert!(!filter_matches(Filter::Restored, Applied));
         assert!(filter_matches(Filter::Failed, RestoreFailed));
         assert!(!filter_matches(Filter::Failed, Applied));
+    }
+
+    #[test]
+    fn a_kept_change_says_what_to_do_instead_of_restore() {
+        let mut e = entry(HistoryStatus::Applied, false);
+        e.note = Some("Change it back on Gaming & Display > Resolution.".into());
+        assert_eq!(why_no_restore(&e), "Change it back on Gaming & Display > Resolution.");
+        e.status = HistoryStatus::Restored;
+        assert!(why_no_restore(&e).starts_with("No backup available"));
     }
 
     #[test]

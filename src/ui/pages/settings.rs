@@ -7,7 +7,19 @@ use super::super::switch::{self, pill_switch, PillSwitch, TRACK_SIZE};
 use super::super::theme::{self, contrast_ratio, mix, semibold, Theme, ThemeId, ACCENT_PRESETS};
 use super::super::widgets::{self, line_graph, primary_button, secondary_button, LineGraph, Series};
 use super::super::{WardenApp, APP_VERSION, TAGLINE};
+use crate::app_update::Found;
 use crate::settings::Motion;
+
+/// What "Check for updates" is doing or last found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::ui) enum Update {
+    #[default]
+    NotChecked,
+    Checking,
+    Done(Result<Found, String>),
+}
+
+pub(in crate::ui) type UpdateCheck = std::sync::Arc<std::sync::Mutex<Update>>;
 
 const PREVIEW_SIZE: [f32; 2] = [140.0, 88.0];
 /// Space between a settings row's text and its control.
@@ -87,7 +99,7 @@ impl WardenApp {
                 ui,
                 &t,
                 "Catalogue in use",
-                &format!("{}.", capitalise(&catalogue.describe())),
+                &format!("{}.", crate::util::capitalise(&catalogue.describe())),
                 badge_w,
                 |ui| {
                     if catalogue.skipped > 0 {
@@ -117,6 +129,7 @@ impl WardenApp {
         let t = self.theme;
         let mut welcome = false;
         let mut tour = false;
+        let mut whats_new = false;
         let control_w = button_width(ui, "Take the tour", semibold(13.5), 14.0)
             + 8.0
             + button_width(ui, "Show welcome screen", FontId::proportional(13.5), 12.0);
@@ -135,15 +148,30 @@ impl WardenApp {
                     tour = ui.add(primary_button(&t, "Take the tour")).clicked();
                 },
             );
+            row_rule(ui, &t);
+            let new_w = button_width(ui, "Show what's new", FontId::proportional(13.5), 12.0);
+            setting_row(
+                ui,
+                &t,
+                "What's new",
+                &format!("The highlights of Warden {}.", super::super::onboarding::WHATS_NEW_VERSION),
+                new_w,
+                |_| {},
+                |ui| {
+                    whats_new = ui.add(secondary_button(&t, "Show what's new")).clicked();
+                },
+            );
         });
         if tour {
             self.start_tour();
         } else if welcome {
             self.open_welcome();
+        } else if whats_new {
+            self.open_whats_new();
         }
     }
 
-    /// Minimize to tray (with its failure explanation and Try again) and Motion.
+    /// Close to tray (with its failure explanation and Try again) and Motion.
     fn general_card(&mut self, ui: &mut Ui) {
         let t = self.theme;
         let tray_on = self.settings.minimize_to_tray;
@@ -160,7 +188,7 @@ impl WardenApp {
             setting_row(
                 ui,
                 &t,
-                "Minimize to tray",
+                "Close to tray",
                 "Closing Warden hides it to the notification area instead of exiting. Choose Exit in the icon's \
                  menu to close it. Warden is never added to Windows startup.",
                 TRACK_SIZE.x,
@@ -182,7 +210,7 @@ impl WardenApp {
                     }
                 },
                 |ui| {
-                    let sw = PillSwitch::new(tray_on, "Minimize to tray").error(tray_on && tray_error.is_some());
+                    let sw = PillSwitch::new(tray_on, "Close to tray").error(tray_on && tray_error.is_some());
                     let r = pill_switch(ui, &t, sw).on_hover_text(if tray_on {
                         "Turn off: closing Warden exits it"
                     } else {
@@ -270,8 +298,8 @@ impl WardenApp {
                 ui,
                 &t,
                 "Performance Mode",
-                "A lighter interface for lower-end PCs: no glass, shadows, gradients or animation, and fewer \
-                 repaints while something loads. Every feature stays, and it works with any theme.",
+                "Changes only how Warden looks, not Windows or your games: no glass, shadows, gradients or animation, \
+                 and fewer repaints while something loads. Every feature stays, and it works with any theme.",
                 TRACK_SIZE.x,
                 |_| {},
                 |ui| {
@@ -456,10 +484,34 @@ impl WardenApp {
         }
     }
 
+    /// Ask GitHub for the newest version, on a worker thread. Only ever
+    /// called from the button.
+    fn check_for_updates(&mut self, ctx: &egui::Context) {
+        *self.update_check.lock().unwrap_or_else(|p| p.into_inner()) = Update::Checking;
+        #[cfg(test)]
+        {
+            let _ = ctx;
+            self.test_actions.push("Checking for updates".into());
+        }
+        #[cfg(not(test))]
+        {
+            let (slot, ctx) = (std::sync::Arc::clone(&self.update_check), ctx.clone());
+            std::thread::spawn(move || {
+                let r = std::panic::catch_unwind(crate::app_update::check)
+                    .unwrap_or_else(|_| Err("the check stopped unexpectedly".into()));
+                *slot.lock().unwrap_or_else(|p| p.into_inner()) = Update::Done(r);
+                ctx.request_repaint();
+            });
+        }
+    }
+
     fn about_card(&mut self, ui: &mut Ui) {
         let t = self.theme;
         let dir = self.data_dir.clone();
         let mut open = false;
+        let mut check = false;
+        let update = self.update_check.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let check_w = button_width(ui, "Check for updates", FontId::proportional(13.5), 12.0);
         let open_w = button_width(ui, "Open folder", FontId::proportional(13.5), 12.0);
         widgets::grouped(ui, &t, "About", |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -467,6 +519,42 @@ impl WardenApp {
                 ui.label(RichText::new(format!("Warden v{APP_VERSION}")).font(semibold(14.0)).color(t.text));
                 widgets::note(ui, &t, TAGLINE);
             });
+            row_rule(ui, &t);
+            setting_row(
+                ui,
+                &t,
+                "Updates",
+                "Asks GitHub for the newest version when you press the button, never by itself. Nothing is downloaded, \
+                 and nothing about your PC is sent.",
+                check_w,
+                |ui| {
+                    let page = |ui: &mut Ui| {
+                        let link = RichText::new("Open the releases page").size(widgets::NOTE_SIZE);
+                        ui.hyperlink_to(link, crate::app_update::PAGE).on_hover_text(crate::app_update::PAGE);
+                    };
+                    match &update {
+                        Update::NotChecked => {}
+                        Update::Checking => {
+                            widgets::note(ui, &t, "Checking…");
+                        }
+                        Update::Done(Ok(Found::UpToDate)) => {
+                            widgets::bullet(ui, &t, "You have the newest version.", t.success);
+                        }
+                        Update::Done(Ok(Found::Newer(v))) => {
+                            widgets::bullet(ui, &t, &format!("Warden {v} is out. You have {APP_VERSION}."), t.accent);
+                            page(ui);
+                        }
+                        Update::Done(Err(e)) => {
+                            widgets::bullet(ui, &t, &format!("Couldn't check: {e}."), t.warning);
+                            page(ui);
+                        }
+                    }
+                },
+                |ui| {
+                    let b = secondary_button(&t, "Check for updates");
+                    check = ui.add_enabled(update != Update::Checking, b).clicked();
+                },
+            );
             row_rule(ui, &t);
             setting_row(
                 ui,
@@ -483,7 +571,7 @@ impl WardenApp {
                     widgets::note(
                         ui,
                         &t,
-                        "Every change is backed up first. Revert items one at a time, or all at once with “Revert everything” on Overview.",
+                        "Settings are backed up before they change. Revert them one at a time, or all at once with “Revert everything” on Overview. Removed apps, Windows repairs and display modes you kept aren't part of that.",
                     );
                 },
                 |ui| {
@@ -497,6 +585,9 @@ impl WardenApp {
                 },
             );
         });
+        if check {
+            self.check_for_updates(&ui.ctx().clone());
+        }
         if open {
             if let Err(e) = std::process::Command::new(crate::util::tool_path("explorer.exe")).arg(&dir).spawn() {
                 self.toast(false, format!("Could not open the folder: {e}"));
@@ -514,15 +605,6 @@ fn row_rule(ui: &mut Ui, t: &Theme) {
     ui.add_space(2.0);
     widgets::divider(ui, t);
     ui.add_space(2.0);
-}
-
-/// "version 2 …" as "Version 2 …".
-fn capitalise(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
-    }
 }
 
 /// Width of a `WButton` with `text` in `font` and `pad` on each side.

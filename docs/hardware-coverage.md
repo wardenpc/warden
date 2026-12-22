@@ -1,7 +1,7 @@
 # Hardware coverage
 
 What Warden knows about specific hardware, where that knowledge comes from, and how sure it is.
-Last updated 2026-12-17 (knowledge catalogue version 5, generated 2026-12-17, for Warden 0.9.0).
+Last updated 2026-12-22 (knowledge catalogue version 6, generated 2026-12-22).
 
 Warden works on any 64-bit Windows 10 (1607 or later) or Windows 11 PC. Everything on this page is
 **extra** knowledge: hardware that isn't listed still gets every tweak, diagnostic and benchmark

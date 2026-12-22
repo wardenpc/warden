@@ -30,6 +30,38 @@ pub enum Status {
     Unsupported,
 }
 
+/// Why a change Warden made isn't in effect now although nobody undid it:
+/// `status` judges the adapter or power plan in use, not the changed one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Elsewhere {
+    /// Still set on the adapter Warden changed; the one in use is another.
+    OtherAdapter,
+    /// The same, with the changed adapter in use beside another one.
+    NotEveryAdapter,
+    AdapterGone,
+    /// Still set in the power plan Warden corrected; another one is active.
+    OtherPlan,
+    PlanGone,
+}
+
+impl Elsewhere {
+    pub fn note(self) -> &'static str {
+        match self {
+            Elsewhere::OtherAdapter => {
+                "This is set on the network adapter it was applied to, not on the one in use now."
+            }
+            Elsewhere::NotEveryAdapter => {
+                "This is set on the network adapter it was applied to, not on every adapter in use now."
+            }
+            Elsewhere::AdapterGone => "The network adapter this was applied to was removed or reinstalled.",
+            Elsewhere::OtherPlan => "Warden corrected this in another power plan; the active plan has its own value.",
+            Elsewhere::PlanGone => {
+                "The power plan Warden corrected this in no longer exists; the active plan has its own value."
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TweakInfo {
     pub id: &'static str,
@@ -236,13 +268,14 @@ pub fn all() -> Vec<TweakInfo> {
             applies_to: "Any PC running Windows 10 or 11. Needed on Ryzen 9 X3D processors with two CCDs, where \
                          AMD's driver relies on Game Mode and Game Bar to keep games on the V-Cache cores.",
             rationale: "Game Mode is Microsoft's supported gaming feature. The foreground game gets priority, and \
-                        Windows Update installs and some notifications wait until you stop playing. Independent \
-                        tests found better 1% lows mainly when background work competes for the CPU. Other tests \
-                        found no change. One 2026 test on a single PC (MakeUseOf) found up to 13% lower 1% lows \
-                        with Game Mode on in two CPU-bound games.",
+                        Windows Update holds back driver installs and restart notices while you play (other updates \
+                        can still download). Independent tests found better 1% lows mainly when background work \
+                        competes for the CPU. Other tests found no change. One 2026 test on a single PC (MakeUseOf) \
+                        found up to 12% lower 1% lows with Game Mode on in two games, and slightly higher ones in \
+                        Call of Duty: Warzone.",
             advantages: "Fewer background interruptions while you play. Can raise minimum FPS when the PC is busy \
                          in the background.",
-            downsides: "Update restarts, driver installs and some notifications are held back while a game runs. \
+            downsides: "Restart notices and driver installs are held back while a game runs. \
                         Background programs such as video or streaming can get less CPU time and stutter. Average \
                         FPS usually doesn't change.",
         },
@@ -353,8 +386,9 @@ pub fn all() -> Vec<TweakInfo> {
                         found, and Microsoft advises against changing the default without careful study.",
             advantages: "Removes acknowledgement delays for TCP programs that send small, frequent messages.",
             downsides: "More packets and acknowledgements on every TCP connection on those adapters, with a \
-                        little more network and CPU overhead. Microsoft recommends changing TcpAckFrequency only \
-                        for specific needs. Adapters added later aren't covered.",
+                        little more network and CPU overhead. On Wi-Fi the extra acknowledgements take airtime, so \
+                        downloads can be slower. Microsoft recommends changing TcpAckFrequency only for specific \
+                        needs. Adapters added later aren't covered.",
         },
         TweakInfo {
             id: "windowed_opt",
@@ -369,7 +403,7 @@ pub fn all() -> Vec<TweakInfo> {
             needs_reboot: false,
             class: TweakClass::Situational,
             tier: Tier::Recommended,
-            applies_to: "Windows 11. DirectX 10 and 11 games running windowed or borderless. It doesn't change \
+            applies_to: "Windows 11 22H2 and later. DirectX 10 and 11 games running windowed or borderless. It doesn't change \
                          exclusive fullscreen, DirectX 12 games (which always use the flip model), or DirectX 9, \
                          OpenGL and Vulkan games.",
             rationale: "Windows switches DirectX 10 and 11 games from blt presentation to the flip model, which \
@@ -386,16 +420,17 @@ pub fn all() -> Vec<TweakInfo> {
         TweakInfo {
             id: "nic_rss_on",
             name: "Receive Side Scaling (turn back on)",
-            description: "Sets the standard *RSS keyword to 1 on adapters whose driver offers it but has it off. \
-                          Adapters where it's already on aren't touched.",
+            description: "Sets the standard *RSS keyword to 1 on wired adapters where it was turned off. Adapters \
+                          where it's already on, ones whose driver has it off by default, and Wi-Fi adapters \
+                          aren't touched.",
             impact: "Spreads network receive work across CPU cores",
             category: Category::Network,
             needs_admin: true,
             needs_reboot: true,
             class: TweakClass::Situational,
             tier: Tier::Recommended,
-            applies_to: "Wired or Wi-Fi adapters whose driver supports RSS and has it off. Shown as not \
-                         applicable when no adapter supports it.",
+            applies_to: "Wired adapters whose driver has RSS on by default but where it was turned off. Shown as \
+                         not applicable when there is no such adapter in use.",
             rationale: "RSS is on by default and Microsoft recommends keeping it on. Without it, all received \
                         traffic is processed on one CPU core, which can add latency under load. This restores the \
                         Windows default.",
@@ -608,9 +643,9 @@ pub fn all() -> Vec<TweakInfo> {
             applies_to: "PCs where another tool (or the \"Background services\" choice in Performance Options) set \
                          long processor time slices.",
             rationale: "A correction to Windows' default. Long slices are meant for servers: each program runs \
-                        longer before Windows switches, and the program you're using isn't favoured. Optimizer \
-                        tools often set them for games, but no test has shown that helping, and results differ by \
-                        PC.",
+                        longer before Windows switches, and with some values the program you're using isn't favoured. \
+                        Optimizer tools often set them for games, but no test has shown that helping, and results \
+                        differ by PC.",
             advantages: "The program in front, such as your game, gets the processor share Windows intends for it.",
             downsides: "If you chose \"Background services\" on purpose (for example a PC that mostly runs a \
                         server), keep it. Revert puts your earlier value back.",
@@ -660,7 +695,8 @@ pub fn all() -> Vec<TweakInfo> {
                         ping.",
             advantages: "Less processor work for network traffic, as the driver intends.",
             downsides: "The adapter restarts, so the connection drops for a few seconds. Warden can only notice an \
-                        exclusive full-screen game in front, so close games first. If a VPN or other software needed them off, keep them off. \
+                        exclusive full-screen game in front, so close games first. If a VPN or other software needed them off, or \
+                        uploads were slow with them on, keep them off. \
                         Revert puts back exactly the values you had.",
         },
     ]
@@ -680,6 +716,26 @@ pub fn is_known(id: &str) -> bool {
 /// Does a change to `id` (active, debloat or retired) need a restart?
 pub fn needs_reboot(id: &str) -> bool {
     info(id).map(|t| t.needs_reboot).or_else(|| retired_info(id).map(|t| t.needs_reboot)).unwrap_or(false)
+}
+
+/// Why `id` can't be used on this PC, for the cases without their own reason.
+pub fn unsupported_reason(id: &str) -> &'static str {
+    match id {
+        "nic_rss_on" => {
+            "No wired adapter in use here has this on by default. Warden leaves it alone on Wi-Fi, where no benefit \
+             is documented."
+        }
+        "power_plan" => power_plan_refusal(modern_standby(), crate::hw::cache_on_one_of_two_ccds())
+            .unwrap_or("This PC can't use a high-performance power plan."),
+        "windowed_opt" => "This setting needs Windows 11 22H2 or later.",
+        _ => "No hardware in this PC offers this setting.",
+    }
+}
+
+/// Is `id` a setting the network adapter's driver reads (after a restart or
+/// when the adapter is turned off and on)?
+pub fn is_driver_keyword(id: &str) -> bool {
+    nic_keyword(id).is_some()
 }
 
 /// One registry value a tweak sets.
@@ -764,6 +820,9 @@ pub(crate) fn restore_target_allowed(id: &str, root: &str, path: &str, name: &st
             && eq(name, kw)
             && child_of(path, crate::hw::NET_CLASS)
                 .is_some_and(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()));
+    }
+    if crate::debloat::is_service_value(id, path, name) {
+        return eq(root, "HKLM");
     }
     // Every other registry tweak has a fixed list (reg_targets reads nothing
     // for these); retired tweaks keep theirs in legacy_targets, and active
@@ -966,6 +1025,83 @@ fn changed_paths(id: &str, name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// How a change Warden holds a backup for stands where it was made: the
+/// adapters or the power plan in the backup, not the ones in use now. `now` is
+/// its [`status`]; the change is only looked for elsewhere when that isn't
+/// in place. Read-only.
+pub(crate) fn recorded_status(id: &str, now: Status) -> (Status, Option<Elsewhere>) {
+    if !matches!(now, Status::NotApplied | Status::Partial) {
+        return (now, None);
+    }
+    let b = Backup::load();
+    if crate::corrections::is_power_value(id) {
+        return crate::corrections::recorded_status(&mut crate::corrections::WinPower, &b, id).unwrap_or((now, None));
+    }
+    recorded_adapters(&b, &mut WinReg, id, now)
+}
+
+/// [`recorded_status`] for the per-adapter settings.
+fn recorded_adapters(b: &Backup, reg: &mut impl RegIo, id: &str, now: Status) -> (Status, Option<Elsewhere>) {
+    let (name, target) = match nic_keyword(id) {
+        Some(k) => k,
+        None if id == "nagle_off" => ("TcpAckFrequency", "1"),
+        None => return (now, None),
+    };
+    let entries: Vec<_> =
+        b.tweaks.get(id).into_iter().flatten().filter(|e| e.name.eq_ignore_ascii_case(name)).collect();
+    if entries.is_empty() {
+        return (now, None);
+    }
+    let mut held = Vec::new();
+    for e in entries {
+        match recorded_value(reg, e) {
+            Ok(Some(v)) => held.push(v.is_some_and(|v| is_text(&v, target))),
+            Ok(None) => {} // that adapter is gone
+            Err(_) => return (Status::Unknown, None),
+        }
+    }
+    match held.iter().filter(|h| **h).count() {
+        _ if held.is_empty() => (Status::Unsupported, Some(Elsewhere::AdapterGone)),
+        0 => (Status::NotApplied, None),
+        n if n < held.len() => (Status::Partial, None),
+        _ if now == Status::Partial => (Status::Applied, Some(Elsewhere::NotEveryAdapter)),
+        _ => (Status::Applied, Some(Elsewhere::OtherAdapter)),
+    }
+}
+
+/// The value now on the adapter `e` was recorded for, followed to its driver
+/// key's new number. Outer None: that adapter is gone.
+fn recorded_value(reg: &mut impl RegIo, e: &backup::RegEntry) -> Result<Option<Option<RegValue>>, String> {
+    // Windows keeps the TCP/IP key of an adapter that was removed or
+    // reinstalled, with Warden's value still in it.
+    if let Some(guid) = child_of(&e.path, TCPIP_INTERFACES).map(str::to_string) {
+        if reg.adapter_key(&guid)?.is_none() {
+            return Ok(None);
+        }
+    }
+    let path = match e.device.as_deref() {
+        Some(own) if !adapter_in_key(reg, &e.root, &e.path)?.is_some_and(|n| n.eq_ignore_ascii_case(own)) => {
+            match reg.adapter_key(own)? {
+                Some(p) => p,
+                None => return Ok(None),
+            }
+        }
+        _ => e.path.clone(),
+    };
+    if !reg.key_exists(&e.root, &path)? {
+        return Ok(None);
+    }
+    reg.read(&e.root, &path, &e.name).map(Some)
+}
+
+/// Is `v` this number, as text or as a DWORD (drivers use either)?
+fn is_text(v: &RegValue, target: &str) -> bool {
+    match v {
+        RegValue::Sz(s) => s.trim() == target,
+        RegValue::Dword(d) => d.to_string() == target,
+    }
+}
+
 /// nagle_off: TcpAckFrequency = 1 on the interfaces in use (see `adapter_status`).
 fn nagle_status() -> Status {
     let Ok(guids) = active_interfaces() else { return Status::Unknown };
@@ -1043,6 +1179,16 @@ fn nic_keyword(id: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// Pure: may the adapter tweak for `keyword` touch this adapter? RSS is left
+/// alone on Wi-Fi: a Wi-Fi driver that ships with it off may do so for a
+/// reason, and no benefit is documented there. One Warden already turned on
+/// (0.9.0 and earlier) stays in scope while its value is in place, so it is
+/// still shown and undone; it is never turned on again.
+/// The same for a wired adapter whose driver has it off by default.
+fn nic_in_scope(keyword: &str, wireless: bool, off_by_default: bool, changed_by_warden: bool) -> bool {
+    keyword != "*RSS" || !(wireless || off_by_default) || changed_by_warden
+}
+
 /// Adapters in use (`active_interfaces`) whose driver declares `keyword` and offers
 /// `target` as a choice: only those are capable. Returns (writes needed, the
 /// value in effect on each capable adapter).
@@ -1053,6 +1199,14 @@ fn nic_plan(keyword: &str, target: &str) -> Result<(Vec<RegTarget>, Vec<Option<S
     for n in &nics {
         let Some(p) = n.prop(keyword) else { continue };
         if !p.offers(target) {
+            continue;
+        }
+        let ours = || {
+            p.effective() == Some(target)
+                && changed_paths("nic_rss_on", keyword).iter().any(|c| c.eq_ignore_ascii_case(&n.class_path))
+        };
+        let off_by_default = p.default.as_deref().is_some_and(|d| d.trim() == "0") && p.effective() != Some(target);
+        if !nic_in_scope(keyword, n.wireless, off_by_default, n.wireless && ours()) {
             continue;
         }
         effective.push(p.effective().map(str::to_string));
@@ -1079,14 +1233,7 @@ fn nic_static_name(keyword: &str) -> &'static str {
 /// `adapter_status`). Nothing to judge: Unsupported.
 fn nic_status_from(effective: &[Option<String>], changed: &[Option<RegValue>], target: &str) -> Status {
     let in_use: Vec<bool> = effective.iter().map(|v| v.as_deref() == Some(target)).collect();
-    let changed: Vec<bool> = changed
-        .iter()
-        .map(|v| match v {
-            Some(RegValue::Sz(s)) => s.trim() == target,
-            Some(RegValue::Dword(d)) => d.to_string() == target,
-            _ => false,
-        })
-        .collect();
+    let changed: Vec<bool> = changed.iter().map(|v| v.as_ref().is_some_and(|v| is_text(v, target))).collect();
     adapter_status(&in_use, &changed, Status::Unsupported)
 }
 
@@ -1163,9 +1310,21 @@ fn windowed_status_from(current: Option<&str>) -> Status {
     }
 }
 
-/// What revert should do with DirectXUserGlobalSettings.
+/// Pure: before Windows 11 22H2 nothing reads the value. One that is set stays
+/// Applied, so Warden's own can still be undone.
+fn windowed_on_build(s: Status, build: Option<u32>) -> Status {
+    let old = build.is_some_and(|b| b < crate::audit::WIN11_22H2_BUILD);
+    if old && s != Status::Applied {
+        Status::Unsupported
+    } else {
+        s
+    }
+}
+
+/// What revert should do with a text value that holds several settings
+/// (DirectXUserGlobalSettings, a program's graphics preference).
 #[derive(Debug, PartialEq)]
-enum WindowedRevert {
+pub(crate) enum WindowedRevert {
     /// Nothing else changed since Warden's write: put the original back exactly.
     Exact,
     /// Other entries changed since: put back only Warden's entry, as the
@@ -1176,15 +1335,25 @@ enum WindowedRevert {
 }
 
 fn windowed_revert_plan(original: Option<&str>, current: Option<&str>) -> WindowedRevert {
-    let applied = kv_set(original.unwrap_or(""), SWAP_KEY, Some("1"));
+    entry_revert_plan(SWAP_KEY, "1", original, current)
+}
+
+/// Pure: undo `key=ours` in a text value that holds other settings too.
+pub(crate) fn entry_revert_plan(
+    key: &str,
+    ours: &str,
+    original: Option<&str>,
+    current: Option<&str>,
+) -> WindowedRevert {
+    let applied = kv_set(original.unwrap_or(""), key, Some(ours));
     let cur = current.unwrap_or("");
     if current.is_some() && cur == applied {
         return WindowedRevert::Exact;
     }
-    if kv_get(cur, SWAP_KEY) != Some("1") {
+    if kv_get(cur, key) != Some(ours) {
         return WindowedRevert::ChangedOutside;
     }
-    let restored = kv_set(cur, SWAP_KEY, original.and_then(|o| kv_get(o, SWAP_KEY)));
+    let restored = kv_set(cur, key, original.and_then(|o| kv_get(o, key)));
     if original.is_none() && restored.trim_matches(';').trim().is_empty() {
         WindowedRevert::Merge(None)
     } else {
@@ -1220,12 +1389,13 @@ fn windowed_revert() -> Result<(), String> {
         WindowedRevert::ChangedOutside => {
             b.tweaks.remove("windowed_opt");
             b.save()?;
-            Err("The setting was changed outside Warden after it was applied, so Warden left it as it is and \
-                 removed its backup."
-                .into())
+            Err(CHANGED_OUTSIDE.into())
         }
     }
 }
+
+pub(crate) const CHANGED_OUTSIDE: &str = "The setting was changed outside Warden after it was applied, so Warden left \
+                                          it as it is and removed its backup.";
 
 /// Read-only pre-check (v0.5): can every value this tweak would change be read
 /// exactly as it is now (so it can be backed up and restored with its type)?
@@ -1320,7 +1490,7 @@ pub fn status(id: &str) -> Status {
     }
     if id == "windowed_opt" {
         return match windowed_current() {
-            Ok(cur) => windowed_status_from(cur.as_deref()),
+            Ok(cur) => windowed_on_build(windowed_status_from(cur.as_deref()), crate::audit::read_windows_build()),
             Err(_) => Status::Unknown,
         };
     }
@@ -1454,6 +1624,16 @@ pub fn touches_user_hive(id: &str) -> bool {
     }
 }
 
+/// [`touches_user_hive`] for an undo, which works from the saved record and
+/// not from this PC's current adapters and services: those may be gone or
+/// unreadable now, and that must not block it. The settings whose list
+/// depends on them are all machine-wide, and every record is still checked
+/// ([`restore_target_allowed`]) before anything is written.
+pub fn revert_touches_user_hive(id: &str) -> bool {
+    let machine = id == "nagle_off" || nic_keyword(id).is_some() || crate::debloat::is_machine_item(id);
+    !machine && touches_user_hive(id)
+}
+
 /// The engine's own reason a known, machine-wide change can't be made here
 /// (a debloat service that isn't installed, for one). The helper still
 /// refuses it and writes nothing (`touches_user_hive` fails closed), but
@@ -1572,6 +1752,11 @@ fn apply_targets(reg: &mut impl RegIo, ti: &TweakInfo, targets: &[RegTarget]) ->
     let mut b = Backup::load();
     let had_backup = b.has(id);
     record_originals(&mut b, reg, id, targets)?;
+    // Noted before the write as well: should the PC stop right after it,
+    // Revert still tells Warden's values from a later choice.
+    let written: Vec<(&str, &str, &str, &RegValue)> =
+        targets.iter().map(|t| (t.root, t.path.as_str(), t.name, &t.value)).collect();
+    b.note_planned(id, &written);
     b.save()?;
     if let Err(f) = write_all_or_roll_back(reg, targets, &before) {
         if drop_backup_after_failure(&f, had_backup) {
@@ -1584,11 +1769,7 @@ fn apply_targets(reg: &mut impl RegIo, ti: &TweakInfo, targets: &[RegTarget]) ->
         }
         return Err(f.message());
     }
-    // What Warden wrote, so Revert keeps a later change (audit C3). Best
-    // effort: the change is made and the originals are saved; without this
-    // note Revert restores them as before.
-    let written: Vec<(&str, &str, &str, &RegValue)> =
-        targets.iter().map(|t| (t.root, t.path.as_str(), t.name, &t.value)).collect();
+    // What Warden wrote, so Revert keeps a later change (audit C3).
     b.note_written(id, &written);
     let _ = b.save();
     let entries = b.tweaks.get(id).map(Vec::as_slice).unwrap_or(&[]);
@@ -1605,7 +1786,58 @@ fn apply_targets(reg: &mut impl RegIo, ti: &TweakInfo, targets: &[RegTarget]) ->
 fn record_originals(b: &mut Backup, reg: &mut impl RegIo, id: &str, targets: &[RegTarget]) -> Result<(), String> {
     let _ = crate::legacy::screen_moved_records(b, id, |r, p, n| reg.read(r, p, n));
     let keys: Vec<(&str, &str, &str)> = targets.iter().map(|t| (t.root, t.path.as_str(), t.name)).collect();
-    b.record_with(id, &keys, |r, p, n| reg.read(r, p, n))
+    if nic_keyword(id).is_none() {
+        return b.record_with(id, &keys, |r, p, n| reg.read(r, p, n));
+    }
+    // A driver key: a record of the adapter that had this number before is
+    // no use to this one, and each new record notes whose key it is.
+    follow_adapters(b, reg, id)?;
+    b.drop_other_devices(id, |e| adapter_in_key(reg, &e.root, &e.path));
+    let known: Vec<String> = b.tweaks.get(id).into_iter().flatten().map(|e| e.path.to_ascii_lowercase()).collect();
+    b.record_with(id, &keys, |r, p, n| reg.read(r, p, n))?;
+    for e in b.tweaks.get_mut(id).into_iter().flatten().filter(|e| e.device.is_none()) {
+        // Warden 0.9.0 didn't note it: only while the value is still Warden's
+        // is the key taken to be the same adapter's.
+        let ours = e.written.is_some() && reg.read(&e.root, &e.path, &e.name).is_ok_and(|v| v == e.written);
+        if ours || !known.contains(&e.path.to_ascii_lowercase()) {
+            e.device = adapter_in_key(reg, &e.root, &e.path)?;
+        }
+    }
+    Ok(())
+}
+
+/// Windows can give a network adapter's driver key another number: its
+/// records go along. Err: Windows couldn't say where an adapter's key is, so
+/// its record must stay as it is.
+fn follow_adapters(b: &mut Backup, reg: &mut impl RegIo, id: &str) -> Result<(), String> {
+    let mut failed = None;
+    b.follow_devices(id, |e| {
+        let own = e.device.as_deref()?;
+        match adapter_in_key(reg, &e.root, &e.path) {
+            Ok(now) if !now.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(own)) => {
+                reg.adapter_key(own).unwrap_or_else(|e| {
+                    failed = Some(e);
+                    None
+                })
+            }
+            _ => None,
+        }
+    });
+    failed.map_or(Ok(()), |e| {
+        Err(format!(
+            "Warden couldn't find the network adapter's driver settings ({e}), so nothing was changed. Its backup is \
+             kept: try again."
+        ))
+    })
+}
+
+/// The id of the network adapter a driver key belongs to (None: the key is
+/// gone, or holds none).
+fn adapter_in_key(reg: &mut impl RegIo, root: &str, path: &str) -> Result<Option<String>, String> {
+    Ok(match reg.read(root, path, "NetCfgInstanceId")? {
+        Some(RegValue::Sz(s)) => Some(s),
+        _ => None,
+    })
 }
 
 /// Registry writes, behind a trait so the rollback logic is testable.
@@ -1622,6 +1854,11 @@ trait RegWrite {
 /// Reads as well as writes (apply needs the current values first).
 trait RegIo: RegWrite {
     fn read(&mut self, root: &str, path: &str, name: &str) -> Result<Option<RegValue>, String>;
+    fn key_exists(&mut self, root: &str, path: &str) -> Result<bool, String>;
+    /// The driver key of the network adapter with this id (HKLM).
+    fn adapter_key(&mut self, _id: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
 }
 
 struct WinReg;
@@ -1642,6 +1879,61 @@ impl RegIo for WinReg {
     fn read(&mut self, root: &str, path: &str, name: &str) -> Result<Option<RegValue>, String> {
         backup::read_value_exact(root, path, name)
     }
+    fn key_exists(&mut self, root: &str, path: &str) -> Result<bool, String> {
+        backup::key_exists(root, path)
+    }
+    fn adapter_key(&mut self, id: &str) -> Result<Option<String>, String> {
+        adapter_driver_key(id)
+    }
+}
+
+/// The driver key of the network adapter with this id (HKLM). Err when not
+/// every key could be read and none of the others was it.
+pub(crate) fn adapter_driver_key(id: &str) -> Result<Option<String>, String> {
+    let class = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(crate::hw::NET_CLASS)
+        .map_err(|e| format!("couldn't list the network adapters ({e})"))?;
+    let mut unread = None;
+    for n in class.enum_keys() {
+        let n = match n {
+            Ok(n) if n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()) => n,
+            Ok(_) => continue,
+            Err(e) => {
+                unread = Some(e.to_string());
+                continue;
+            }
+        };
+        let path = format!(r"{}\{n}", crate::hw::NET_CLASS);
+        match adapter_in_key(&mut WinReg, "HKLM", &path) {
+            Ok(Some(found)) if found.eq_ignore_ascii_case(id) => return Ok(Some(path)),
+            Ok(_) => {}
+            Err(e) => unread = Some(e),
+        }
+    }
+    unread.map_or(Ok(None), Err)
+}
+
+/// Warden 0.9.0 didn't note which adapter a driver setting belongs to. While
+/// the value is still Warden's, the key is taken to be the same adapter's; the
+/// record then follows it when Windows renumbers the keys. Best effort.
+pub(crate) fn note_adapters_of_older_records() {
+    let mut b = Backup::load();
+    if note_adapters(&mut b, &mut WinReg) {
+        let _ = b.save();
+    }
+}
+
+fn note_adapters(b: &mut Backup, reg: &mut impl RegIo) -> bool {
+    let mut noted = false;
+    for (_, entries) in b.tweaks.iter_mut().filter(|(id, _)| nic_keyword(id).is_some()) {
+        for e in entries.iter_mut().filter(|e| e.device.is_none() && e.written.is_some()) {
+            if reg.read(&e.root, &e.path, &e.name).is_ok_and(|v| v == e.written) {
+                e.device = adapter_in_key(reg, &e.root, &e.path).ok().flatten();
+                noted |= e.device.is_some();
+            }
+        }
+    }
+    noted
 }
 
 /// A write that failed part-way, and how putting things back went.
@@ -1657,7 +1949,7 @@ impl WriteFailure {
             format!("{}. The values already written were put back, so nothing was changed.", self.error)
         } else {
             format!(
-                "{}. Some values couldn't be put back ({}). Use Revert to restore the originals Warden saved.",
+                "{}. Some values couldn't be put back ({}). Revert everything on Overview restores the originals Warden saved.",
                 self.error,
                 self.rollback_errors.join("; ")
             )
@@ -1752,6 +2044,13 @@ fn revert_inner(reg: &mut impl RegIo, id: &str) -> Result<(), String> {
     if id == "windowed_opt" {
         return windowed_revert();
     }
+    if let Some(exe) = crate::gpu_pref::path_of(id) {
+        let mut b = Backup::load();
+        // Records that don't fit the program are reported by the check below.
+        if b.tweaks.get(id).is_some_and(|v| v.iter().all(|e| restore_target_allowed(id, &e.root, &e.path, &e.name))) {
+            return crate::gpu_pref::unset(&mut crate::gpu_pref::WinReg, &mut b, exe, |b| b.save());
+        }
+    }
     if id == crate::corrections::TCP_DEFAULTS {
         let mut b = Backup::load();
         return crate::corrections::tcp_revert(&mut crate::corrections::WinTcp, &mut b, |b| b.save());
@@ -1783,14 +2082,24 @@ fn revert_inner(reg: &mut impl RegIo, id: &str) -> Result<(), String> {
 /// `crate::elevated::revert_tweak` and the administrator helper's
 /// `tweaks::revert`), and the uninstaller's `--revert-all` (`revert_all_via`).
 fn revert_registry_records(b: &mut Backup, reg: &mut impl RegIo, id: &str) -> Result<(), String> {
-    // Settings of one network adapter or interface: never recreated (audit C8).
-    let per_device = id == "nagle_off" || nic_keyword(id).is_some();
+    // Settings of one network adapter or interface, or of a service: they go
+    // with it and are never recreated (audit C8).
+    let service = crate::debloat::is_machine_item(id)
+        && b.tweaks.get(id).into_iter().flatten().all(|e| crate::debloat::is_service_value(id, &e.path, &e.name));
+    let per_device = service || id == "nagle_off" || nic_keyword(id).is_some();
     // Machine-wide records Warden 0.7.0 moved in from an older version (they
     // carry no record of what Warden wrote) first get the same checks as the
     // clean migration: kept only while the value is still Warden's, and put
     // back only to a value the catalogue knows (pre07, item 7). Records that
     // can't be checked are set aside and never restored (review F1).
     let screened = crate::legacy::screen_moved_records(b, id, |r, p, n| reg.read(r, p, n));
+    // The adapter or service is gone, or the adapter's key number belongs to
+    // another one now.
+    follow_adapters(b, reg, id)?;
+    let mut replaced = b.drop_other_devices(id, |e| adapter_in_key(reg, &e.root, &e.path));
+    if per_device {
+        replaced.extend(b.drop_missing_keys(id, |root, path| reg.key_exists(root, path)));
+    }
     // Values changed after Warden's change are kept (audit C3).
     let changed = b.drop_changed_since_write(
         id,
@@ -1810,10 +2119,21 @@ fn revert_registry_records(b: &mut Backup, reg: &mut impl RegIo, id: &str) -> Re
         },
         |root, path, name| reg.borrow_mut().delete(root, path, name),
     );
-    if changed.is_empty() && screened.is_empty() {
+    if changed.is_empty() && screened.is_empty() && replaced.is_empty() {
         return r;
     }
     let mut notes = Vec::new();
+    if !replaced.is_empty() {
+        notes.push(format!(
+            "{}, so there was nothing to put back: {}",
+            if service {
+                "The service is no longer on this PC"
+            } else {
+                "The network adapter this was changed on was removed or replaced"
+            },
+            replaced.join("; ")
+        ));
+    }
     if !changed.is_empty() {
         notes.push(format!(
             "{} changed after Warden's change, so Warden left {} as {} {}: {}",
@@ -1838,12 +2158,7 @@ fn revert_registry_records(b: &mut Backup, reg: &mut impl RegIo, id: &str) -> Re
 }
 
 /// Revert every tweak that has a backup entry. Returns (tweak id, result) pairs.
-#[allow(dead_code)]
-pub fn revert_all() -> Vec<(String, Result<(), String>)> {
-    revert_all_via(revert)
-}
-
-/// [`revert_all`], reverting each tweak through `revert_one` (the window
+/// Each tweak is reverted through `revert_one` (the window
 /// passes [`crate::elevated::revert_tweak`]).
 pub fn revert_all_via(revert_one: impl Fn(&str) -> Result<(), String>) -> Vec<(String, Result<(), String>)> {
     let b = Backup::load();
@@ -1912,12 +2227,29 @@ pub(crate) fn powercfg(args: &[&str]) -> Result<String, String> {
 }
 
 pub(crate) fn active_scheme() -> Result<String, String> {
-    let out = powercfg(&["/getactivescheme"])?;
-    extract_guids(&out).into_iter().next().ok_or_else(|| "Couldn't read the active power plan".to_string())
+    active_in(&mut powercfg)
 }
 
-fn scheme_exists(guid: &str) -> bool {
-    powercfg(&["/list"]).map(|o| extract_guids(&o).iter().any(|g| g.eq_ignore_ascii_case(guid))).unwrap_or(false)
+/// Runs `powercfg` (the real one in Warden, a fake in tests).
+type RunPowercfg<'a> = &'a mut dyn FnMut(&[&str]) -> Result<String, String>;
+
+/// The power plans Windows has now, as `powercfg /list` prints them. A list
+/// without any plan isn't one: no plan may be taken to be gone then.
+fn plan_list(run: RunPowercfg) -> Result<String, String> {
+    match run(&["/list"]) {
+        Ok(o) if !extract_guids(&o).is_empty() => Ok(o),
+        Ok(_) => Err("Windows didn't list the power plans".into()),
+        Err(e) => Err(format!("Windows couldn't list the power plans ({})", e.trim())),
+    }
+}
+
+fn plan_in(list: &str, guid: &str) -> bool {
+    extract_guids(list).iter().any(|g| g.eq_ignore_ascii_case(guid))
+}
+
+fn active_in(run: RunPowercfg) -> Result<String, String> {
+    let out = run(&["/getactivescheme"])?;
+    extract_guids(&out).into_iter().next().ok_or_else(|| "Couldn't read the active power plan".to_string())
 }
 
 /// True if the plan keeps the CPU at 100% minimum processor state on AC power,
@@ -1953,20 +2285,39 @@ fn modern_standby() -> bool {
     ok != 0 && caps.AoAc != 0
 }
 
-/// Pure: Modern Standby PCs can't use the plan, unless Warden already
-/// changed it (then it must stay revertable).
-fn power_plan_gate(modern_standby: bool, owned: bool) -> Option<Status> {
-    (modern_standby && !owned).then_some(Status::Unsupported)
+/// Pure: why this PC gets no high-performance plan from Warden, if so.
+fn power_plan_refusal(modern_standby: bool, cache_on_one_of_two_ccds: bool) -> Option<&'static str> {
+    if modern_standby {
+        Some(MODERN_STANDBY_PLAN)
+    } else if cache_on_one_of_two_ccds {
+        Some(X3D_PLAN)
+    } else {
+        None
+    }
+}
+
+/// [`power_plan_refusal`] for this PC, unless Warden already changed the
+/// plan (`owned`: then it must stay revertable).
+fn power_plan_gate(owned: bool) -> Option<&'static str> {
+    if owned {
+        return None;
+    }
+    power_plan_refusal(modern_standby(), crate::hw::cache_on_one_of_two_ccds())
 }
 
 const MODERN_STANDBY_PLAN: &str = "This PC uses Modern Standby, where Windows only allows Balanced and plans based on \
                                    it, so a high-performance plan can't take effect here.";
 
+const X3D_PLAN: &str =
+    "This processor has the extra 3D V-Cache on only one of its two CCDs. AMD's driver keeps games on \
+                        those cores with the Balanced plan's core parking, which a high-performance plan can undo and \
+                        make games slower.";
+
 fn power_plan_status() -> Status {
     let b = Backup::load();
     let owned = b.has("power_plan") || b.extras.contains_key(EXTRA_PREV_PLAN);
-    if let Some(s) = power_plan_gate(modern_standby(), owned) {
-        return s;
+    if power_plan_gate(owned).is_some() {
+        return Status::Unsupported;
     }
     let Ok(active) = active_scheme() else {
         return Status::Unknown;
@@ -1989,8 +2340,8 @@ fn power_plan_apply() -> Result<Option<(String, String)>, String> {
     let mut b = Backup::load();
     recover_pending_plan(&mut b);
     let owned = b.has("power_plan") || b.extras.contains_key(EXTRA_PREV_PLAN);
-    if power_plan_gate(modern_standby(), owned).is_some() {
-        return Err(MODERN_STANDBY_PLAN.into());
+    if let Some(why) = power_plan_gate(owned) {
+        return Err(why.into());
     }
 
     // Already on a high-performance plan we didn't create: nothing to do, and
@@ -2005,7 +2356,7 @@ fn power_plan_apply() -> Result<Option<(String, String)>, String> {
 
     // Re-apply: reuse the plan we created earlier instead of duplicating again.
     if let Some(created) = b.extras.get(EXTRA_CREATED_PLAN).cloned() {
-        if scheme_exists(&created) {
+        if plan_in(&plan_list(&mut powercfg)?, &created) {
             powercfg(&["-setactive", &created])?;
             let prev = b.extras.get(EXTRA_PREV_PLAN).cloned().unwrap_or_default();
             return Ok(Some(describe_plans(&prev, &created)));
@@ -2014,6 +2365,7 @@ fn power_plan_apply() -> Result<Option<(String, String)>, String> {
     }
 
     // Remember the plan the user had (only the first time).
+    let first = !owned;
     if !b.extras.contains_key(EXTRA_PREV_PLAN) {
         let prev = active_scheme()?;
         b.extras.insert(EXTRA_PREV_PLAN.into(), prev);
@@ -2021,10 +2373,7 @@ fn power_plan_apply() -> Result<Option<(String, String)>, String> {
     b.tweaks.entry("power_plan".into()).or_default();
     // C7: note the plans that exist before duplicating, so a copy left by a
     // crash between duplicating and saving its GUID can be found later.
-    let existing = powercfg(&["/list"]).map(|o| extract_guids(&o)).unwrap_or_default();
-    if !existing.is_empty() {
-        b.extras.insert(EXTRA_PENDING_PLAN.into(), existing.join(","));
-    }
+    b.extras.insert(EXTRA_PENDING_PLAN.into(), extract_guids(&plan_list(&mut powercfg)?).join(","));
     b.save()?;
     let prev = b.extras.get(EXTRA_PREV_PLAN).cloned().unwrap_or_default();
 
@@ -2044,8 +2393,41 @@ fn power_plan_apply() -> Result<Option<(String, String)>, String> {
             HIGH_PERF_GUID.to_string()
         }
     };
-    powercfg(&["-setactive", &new_guid])?;
+    if let Err(e) = powercfg(&["-setactive", &new_guid]) {
+        return Err(plan_not_started(&mut powercfg, &mut b, &prev, first, &e, |b| b.save()));
+    }
     Ok(Some(describe_plans(&prev, &new_guid)))
+}
+
+/// Windows refused to switch to the plan Warden just made. While the plan from
+/// before is still active, nothing changed: Warden's copy and its record go.
+/// Returns the message.
+fn plan_not_started(
+    run: RunPowercfg,
+    b: &mut Backup,
+    prev: &str,
+    first: bool,
+    error: &str,
+    mut save: impl FnMut(&Backup) -> Result<(), String>,
+) -> String {
+    let error = error.trim();
+    if !first || !active_in(run).is_ok_and(|a| a.eq_ignore_ascii_case(prev)) {
+        return format!("{error}. Warden kept its backup, so Revert can put your plan back.");
+    }
+    if let Some(copy) = b.extras.get(EXTRA_CREATED_PLAN).cloned() {
+        if let Err(e) = run(&["-delete", &copy]) {
+            return format!(
+                "{error}. Your power plan is as it was, but Warden's copy couldn't be deleted ({}). Revert will try \
+                 again.",
+                e.trim()
+            );
+        }
+    }
+    b.extras.remove(EXTRA_PREV_PLAN);
+    b.extras.remove(EXTRA_CREATED_PLAN);
+    b.tweaks.remove("power_plan");
+    let _ = save(b);
+    format!("{error}. Your power plan is as it was.")
 }
 
 /// ("Active plan: <name> {guid}", same for the new plan), names from `powercfg /list`.
@@ -2078,7 +2460,7 @@ pub(crate) fn plan_name_from_list(list: &str, guid: &str) -> Option<String> {
 /// the Ultimate Performance plan's name; anything else is left alone.
 fn recover_pending_plan(b: &mut Backup) {
     let Some(before) = b.extras.get(EXTRA_PENDING_PLAN).cloned() else { return };
-    let Ok(list) = powercfg(&["/list"]) else { return };
+    let Ok(list) = plan_list(&mut powercfg) else { return };
     let ultimate_name = ultimate_plan_name();
     if let Some(orphan) = orphan_copy(&before, &list, ultimate_name.as_deref()) {
         if !b.extras.contains_key(EXTRA_CREATED_PLAN) {
@@ -2123,28 +2505,48 @@ pub(crate) fn is_ultimate_copy(list: &str, ultimate_name: Option<&str>, guid: &s
 fn power_plan_revert() -> Result<(), String> {
     let mut b = Backup::load();
     recover_pending_plan(&mut b);
+    power_plan_revert_with(&mut powercfg, &mut b, ultimate_plan_name().as_deref(), |b| b.save())
+}
+
+fn power_plan_revert_with(
+    run: RunPowercfg,
+    b: &mut Backup,
+    ultimate_name: Option<&str>,
+    mut save: impl FnMut(&Backup) -> Result<(), String>,
+) -> Result<(), String> {
     if !b.has("power_plan") && !b.extras.contains_key(EXTRA_PREV_PLAN) {
         return Err("No Warden backup for this tweak (it wasn't changed by Warden)".into());
     }
+    // Without these two answers Warden can't tell a plan that is gone, or one
+    // the user chose since, from one it can't see: nothing is changed.
+    let retry = |e: String| format!("{e}, so nothing was changed. Warden kept its backup: try again in a moment.");
+    let list = plan_list(run).map_err(retry)?;
+    let active = active_in(run).map_err(retry)?;
     let mut errors = Vec::new();
 
     // C3: a plan chosen after Warden's change (in Control Panel or by another
     // program) is kept; only the plan Warden set is switched back.
     let set_by_warden = b.extras.get(EXTRA_CREATED_PLAN).cloned().unwrap_or_else(|| HIGH_PERF_GUID.to_string());
-    let active = active_scheme().ok();
-    let user_chose = active.as_deref().is_some_and(|a| plan_changed_since_write(a, &set_by_warden));
+    let prev = b.extras.get(EXTRA_PREV_PLAN).cloned();
     let mut kept = None;
-    if user_chose {
-        kept = active.clone();
+    let mut fell_back = false;
+    if prev.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&active)) {
+        // Already back (or the change was cut off before it was made).
+    } else if plan_changed_since_write(&active, &set_by_warden) {
+        kept = Some(active);
     } else {
         // Re-activate the previous plan (fall back to Balanced if it vanished).
-        let prev = b.extras.get(EXTRA_PREV_PLAN).cloned();
         let target = match prev {
-            Some(p) if scheme_exists(&p) => p,
-            _ => BALANCED_GUID.to_string(),
+            Some(p) if plan_in(&list, &p) => p,
+            gone => {
+                fell_back = gone.is_some_and(|p| !p.eq_ignore_ascii_case(BALANCED_GUID));
+                BALANCED_GUID.to_string()
+            }
         };
-        if let Err(e) = powercfg(&["-setactive", &target]) {
+        if let Err(e) = run(&["-setactive", &target]) {
             errors.push(e);
+        } else if !active_in(run).is_ok_and(|a| a.eq_ignore_ascii_case(&target)) {
+            errors.push("Windows doesn't report the earlier power plan as active".into());
         }
     }
 
@@ -2154,13 +2556,12 @@ fn power_plan_revert() -> Result<(), String> {
     // (review L1).
     let mut not_deleted = None;
     if let Some(created) = b.extras.get(EXTRA_CREATED_PLAN).cloned() {
-        let still_active = active_scheme().map(|a| a == created).unwrap_or(true);
+        let still_active = active_in(run).map(|a| a.eq_ignore_ascii_case(&created)).unwrap_or(true);
         if still_active {
             errors.push("The power plan Warden created is still active, so it wasn't deleted".into());
-        } else if scheme_exists(&created) {
-            let list = powercfg(&["/list"]).unwrap_or_default();
-            if is_ultimate_copy(&list, ultimate_plan_name().as_deref(), &created) {
-                if let Err(e) = powercfg(&["-delete", &created]) {
+        } else if plan_in(&list, &created) {
+            if is_ultimate_copy(&list, ultimate_name, &created) {
+                if let Err(e) = run(&["-delete", &created]) {
                     errors.push(e);
                 }
             } else {
@@ -2173,14 +2574,21 @@ fn power_plan_revert() -> Result<(), String> {
         b.extras.remove(EXTRA_PREV_PLAN);
         b.extras.remove(EXTRA_CREATED_PLAN);
         b.tweaks.remove("power_plan");
-        b.save()?;
+        save(b)?;
         let mut notes = Vec::new();
         if let Some(k) = kept {
-            let name = plan_name_from_list(&powercfg(&["/list"]).unwrap_or_default(), &k).unwrap_or(k);
+            let name = plan_name_from_list(&list, &k).unwrap_or(k);
             notes.push(format!(
                 "The power plan was changed after Warden's change, so Warden left it as it is: {name}. Warden no \
                  longer manages it."
             ));
+        }
+        if fell_back {
+            notes.push(
+                "The power plan you used before couldn't be found, so Warden switched to Balanced. You can choose \
+                 another one in Power Options."
+                    .into(),
+            );
         }
         if let Some(name) = not_deleted {
             notes.push(format!(
@@ -2409,7 +2817,6 @@ fn query_wddm27_caps() -> Vec<u32> {
 // Backup queries and test helpers (per-game priority lives in crate::priority)
 // ---------------------------------------------------------------------------
 
-/// Does Warden hold a backup for this tweak (i.e. can it be reverted)?
 /// Whether `id` is an adapter setting (Nagle, RSS, EEE, interrupt moderation,
 /// the Wi-Fi power correction),
 /// read only from adapters that are connected now.
@@ -2429,6 +2836,7 @@ pub fn drops_connection(id: &str) -> bool {
 pub const LINK_DROP_NOTE: &str = "The network adapter restarts, so the connection drops for a few seconds. Close any \
                                   game first; Warden can only notice an exclusive full-screen game in front.";
 
+/// Does Warden hold a backup for this tweak (i.e. can it be reverted)?
 pub fn has_backup(id: &str) -> bool {
     let b = Backup::load();
     b.has(id) || (id == "power_plan" && b.extras.contains_key(EXTRA_PREV_PLAN))
@@ -2744,7 +3152,11 @@ mod tests {
             // Recommendations, not changed by Warden.
             let statuses: HashMap<&'static str, Status> = [("game_mode", status)].into_iter().collect();
             let owned = HashSet::new();
-            let rec = recommend_with(tweak, &RecInput { facts: None, statuses: &statuses, warden_owned: &owned }, None);
+            let rec = recommend_with(
+                tweak,
+                &RecInput { facts: None, statuses: &statuses, warden_owned: &owned, elsewhere: &Default::default() },
+                None,
+            );
             assert_eq!(rec.status == RecStatus::AlreadyConfigured, on, "recommendations, {label}");
             if off {
                 assert_eq!(rec.status, RecStatus::Recommended, "recommendations, {label}");
@@ -2775,6 +3187,8 @@ mod tests {
         assert!(n.applies_to.contains("UDP"));
         assert!(n.description.contains("TCP_NODELAY socket option, which this doesn't change"));
         assert!(n.impact.contains("TCP") && n.rationale.contains("UDP"));
+        assert!(n.downsides.contains("On Wi-Fi") && n.downsides.contains("downloads can be slower"));
+        assert!(info(crate::corrections::OFFLOADS).unwrap().downsides.contains("uploads were slow with them on"));
         let th = info("network_throttling").unwrap();
         assert!(th.description.contains("0xFFFFFFFF"));
         assert!(th.downsides.contains("DPC") && th.description.contains("Vista"));
@@ -2801,6 +3215,7 @@ mod tests {
     /// Fake registry: a map, with writes failing for chosen names.
     #[derive(Default)]
     struct FakeReg {
+        key_gone: bool,
         values: std::collections::HashMap<String, RegValue>,
         fail_write: Vec<&'static str>,
         fail_restore: bool,
@@ -2840,6 +3255,9 @@ mod tests {
             }
             Ok(self.values.get(name).cloned())
         }
+        fn key_exists(&mut self, _: &str, _: &str) -> Result<bool, String> {
+            Ok(!self.key_gone)
+        }
     }
 
     const GD: &str = r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers";
@@ -2849,6 +3267,7 @@ mod tests {
     /// record of what Warden wrote.
     fn moved(path: &str, name: &str, original: Option<RegValue>) -> backup::RegEntry {
         backup::RegEntry {
+            device: None,
             root: "HKLM".into(),
             path: path.into(),
             name: name.into(),
@@ -3038,6 +3457,7 @@ mod tests {
         b.tweaks.insert(
             "game_mode".into(),
             vec![backup::RegEntry {
+                device: None,
                 root: "HKCU".into(),
                 path: r"Software\Microsoft\GameBar".into(),
                 name: "AutoGameModeEnabled".into(),
@@ -3274,12 +3694,124 @@ mod tests {
         let created = Backup::load().extras.get(EXTRA_CREATED_PLAN).cloned();
         assert!(created.is_some(), "a copy of Ultimate Performance was made");
         powercfg(&["-setactive", BALANCED_GUID]).unwrap();
-        let e = revert("power_plan").unwrap_err();
-        assert!(e.contains("left it as it is"), "{e}");
+        revert("power_plan").unwrap();
         assert_eq!(active_scheme().unwrap(), BALANCED_GUID, "the user's choice is kept");
-        assert!(!scheme_exists(&created.unwrap()), "Warden's copy is deleted");
+        assert!(!plan_in(&plan_list(&mut powercfg).unwrap(), &created.unwrap()), "Warden's copy is deleted");
         assert!(!has_backup("power_plan"), "no longer managed");
         let _ = powercfg(&["-setactive", &start]);
+    }
+
+    const COPY: &str = "11111111-2222-3333-4444-555555555555";
+    const MINE: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+    /// Windows' power plans in memory. `fail`: commands that fail.
+    struct Plans {
+        active: String,
+        list: Vec<(String, String)>,
+        fail: Vec<&'static str>,
+    }
+
+    impl Plans {
+        /// The user's own plan was active; Warden's copy is now.
+        fn after_warden() -> (Plans, Backup) {
+            let plan = |g: &str, n: &str| (g.to_string(), n.to_string());
+            let list = vec![plan(BALANCED_GUID, "Balanced"), plan(MINE, "Mine"), plan(COPY, "Ultimate Performance")];
+            let mut b = Backup::default();
+            b.extras.insert(EXTRA_PREV_PLAN.into(), MINE.into());
+            b.extras.insert(EXTRA_CREATED_PLAN.into(), COPY.into());
+            b.tweaks.insert("power_plan".into(), vec![]);
+            (Plans { active: COPY.into(), list, fail: vec![] }, b)
+        }
+        fn run(&mut self, args: &[&str]) -> Result<String, String> {
+            if self.fail.contains(&args[0]) {
+                return Err(format!("{}: the RPC server is busy", args[0]));
+            }
+            match args {
+                ["/list"] => Ok(self.list.iter().map(|(g, n)| format!("Power Scheme GUID: {g}  ({n})\n")).collect()),
+                ["/getactivescheme"] => Ok(format!("Power Scheme GUID: {}  (x)\n", self.active)),
+                ["-setactive", g] => {
+                    self.active = g.to_string();
+                    Ok(String::new())
+                }
+                ["-delete", g] => {
+                    self.list.retain(|(x, _)| x != g);
+                    Ok(String::new())
+                }
+                _ => panic!("{args:?}"),
+            }
+        }
+        fn revert(&mut self, b: &mut Backup) -> Result<(), String> {
+            power_plan_revert_with(&mut |a| self.run(a), b, Some("Ultimate Performance"), |_| Ok(()))
+        }
+        fn has_copy(&self) -> bool {
+            self.list.iter().any(|(g, _)| g == COPY)
+        }
+    }
+
+    /// A question Windows can't answer right now never counts as "your plan
+    /// is gone": nothing changes and the record stays for the next try.
+    #[test]
+    fn a_power_plan_undo_keeps_its_record_while_windows_cant_answer() {
+        for failing in ["/list", "/getactivescheme", "-setactive"] {
+            let (mut pc, mut b) = Plans::after_warden();
+            pc.fail = vec![failing];
+            let e = pc.revert(&mut b).unwrap_err();
+            assert_eq!(pc.active, COPY, "{failing}: {e}");
+            assert!(pc.has_copy() && b.has("power_plan") && b.extras.contains_key(EXTRA_PREV_PLAN), "{failing}");
+            pc.fail.clear();
+            pc.revert(&mut b).unwrap();
+            assert!(pc.active == MINE && !pc.has_copy() && !b.has("power_plan"));
+        }
+        // The plan is really gone: Balanced, and the user is told.
+        let (mut pc, mut b) = Plans::after_warden();
+        pc.list.retain(|(g, _)| g != MINE);
+        assert!(pc.revert(&mut b).unwrap_err().contains("switched to Balanced"));
+        assert!(pc.active == BALANCED_GUID && !b.has("power_plan"));
+        // Another plan chosen since stays.
+        let (mut pc, mut b) = Plans::after_warden();
+        pc.active = BALANCED_GUID.into();
+        assert!(pc.revert(&mut b).unwrap_err().contains("left it as it is: Balanced"));
+        assert!(pc.active == BALANCED_GUID && !pc.has_copy());
+    }
+
+    /// Windows refuses to start the new plan: its copy and record go, unless
+    /// something isn't as it was.
+    #[test]
+    fn a_power_plan_that_cant_be_started_leaves_nothing_behind() {
+        let start = |pc: &mut Plans, b: &mut Backup, first| {
+            plan_not_started(&mut |a| pc.run(a), b, MINE, first, "refused\r\n", |_| Ok(()))
+        };
+        let (mut pc, mut b) = Plans::after_warden();
+        pc.active = MINE.into();
+        assert_eq!(start(&mut pc, &mut b, true), "refused. Your power plan is as it was.");
+        assert!(!pc.has_copy() && !b.has("power_plan") && b.extras.is_empty());
+        for (active, first, fail) in [(MINE, false, None), (COPY, true, None), (MINE, true, Some("-delete"))] {
+            let (mut pc, mut b) = Plans::after_warden();
+            pc.active = active.into();
+            pc.fail.extend(fail);
+            let e = start(&mut pc, &mut b, first);
+            assert!(e.contains("Revert") && b.has("power_plan") && pc.has_copy(), "{e}");
+        }
+    }
+
+    /// The PC lost power around a write. Before it: nothing to undo. After it:
+    /// the original goes back, but never over a value chosen since.
+    #[test]
+    fn a_change_cut_off_around_its_write_is_undone_correctly() {
+        const ID: &str = "hags";
+        let targets = [t("HKLM", GD, "HwSchMode", RegValue::Dword(2))];
+        for (now, back) in [(1, 1), (2, 1), (3, 3)] {
+            let mut reg = FakeReg::default();
+            reg.values.insert("HwSchMode".into(), RegValue::Dword(1));
+            let mut b = Backup::default();
+            record_originals(&mut b, &mut reg, ID, &targets).unwrap();
+            b.note_planned(ID, &[("HKLM", GD, "HwSchMode", &targets[0].value)]);
+            reg.values.insert("HwSchMode".into(), RegValue::Dword(now));
+            let r = revert_registry_records(&mut b, &mut reg, ID);
+            assert_eq!(r.is_err(), now == 3, "{r:?}");
+            assert_eq!(reg.values["HwSchMode"], RegValue::Dword(back));
+            assert!(!b.has(ID));
+        }
     }
 
     #[test]
@@ -3327,6 +3859,7 @@ mod tests {
             t("HKCU", r"Software\X\GameDVR", "AppCaptureEnabled", RegValue::Dword(0)),
         ];
         let backed = vec![backup::RegEntry {
+            device: None,
             root: "HKCU".into(),
             path: r"System\GameConfigStore".into(),
             name: "GameDVR_Enabled".into(),
@@ -3345,6 +3878,7 @@ mod tests {
         let backed: Vec<backup::RegEntry> = nagle
             .iter()
             .map(|t| backup::RegEntry {
+                device: None,
                 root: t.root.into(),
                 path: t.path.clone(),
                 name: t.name.into(),
@@ -3382,6 +3916,14 @@ mod tests {
         assert_eq!(windowed_status_from(None), Status::WindowsDefault);
         assert_eq!(windowed_status_from(Some("VRROptimizeEnable=0;")), Status::WindowsDefault);
         assert_eq!(windowed_status_from(Some("SwapEffectUpgradeEnable=1;")), Status::Applied);
+        // Windows 10 and Windows 11 21H2 don't have the setting.
+        for build in [19045, 22000] {
+            assert_eq!(windowed_on_build(Status::WindowsDefault, Some(build)), Status::Unsupported);
+            assert_eq!(windowed_on_build(Status::NotApplied, Some(build)), Status::Unsupported);
+            assert_eq!(windowed_on_build(Status::Applied, Some(build)), Status::Applied, "can still be undone");
+        }
+        assert_eq!(windowed_on_build(Status::WindowsDefault, Some(22621)), Status::WindowsDefault);
+        assert_eq!(windowed_on_build(Status::WindowsDefault, None), Status::WindowsDefault);
         assert_eq!(windowed_status_from(Some("SwapEffectUpgradeEnable=0;")), Status::NotApplied);
     }
 
@@ -3435,7 +3977,7 @@ mod tests {
     /// Fake registry keyed by path and name (FakeReg keys by name only, and
     /// these tests need one value per adapter).
     #[derive(Default)]
-    struct PathReg(std::collections::HashMap<(String, String), RegValue>);
+    struct PathReg(std::collections::HashMap<(String, String), RegValue>, /** Adapters can't be listed. */ bool);
 
     impl RegWrite for PathReg {
         fn write(&mut self, _: &str, path: &str, name: &str, value: &RegValue) -> Result<(), String> {
@@ -3452,6 +3994,167 @@ mod tests {
         fn read(&mut self, _: &str, path: &str, name: &str) -> Result<Option<RegValue>, String> {
             Ok(self.0.get(&(path.to_lowercase(), name.to_string())).cloned())
         }
+        fn key_exists(&mut self, _: &str, path: &str) -> Result<bool, String> {
+            Ok(self.0.keys().any(|(p, _)| *p == path.to_lowercase()))
+        }
+        fn adapter_key(&mut self, id: &str) -> Result<Option<String>, String> {
+            if self.1 {
+                return Err("access denied".into());
+            }
+            let own = RegValue::Sz(id.into());
+            Ok(self.0.iter().find(|((_, n), v)| n == "NetCfgInstanceId" && **v == own).map(|((p, _), _)| p.clone()))
+        }
+    }
+
+    /// Windows gave the adapters' driver keys other numbers (here: swapped):
+    /// each one's own original goes back to it, and no new one is recorded.
+    #[test]
+    fn a_driver_setting_follows_its_adapter_to_another_number() {
+        const ID: &str = "nic_eee_off";
+        let sz = |s: &str| RegValue::Sz(s.into());
+        let key = |n: &str| format!(r"{}\{n}", crate::hw::NET_CLASS);
+        let (a, b_key) = (key("0007"), key("0012"));
+        let targets = [t("HKLM", &a, "*EEE", sz("0")), t("HKLM", &b_key, "*EEE", sz("0"))];
+        let mut reg = PathReg::default();
+        let mut put = |path: &str, adapter: &str, eee: &str| {
+            reg.write("HKLM", path, "NetCfgInstanceId", &sz(adapter)).unwrap();
+            reg.write("HKLM", path, "*EEE", &sz(eee)).unwrap();
+            reg = PathReg(std::mem::take(&mut reg.0), false);
+        };
+        put(&a, ETH, "1");
+        put(&b_key, WIFI, "3");
+        let mut b = Backup::default();
+        record_originals(&mut b, &mut reg, ID, &targets).unwrap();
+        let w = sz("0");
+        b.note_written(ID, &[("HKLM", a.as_str(), "*EEE", &w), ("HKLM", b_key.as_str(), "*EEE", &w)]);
+        for (path, adapter) in [(&a, WIFI), (&b_key, ETH)] {
+            reg.write("HKLM", path, "NetCfgInstanceId", &sz(adapter)).unwrap();
+            reg.write("HKLM", path, "*EEE", &w).unwrap();
+        }
+        // Applied again: the same two records, at the new numbers.
+        record_originals(&mut b, &mut reg, ID, &targets).unwrap();
+        assert_eq!(b.tweaks[ID].len(), 2);
+        // Windows can't say where they are now: nothing changes, both stay.
+        for e in b.tweaks.get_mut(ID).unwrap() {
+            e.path = key("0020");
+        }
+        reg.1 = true;
+        assert!(revert_registry_records(&mut b, &mut reg, ID).unwrap_err().contains("nothing was changed"));
+        assert!(record_originals(&mut b, &mut reg, ID, &targets).is_err());
+        assert_eq!((b.tweaks[ID].len(), reg.read("HKLM", &a, "*EEE").unwrap()), (2, Some(sz("0"))));
+        reg.1 = false;
+        revert_registry_records(&mut b, &mut reg, ID).unwrap();
+        assert_eq!(reg.read("HKLM", &a, "*EEE").unwrap(), Some(sz("3")));
+        assert_eq!(reg.read("HKLM", &b_key, "*EEE").unwrap(), Some(sz("1")));
+
+        // A record of Warden 0.9.0 (no adapter noted) gets it at the next
+        // change, only while the value is still Warden's.
+        for (now, noted) in [("0", Some(WIFI)), ("2", None)] {
+            let mut b = Backup::default();
+            record_originals(&mut b, &mut reg, ID, &targets[..1]).unwrap();
+            b.note_written(ID, &[("HKLM", a.as_str(), "*EEE", &w)]);
+            b.tweaks.get_mut(ID).unwrap()[0].device = None;
+            reg.write("HKLM", &a, "*EEE", &sz(now)).unwrap();
+            let mut updated = b.clone();
+            record_originals(&mut b, &mut reg, ID, &targets[..1]).unwrap();
+            assert_eq!(b.tweaks[ID][0].device.as_deref(), noted);
+            // The update to this version notes it as well.
+            assert_eq!(note_adapters(&mut updated, &mut reg), noted.is_some());
+            assert_eq!(updated.tweaks[ID][0].device.as_deref(), noted);
+        }
+    }
+
+    /// A network adapter's driver settings belong to that adapter: its key
+    /// number (`0007`) can be given to another one later.
+    #[test]
+    fn a_driver_setting_is_only_put_back_on_its_own_adapter() {
+        const ID: &str = "nic_eee_off";
+        let key = format!(r"{}\0007", crate::hw::NET_CLASS);
+        let sz = |s: &str| RegValue::Sz(s.into());
+        let target = [t("HKLM", &key, "*EEE", sz("0"))];
+        let applied = |reg: &mut PathReg, b: &mut Backup| {
+            record_originals(b, reg, ID, &target).unwrap();
+            reg.write("HKLM", &key, "*EEE", &sz("0")).unwrap();
+            b.note_written(ID, &[("HKLM", key.as_str(), "*EEE", &sz("0"))]);
+        };
+        let now = |reg: &mut PathReg| reg.read("HKLM", &key, "*EEE").unwrap();
+
+        // The same adapter: put back.
+        let (mut reg, mut b) = (PathReg::default(), Backup::default());
+        reg.write("HKLM", &key, "NetCfgInstanceId", &sz(ETH)).unwrap();
+        reg.write("HKLM", &key, "*EEE", &sz("1")).unwrap();
+        applied(&mut reg, &mut b);
+        assert_eq!(b.tweaks[ID][0].device.as_deref(), Some(ETH));
+        assert!(serde_json::to_string(&b).unwrap().contains(ETH), "the adapter is saved with the record");
+        let mut same = b.clone();
+        revert_registry_records(&mut same, &mut reg, ID).unwrap();
+        assert_eq!(now(&mut reg), Some(sz("1")));
+
+        // Another adapter has the number now, with the same value: left alone.
+        reg.write("HKLM", &key, "*EEE", &sz("0")).unwrap();
+        reg.write("HKLM", &key, "NetCfgInstanceId", &sz(WIFI)).unwrap();
+        let mut other = b.clone();
+        let e = revert_registry_records(&mut other, &mut reg, ID).unwrap_err();
+        assert!(e.contains("removed or replaced"), "{e}");
+        assert_eq!(now(&mut reg), Some(sz("0")), "the other adapter's own setting stays");
+        assert!(!other.has(ID), "nothing left to undo");
+        // Turning it on there records that adapter's own original.
+        reg.write("HKLM", &key, "*EEE", &sz("3")).unwrap();
+        applied(&mut reg, &mut b);
+        assert_eq!(b.tweaks[ID].len(), 1);
+        assert_eq!((b.tweaks[ID][0].device.as_deref(), &b.tweaks[ID][0].original), (Some(WIFI), &Some(sz("3"))));
+
+        // The key is gone: nothing is recreated, also for records without an adapter id.
+        for device in [Some(WIFI.to_string()), None] {
+            let mut empty = PathReg::default();
+            let mut b = b.clone();
+            b.tweaks.get_mut(ID).unwrap()[0].device = device;
+            let e = revert_registry_records(&mut b, &mut empty, ID).unwrap_err();
+            assert!(e.contains("removed or replaced"), "{e}");
+            assert!(empty.0.is_empty() && !b.has(ID));
+        }
+    }
+
+    /// A service Warden changed was removed since (a Windows update, an
+    /// uninstall): the undo says so, writes nothing and lets go of the record.
+    #[test]
+    fn undo_of_a_removed_service_finishes() {
+        let (id, name) = crate::debloat::CATALOGUE
+            .iter()
+            .find_map(|i| match i.kind {
+                crate::debloat::Kind::Service { names, .. } => Some((i.id, names[0])),
+                _ => None,
+            })
+            .unwrap();
+        let path = format!(r"SYSTEM\CurrentControlSet\Services\{name}");
+        let mut b = Backup::default();
+        let mut e = moved(&path, "Start", Some(RegValue::Dword(2)));
+        e.written = Some(RegValue::Dword(4));
+        e.origin = Some(backup::Origin::Current);
+        b.tweaks.insert(id.into(), vec![e.clone()]);
+        let mut gone = FakeReg { key_gone: true, ..Default::default() };
+        let r = revert_registry_records(&mut b, &mut gone, id).unwrap_err();
+        assert!(r.contains("no longer on this PC"), "{r}");
+        assert!(gone.log.is_empty() && !b.has(id));
+        // Still there: put back, whether or not this PC lists it now.
+        b.tweaks.insert(id.into(), vec![e]);
+        let mut reg = FakeReg::default();
+        reg.values.insert("Start".into(), RegValue::Dword(4));
+        revert_registry_records(&mut b, &mut reg, id).unwrap();
+        assert_eq!(reg.values.get("Start"), Some(&RegValue::Dword(2)));
+        // The helper undoes it without asking this PC's service list, and
+        // still refuses everything per-user.
+        assert!(!revert_touches_user_hive(id));
+        for id in ["nagle_off", "nic_rss_on", "nic_eee_off", "nic_im_off", "hags"] {
+            assert!(!revert_touches_user_hive(id), "{id}");
+        }
+        for id in ["game_mode", "windowed_opt", r"gpu_pref:C:\x.exe"] {
+            assert!(revert_touches_user_hive(id), "{id}");
+        }
+        // Only the service's own start type.
+        assert!(!restore_target_allowed(id, "HKLM", &path, "ImagePath"));
+        assert!(!restore_target_allowed(id, "HKCU", &path, "Start"));
+        assert!(!restore_target_allowed(id, "HKLM", r"SYSTEM\CurrentControlSet\Services\WinDefend", "Start"));
     }
 
     impl PathReg {
@@ -3483,6 +4186,68 @@ mod tests {
         assert_eq!(nagle(&mut reg, &[], &[]), Status::Unknown, "no adapter at all, no backup: as before");
     }
 
+    /// Applied on Wi-Fi, now on a cable: the switch shows it off, but nothing
+    /// undid Warden's change.
+    #[test]
+    fn a_change_is_judged_on_the_adapter_it_was_made_on() {
+        let entry = |path: String, name: &str, device: Option<&str>| backup::RegEntry {
+            device: device.map(String::from),
+            root: "HKLM".into(),
+            path,
+            name: name.into(),
+            original: None,
+            written: None,
+            origin: None,
+        };
+        let one = RegValue::Dword(1);
+        let class = |n: &str| format!(r"{}\{n}", crate::hw::NET_CLASS);
+        let mut reg = PathReg::default();
+        for (n, id) in [("0001", ETH), ("0002", WIFI), ("0003", HOTSPOT)] {
+            reg.write("HKLM", &class(n), "NetCfgInstanceId", &RegValue::Sz(id.into())).unwrap();
+        }
+        reg.write("HKLM", &if_path(WIFI), "TcpAckFrequency", &one).unwrap();
+        let mut b = Backup::default();
+        b.tweaks.insert("nagle_off".into(), vec![entry(if_path(WIFI), "TcpAckFrequency", None)]);
+        let now = nagle(&mut reg, &[ETH], &[WIFI]);
+        assert_eq!(now, Status::NotApplied);
+        let other = (Status::Applied, Some(Elsewhere::OtherAdapter));
+        assert_eq!(recorded_adapters(&b, &mut reg, "nagle_off", now), other);
+        // Both connected.
+        let now = nagle(&mut reg, &[ETH, WIFI], &[WIFI]);
+        assert_eq!(now, Status::Partial);
+        let some = (Status::Applied, Some(Elsewhere::NotEveryAdapter));
+        assert_eq!(recorded_adapters(&b, &mut reg, "nagle_off", now), some);
+        // Undone on the adapter itself: a real change.
+        reg.write("HKLM", &if_path(WIFI), "TcpAckFrequency", &RegValue::Dword(2)).unwrap();
+        assert_eq!(recorded_adapters(&b, &mut reg, "nagle_off", Status::NotApplied), (Status::NotApplied, None));
+        // A second changed adapter still has it.
+        reg.write("HKLM", &if_path(HOTSPOT), "TcpAckFrequency", &one).unwrap();
+        b.tweaks.get_mut("nagle_off").unwrap().push(entry(if_path(HOTSPOT), "TcpAckFrequency", None));
+        assert_eq!(recorded_adapters(&b, &mut reg, "nagle_off", Status::NotApplied), (Status::Partial, None));
+        // Neither adapter is in the PC any more.
+        let mut empty = PathReg::default();
+        let gone = (Status::Unsupported, Some(Elsewhere::AdapterGone));
+        assert_eq!(recorded_adapters(&b, &mut empty, "nagle_off", Status::NotApplied), gone);
+        // Reinstalled: the old TCP/IP key and Warden's value in it stay behind.
+        empty.write("HKLM", &if_path(WIFI), "TcpAckFrequency", &one).unwrap();
+        assert_eq!(recorded_adapters(&b, &mut empty, "nagle_off", Status::NotApplied), gone);
+
+        // A driver keyword follows its adapter to another key number; the
+        // adapter that took the old number isn't mistaken for it.
+        let sz = |s: &str| RegValue::Sz(s.into());
+        let mut reg = PathReg::default();
+        for (n, id, eee) in [("0007", ETH, "1"), ("0012", WIFI, "0")] {
+            reg.write("HKLM", &class(n), "NetCfgInstanceId", &sz(id)).unwrap();
+            reg.write("HKLM", &class(n), "*EEE", &sz(eee)).unwrap();
+        }
+        b.tweaks.insert("nic_eee_off".into(), vec![entry(class("0007"), "*EEE", Some(WIFI))]);
+        assert_eq!(recorded_adapters(&b, &mut reg, "nic_eee_off", Status::NotApplied), other);
+        b.tweaks.insert("nic_eee_off".into(), vec![entry(class("0007"), "*EEE", Some(HOTSPOT))]);
+        assert_eq!(recorded_adapters(&b, &mut reg, "nic_eee_off", Status::NotApplied), gone);
+        // Not a per-adapter setting: as it was.
+        assert_eq!(recorded_adapters(&b, &mut reg, "game_mode", Status::NotApplied), (Status::NotApplied, None));
+    }
+
     /// Warden changed Ethernet and Wi-Fi; Wi-Fi disconnects. The status stays
     /// Applied (judged over Ethernet), the backup still holds Wi-Fi, and Revert
     /// restores both: Revert never looks at link state.
@@ -3490,6 +4255,7 @@ mod tests {
     fn a_changed_adapter_that_disconnects_is_not_partial_and_is_reverted() {
         let mut reg = PathReg::default();
         let entry = |guid: &str| backup::RegEntry {
+            device: None,
             root: "HKLM".into(),
             path: if_path(guid),
             name: "TcpAckFrequency".into(),
@@ -3564,6 +4330,13 @@ mod tests {
             assert!(info(t.id).is_some());
             assert!(retired_info(t.id).is_none(), "{} is both active and retired", t.id);
         }
+        // RSS is left alone on Wi-Fi, except where Warden already changed it
+        // (it must stay visible and undoable).
+        assert!(!nic_in_scope("*RSS", true, false, false));
+        assert!(nic_in_scope("*RSS", true, false, true));
+        assert!(nic_in_scope("*RSS", false, false, false));
+        assert!(!nic_in_scope("*RSS", false, true, false), "a driver that ships with it off is left alone");
+        assert!(nic_in_scope("*InterruptModeration", true, true, false));
         for id in ["nic_rss_on", "nic_eee_off", "nic_im_off"] {
             let t = info(id).unwrap();
             assert!(t.needs_admin && t.needs_reboot, "{id}: driver keys are HKLM and read at adapter start");
@@ -3577,6 +4350,7 @@ mod tests {
     fn nagle_legacy_tcpnodelay_backup_restores_exactly() {
         let path = format!(r"{TCPIP_INTERFACES}\{{0a1b2c3d-0000-1111-2222-333344445555}}");
         let entry = |name: &str, original: Option<RegValue>| backup::RegEntry {
+            device: None,
             root: "HKLM".into(),
             path: path.clone(),
             name: name.into(),
@@ -3647,6 +4421,7 @@ mod tests {
         let _scratch = util::scratch_data_dir("dvr-legacy");
         let mut b = Backup::default();
         let e = |path: &str, name: &str, original: Option<RegValue>| backup::RegEntry {
+            device: None,
             root: "HKCU".into(),
             path: path.into(),
             name: name.into(),
@@ -3679,6 +4454,7 @@ mod tests {
     fn game_dvr_apply_over_a_07_backup_reads_applied_and_keeps_the_originals() {
         let _scratch = util::scratch_data_dir("dvr-l5");
         let e = |path: &str, name: &str, original: Option<RegValue>| backup::RegEntry {
+            device: None,
             root: "HKCU".into(),
             path: path.into(),
             name: name.into(),
@@ -3777,9 +4553,10 @@ mod tests {
     fn wifi_correction_needs_a_wifi_adapter_unless_warden_changed_it() {
         assert_eq!(wifi_gate(Ok(false), false), Some(Status::Unsupported));
         // Modern Standby: Balanced-based plans only, but Warden's own change stays revertable.
-        assert_eq!(power_plan_gate(true, false), Some(Status::Unsupported));
-        assert_eq!(power_plan_gate(true, true), None);
-        assert_eq!(power_plan_gate(false, false), None);
+        assert_eq!(power_plan_refusal(true, false), Some(MODERN_STANDBY_PLAN));
+        assert_eq!(power_plan_refusal(false, true), Some(X3D_PLAN));
+        assert_eq!(power_plan_refusal(false, false), None);
+        assert_eq!(power_plan_gate(true), None);
         assert_eq!(wifi_gate(Ok(true), false), None);
         assert_eq!(wifi_gate(Err("x".into()), false), Some(Status::Unknown));
         assert_eq!(wifi_gate(Ok(false), true), None, "Warden's change stays revertable");

@@ -33,8 +33,11 @@ pub fn signal_from_rssi(rssi_dbm: i32) -> u32 {
 }
 
 impl Wifi {
+    /// The band the channel number belongs to. 6 GHz counts its channels from 1
+    /// again (1, 5, 9, 13, ...), so those numbers don't tell the two apart.
     pub fn band(&self) -> Option<&'static str> {
         match self.channel? {
+            1 | 5 | 9 | 13 => Some("2.4 GHz, or 6 GHz on a Wi-Fi 6E/7 router"),
             1..=14 => Some("2.4 GHz"),
             32..=177 => Some("5 GHz or 6 GHz"),
             _ => None,
@@ -53,6 +56,9 @@ pub struct NetLink {
     pub packets: u64,
     pub errors: u64,
     pub wifi: Option<Wifi>,
+    /// The wired link is slower than before Warden changed this adapter: the
+    /// speed it had, and when that was (Unix seconds).
+    pub slower_since: Option<(u64, u64)>,
 }
 
 /// The fastest Ethernet speed an adapter supports, from its name. Only names
@@ -73,8 +79,7 @@ pub fn rated_mbps(description: &str) -> Option<u64> {
     } else if d.contains("gigabit")
         || d.contains("gbe")
         || d.contains("1gbe")
-        || d.contains("i219")
-        || d.contains("i211")
+        || ["i210", "i211", "i217", "i218", "i219"].iter().any(|n| d.contains(n))
     {
         Some(1_000)
     } else {
@@ -208,21 +213,7 @@ pub fn connected_interface_guids() -> Result<Vec<String>, String> {
         // SAFETY: i < n.
         let row = unsafe { &*rows.add(i) };
         if row.OperStatus == IF_OPER_STATUS_UP {
-            let g = row.InterfaceGuid;
-            out.push(format!(
-                "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-                g.data1,
-                g.data2,
-                g.data3,
-                g.data4[0],
-                g.data4[1],
-                g.data4[2],
-                g.data4[3],
-                g.data4[4],
-                g.data4[5],
-                g.data4[6],
-                g.data4[7]
-            ));
+            out.push(guid_text(&row.InterfaceGuid));
         }
     }
     // SAFETY: table from GetIfTable2.
@@ -230,14 +221,27 @@ pub fn connected_interface_guids() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// The id ("{GUID}", upper case) of the wired adapter that carries the
-/// internet connection: the same link `read` marks primary, a hardware
-/// Ethernet interface. None when the internet goes over anything else (Wi-Fi,
-/// a VPN or virtual switch) or there is no route.
-pub fn internet_wired_guid() -> Result<Option<String>, String> {
+pub fn speed_text(bps: u64) -> String {
+    match bps {
+        b if b >= 1_000_000_000 => format!("{} Gbps", (b as f64 / 1e9 * 10.0).round() / 10.0),
+        b => format!("{} Mbps", b / 1_000_000),
+    }
+}
+
+fn guid_text(g: &windows_sys::core::GUID) -> String {
+    let d = g.data4;
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        g.data1, g.data2, g.data3, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+    )
+}
+
+/// The first hardware Ethernet adapter `f` gives an answer for.
+fn find_wired<T>(
+    f: impl Fn(&windows_sys::Win32::NetworkManagement::IpHelper::MIB_IF_ROW2) -> Option<T>,
+) -> Result<Option<T>, String> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
     const ETHERNET: u32 = 6;
-    let Some(primary) = primary_index() else { return Ok(None) };
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     // SAFETY: out pointer; freed with FreeMibTable.
     let r = unsafe { GetIfTable2(&mut table) };
@@ -252,28 +256,38 @@ pub fn internet_wired_guid() -> Result<Option<String>, String> {
         // SAFETY: i < n.
         let row = unsafe { &*rows.add(i) };
         let hardware = row.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
-        if row.InterfaceIndex == primary && hardware && row.Type == ETHERNET {
-            let g = row.InterfaceGuid;
-            out = Some(format!(
-                "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-                g.data1,
-                g.data2,
-                g.data3,
-                g.data4[0],
-                g.data4[1],
-                g.data4[2],
-                g.data4[3],
-                g.data4[4],
-                g.data4[5],
-                g.data4[6],
-                g.data4[7]
-            ));
-            break;
+        if hardware && row.Type == ETHERNET {
+            out = f(row);
+            if out.is_some() {
+                break;
+            }
         }
     }
     // SAFETY: table from GetIfTable2.
     unsafe { FreeMibTable(table as *const _) };
     Ok(out)
+}
+
+/// The link speed (bits per second) of the hardware Ethernet adapter with this
+/// id. None when it has no link now, or Windows doesn't list it (turned off or
+/// restarting).
+pub fn wired_link_speed(guid: &str) -> Result<Option<u64>, String> {
+    use windows_sys::Win32::NetworkManagement::Ndis::MediaConnectStateConnected;
+    find_wired(|row| {
+        let speed = row.ReceiveLinkSpeed.max(row.TransmitLinkSpeed);
+        // Windows reports all ones when the driver doesn't know the speed.
+        let known = row.MediaConnectState == MediaConnectStateConnected && speed > 0 && speed != u64::MAX;
+        (known && guid_text(&row.InterfaceGuid).eq_ignore_ascii_case(guid)).then_some(speed)
+    })
+}
+
+/// The id ("{GUID}", upper case) of the wired adapter that carries the
+/// internet connection: the same link `read` marks primary, a hardware
+/// Ethernet interface. None when the internet goes over anything else (Wi-Fi,
+/// a VPN or virtual switch) or there is no route.
+pub fn internet_wired_guid() -> Result<Option<String>, String> {
+    let Some(primary) = primary_index() else { return Ok(None) };
+    find_wired(|row| (row.InterfaceIndex == primary).then(|| guid_text(&row.InterfaceGuid)))
 }
 
 /// Physical Ethernet and Wi-Fi adapters.
@@ -304,12 +318,16 @@ pub fn read() -> Result<Vec<NetLink>, String> {
         let description = String::from_utf16_lossy(&row.Description).trim_end_matches('\0').trim().to_string();
         let wireless = row.Type == WIFI;
         let connected = row.MediaConnectState == MediaConnectStateConnected;
+        let speed_bps = row.ReceiveLinkSpeed.max(row.TransmitLinkSpeed);
         out.push(NetLink {
             description,
             wireless,
             connected,
             primary: Some(row.InterfaceIndex) == primary,
-            speed_bps: row.ReceiveLinkSpeed.max(row.TransmitLinkSpeed),
+            speed_bps,
+            slower_since: (connected && !wireless)
+                .then(|| crate::link_speed::slower_since(&guid_text(&row.InterfaceGuid), speed_bps))
+                .flatten(),
             packets: row.InUcastPkts + row.InNUcastPkts + row.OutUcastPkts + row.OutNUcastPkts,
             errors: row.InErrors + row.OutErrors,
             wifi: None,
@@ -335,6 +353,7 @@ mod tests {
         assert_eq!(rated_mbps("Intel(R) Ethernet Controller I226-V"), Some(2500));
         assert_eq!(rated_mbps("Intel(R) Ethernet Connection (17) I219-V"), Some(1000));
         assert_eq!(rated_mbps("Realtek PCIe GbE Family Controller"), Some(1000));
+        assert_eq!(rated_mbps("Intel(R) Ethernet Connection I217-LM"), Some(1000));
         assert_eq!(rated_mbps("Marvell AQtion 10Gbit Network Adapter"), Some(10_000));
         assert_eq!(rated_mbps("Some Network Adapter"), None, "not stated");
         assert_eq!(rated_mbps("Killer E3100G 2.5 Gigabit Ethernet Controller"), Some(2500));

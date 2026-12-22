@@ -8,6 +8,7 @@ use super::super::widgets::{self, card, card_title, Tone};
 use super::super::WardenApp;
 use super::system::{prop_row, row_rule};
 use crate::bios_guide::{self, Advice, Class, Evidence, OemVerified, Status, Verified};
+use crate::firmware::FirmwareType;
 
 const ADVICE_ONLY: &str = "Warden never changes BIOS settings and never updates firmware. This page explains \
                            settings for the hardware Windows reports; you decide, and you make any change yourself \
@@ -17,6 +18,17 @@ const ADVICE_ONLY: &str = "Warden never changes BIOS settings and never updates 
 const WINDOWS_ROUTE: &str = "Settings > System > Recovery > Advanced startup > Restart now, then \
                              Troubleshoot > Advanced options > UEFI Firmware Settings > Restart. Save your work \
                              first.";
+
+/// Windows offers UEFI Firmware Settings only when it started in UEFI mode.
+const LEGACY_ROUTE: &str = "Windows started in legacy (CSM) mode, so its Advanced startup menu may not offer UEFI \
+                            Firmware Settings. Restart and press the start-up key instead.";
+
+fn windows_route(firmware: Option<FirmwareType>) -> &'static str {
+    match firmware {
+        Some(FirmwareType::Bios) => LEGACY_ROUTE,
+        _ => WINDOWS_ROUTE,
+    }
+}
 
 impl WardenApp {
     pub(in crate::ui) fn page_bios_guide(&mut self, ui: &mut Ui) {
@@ -141,7 +153,7 @@ impl WardenApp {
             card_title(ui, &t, "Getting into the BIOS and back to safe settings");
             let manual = widgets::prop_group(ui, &t, |ui| {
                 let first = &mut true;
-                row(ui, first, "From Windows", WINDOWS_ROUTE);
+                row(ui, first, "From Windows", windows_route(input.firmware));
                 match guide.keys {
                     Some(k) => {
                         row(ui, first, "At start-up", &k.enter);
@@ -337,6 +349,11 @@ fn advice_card(ui: &mut Ui, t: &Theme, a: &Advice, vendor: Option<&str>, n: usiz
                     ("Keep the default when", &s.leave_default),
                     ("Checking it", &s.check),
                 ] {
+                    // "No need to update" doesn't fit a PC Warden just told to.
+                    let suggested = matches!(a.status, bios_guide::Status::Suggested(_));
+                    if s.id == "bios_update" && suggested && std::ptr::eq(text, &s.leave_default) {
+                        continue;
+                    }
                     widgets::labelled_line(ui, t, label, text);
                 }
                 ui.add_space(4.0);
@@ -385,4 +402,17 @@ fn advice_card(ui: &mut Ui, t: &Theme, a: &Advice, vendor: Option<&str>, n: usiz
                 }
             });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_boot_is_sent_to_the_start_up_key() {
+        assert!(windows_route(Some(FirmwareType::Bios)).contains("start-up key"));
+        assert!(!windows_route(Some(FirmwareType::Bios)).contains("Troubleshoot"));
+        assert_eq!(windows_route(Some(FirmwareType::Uefi)), WINDOWS_ROUTE);
+        assert_eq!(windows_route(None), WINDOWS_ROUTE);
+    }
 }

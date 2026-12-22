@@ -15,6 +15,7 @@ use eframe::egui::{RichText, Ui};
 use super::super::widgets::{self, card, card_title, header_row, primary_button, secondary_button, Tone};
 use super::super::WardenApp;
 use crate::bench::presentmon::{self, Found};
+use crate::util::lock;
 
 const RECORD_LATER: &str = "Coming in a later build, pending anti-cheat testing.";
 
@@ -32,10 +33,6 @@ struct Slot {
 pub(in crate::ui) struct AutoState {
     requested: bool,
     slot: Arc<Mutex<Slot>>,
-}
-
-fn lock(m: &Mutex<Slot>) -> std::sync::MutexGuard<'_, Slot> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 impl WardenApp {

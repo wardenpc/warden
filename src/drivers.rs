@@ -46,7 +46,7 @@ impl DriverStatus {
     pub fn meaning(self) -> &'static str {
         match self {
             DriverStatus::CriticalAttention => "An important device, such as the graphics card or network adapter, reports a problem or has no proper driver.",
-            DriverStatus::WorthReviewing => "Not urgent. Windows reports a problem with a less important device, or the device is turned off.",
+            DriverStatus::WorthReviewing => "Not urgent. A less important device reports a problem, it usually clears with a restart, or the device is turned off.",
             DriverStatus::NoActionNeeded => "No device errors and no known problems with this driver.",
             DriverStatus::Unknown => "Windows didn't report enough to check this device.",
         }
@@ -87,6 +87,9 @@ pub struct ProblemDevice {
     pub config_manager_error_code: u32,
     #[serde(default, rename = "DeviceID")]
     pub device_id: Option<String>,
+    /// The driver service, e.g. "usbaudio".
+    #[serde(default)]
+    pub service: Option<String>,
 }
 
 /// An official advisory: a driver below `fixed_in` (manufacturer numbering)
@@ -118,6 +121,8 @@ pub struct Assessment {
     pub reasoning: Vec<String>,
     /// Where to read more / get drivers (manufacturer pages only).
     pub source: Option<&'static str>,
+    /// What to do about the problem Windows reports for this device.
+    pub advice: Option<&'static str>,
     /// Windows reports the device as disabled (code 22): usually a deliberate choice.
     pub disabled: bool,
 }
@@ -152,7 +157,8 @@ fn read_problem_devices_now() -> Result<Vec<ProblemDevice>, String> {
         CM_GETIDLIST_FILTER_PRESENT, CM_LOCATE_DEVNODE_NORMAL, CR_BUFFER_SMALL, DN_HAS_PROBLEM,
     };
     use windows_sys::Win32::Devices::Properties::{
-        DEVPKEY_Device_Class, DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPKEY_NAME,
+        DEVPKEY_Device_Class, DEVPKEY_Device_DeviceDesc, DEVPKEY_Device_FriendlyName, DEVPKEY_Device_Service,
+        DEVPKEY_NAME,
     };
 
     // The list can grow between the size and list calls (a device plugged
@@ -210,6 +216,7 @@ fn read_problem_devices_now() -> Result<Vec<ProblemDevice>, String> {
             pnp_class: devnode_string(dn, &DEVPKEY_Device_Class),
             config_manager_error_code: problem,
             device_id: Some(String::from_utf16_lossy(id)),
+            service: devnode_string(dn, &DEVPKEY_Device_Service),
         });
     }
     Ok(out)
@@ -246,6 +253,9 @@ pub fn collect(facts: &HwFacts, inventory: &crate::sysinfo::SystemInfo) -> Drive
     };
     errors.extend(facts.errors.iter().cloned());
     let mut items = assess(facts, inventory, &problems, problems_read, ADVISORIES);
+    if let Some(build) = inventory.os_build.as_deref() {
+        explain_usb_audio(&mut items, &problems, build, crate::debloat::probe::read_edition().as_deref());
+    }
     crate::driver_history::annotate(&mut items);
     DriverReport { items, problems_read, errors }
 }
@@ -273,11 +283,120 @@ fn code_meaning(code: u32) -> &'static str {
         40 => "has driver service information missing in the registry (code 40)",
         41 => "has a driver loaded but the hardware wasn't found (code 41)",
         43 => "was stopped by Windows because it reported problems (code 43)",
+        38 => "has an old copy of its driver still in memory (code 38)",
+        42 => "is a duplicate of a device that is already running (code 42)",
+        44 => "was shut down by an app or service (code 44)",
         45 => "isn't connected (code 45)",
+        47 => "is ready to be unplugged but is still connected (code 47)",
         48 => "has a driver blocked for known compatibility problems (code 48)",
+        51 => "is waiting for another device to start (code 51)",
         52 => "has a driver whose digital signature couldn't be verified (code 52)",
+        54 => "failed and is being reset (code 54)",
         _ => "reports a problem",
     }
+}
+
+const REINSTALL: &str = "In Device Manager, uninstall the device, then choose Action > Scan for hardware changes. If \
+                         that doesn't help, install the driver from the device or PC manufacturer.";
+
+/// What to do about a problem code, from Microsoft's "Error codes in Device
+/// Manager in Windows".
+fn code_advice(code: u32) -> &'static str {
+    match code {
+        1 | 10 => {
+            "Update its driver: in Device Manager, open the device > Driver > Update Driver, or get it from the device \
+             or PC manufacturer."
+        }
+        3 => "Close some programs or restart the PC. If it stays, reinstall the driver from the manufacturer.",
+        12 => {
+            "Another device uses the same resources. Turn off or unplug the one you don't need. If there isn't one, \
+             the BIOS may have to give the device more resources: check for a BIOS update."
+        }
+        14 | 38 | 42 | 44 | 54 => "Restart the PC.",
+        18 | 19 | 31 | 32 | 37 | 39 | 40 | 41 => REINSTALL,
+        21 => "This is temporary. Wait a few seconds and press Refresh. If it stays, restart the PC.",
+        22 => {
+            "Fine if you disabled it on purpose. To turn it on again, right-click it in Device Manager and choose \
+             Enable device."
+        }
+        24 => {
+            "If you no longer use it, uninstall it in Device Manager. Otherwise check that it's connected properly and \
+             that its driver is installed."
+        }
+        28 => "Install the driver from the device or PC manufacturer, or check Windows Update.",
+        29 => "Turn the device on in the BIOS. The PC or board manual shows where.",
+        43 => {
+            "Restart the PC. If it comes back, uninstall the device in Device Manager and choose Action > Scan for \
+             hardware changes. If that doesn't help either, the device itself may be faulty: ask its manufacturer."
+        }
+        47 => "Unplug the device and plug it back in. If that doesn't help, restart the PC.",
+        48 | 52 => "Install the latest driver from the device manufacturer.",
+        51 => "Fix the other devices with a problem first: this one starts once they do.",
+        _ => "Open the device in Device Manager: it shows the error and what to try.",
+    }
+}
+
+/// The September 2026 update broke some USB Audio Class 1.0 devices (code 10);
+/// the November 10, 2026 updates fixed them. (build, first broken, first fixed
+/// revision), from Microsoft's release health pages (read 2026-12-22):
+/// KB5124008 to KB5132061, for 26H1 KB5124012 to KB5132059, for Windows 10
+/// 22H2 KB5122878 to KB5131096. 26H2 had the fault from its first build.
+/// Windows 11 23H2 was affected too, but those pages give no builds for it.
+const USB_AUDIO_BROKEN: [(u32, u32, u32); 5] =
+    [(26100, 9445, 9974), (26200, 9445, 9974), (26300, 0, 9974), (28000, 2954, 3501), (19045, 7725, 7846)];
+
+const USB_AUDIO_UPDATE: &str = "A Windows update broke some USB headsets and sound cards. Installing the latest \
+                                Windows update (Settings > Windows Update) fixes that. If the problem stays, update \
+                                the device's driver in Device Manager, or get it from the device manufacturer.";
+
+const USB_AUDIO_NEW_VERSION: &str =
+    "A Windows update broke some USB headsets and sound cards, and this Windows version no longer gets the fix. \
+     Install the newer version of Windows 11 that Settings > Windows Update offers. If the problem stays, update the \
+     device's driver in Device Manager, or get it from the device manufacturer.";
+
+/// The advice for that fault on this Windows (`build` as "26200.9445"), or
+/// None when this build doesn't have it.
+fn usb_audio_advice(build: &str, edition: Option<&str>) -> Option<&'static str> {
+    let (b, ubr) = build.trim().split_once('.')?;
+    let (b, ubr) = (b.parse::<u32>().ok()?, ubr.parse::<u32>().ok()?);
+    USB_AUDIO_BROKEN.iter().find(|(n, from, fixed)| *n == b && (*from..*fixed).contains(&ubr))?;
+    let ended = edition.is_some_and(|e| crate::findings::windows::updates_ended(b, e).is_some());
+    Some(if ended { USB_AUDIO_NEW_VERSION } else { USB_AUDIO_UPDATE })
+}
+
+/// A USB device run by Windows' USB Audio 1.0 driver (usbaudio.sys) that can't
+/// start. USB Audio 2.0 and makers' own drivers have other services.
+fn usb_audio_cannot_start(p: &ProblemDevice) -> bool {
+    p.config_manager_error_code == 10
+        && p.service.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("usbaudio"))
+        && p.device_id.as_deref().is_some_and(|d| d.to_ascii_uppercase().starts_with(r"USB\"))
+}
+
+/// Names that Windows fault as the first thing to try, on the rows of the
+/// devices it can explain.
+fn explain_usb_audio(items: &mut [Assessment], problems: &[ProblemDevice], build: &str, edition: Option<&str>) {
+    let Some(advice) = usb_audio_advice(build, edition) else { return };
+    let generic = code_advice(10);
+    for p in problems.iter().filter(|p| usb_audio_cannot_start(p)) {
+        // Its problem row, and its row in the driver list (that has only the name).
+        let name = p.name.as_deref().unwrap_or("Unknown device");
+        let key = format!("problem|{}|10", p.device_id.as_deref().unwrap_or(name));
+        let its_row =
+            |a: &Assessment| a.key == key || (a.key.starts_with("drv|") && a.device.eq_ignore_ascii_case(name));
+        for a in items.iter_mut().filter(|a| its_row(a) && a.advice == Some(generic)) {
+            a.advice = Some(advice);
+            for r in a.reasoning.iter_mut().filter(|r| *r == generic) {
+                *r = advice.to_string();
+            }
+        }
+    }
+}
+
+/// Codes that a restart, a short wait or plugging the device in again clears:
+/// never critical, whatever the device. (42, 44 and 54 need a restart too, but
+/// there the device itself failed.)
+fn clears_easily(code: u32) -> bool {
+    matches!(code, 14 | 21 | 38 | 47)
 }
 
 fn component_of_class(class: &str) -> Component {
@@ -327,18 +446,13 @@ pub fn assess(
         let status = match code {
             // A deliberate choice in most cases: listed, not flagged (as on Diagnostics).
             22 => DriverStatus::NoActionNeeded,
+            _ if clears_easily(code) => DriverStatus::WorthReviewing,
             28 if class.is_empty() || component == Component::Other => DriverStatus::WorthReviewing,
             _ if important => DriverStatus::CriticalAttention,
             _ => DriverStatus::WorthReviewing,
         };
-        let mut reasoning = vec![format!("Windows reports that this device {}.", code_meaning(code))];
-        if code == 22 {
-            reasoning.push("Fine if you disabled it on purpose.".into());
-        } else if code == 28 {
-            reasoning.push("Install the driver from the device or PC manufacturer, or check Windows Update.".into());
-        } else {
-            reasoning.push("Device Manager has details. Reinstalling the manufacturer's driver often fixes it.".into());
-        }
+        let advice = code_advice(code);
+        let reasoning = vec![format!("Windows reports that this device {}.", code_meaning(code)), advice.to_string()];
         out.push(Assessment {
             key: format!("problem|{}|{code}", p.device_id.as_deref().unwrap_or(&name)),
             component,
@@ -348,6 +462,7 @@ pub fn assess(
             provider: None,
             reasoning,
             source: None,
+            advice: Some(advice),
             disabled: code == 22,
         });
     }
@@ -361,20 +476,28 @@ pub fn assess(
     );
     for g in &facts.gpus {
         if g.vendor == GpuVendor::MicrosoftBasic {
+            // Another adapter with its driver can still run the games.
+            let only = facts.gpus.iter().all(|g| g.vendor == GpuVendor::MicrosoftBasic);
             out.push(Assessment {
                 key: format!("gpu-basic|{}", g.name),
                 component: Component::Gpu,
                 device: g.name.clone(),
-                status: DriverStatus::CriticalAttention,
+                status: if only { DriverStatus::CriticalAttention } else { DriverStatus::WorthReviewing },
                 installed_version: g.driver_raw.clone(),
                 provider: Some("Microsoft".into()),
                 reasoning: vec![
-                    "Windows is using its basic display driver because no graphics driver is installed. Games \
-                     will run poorly or not at all."
-                        .into(),
+                    if only {
+                        "Windows is using its basic display driver because no graphics driver is installed. Games \
+                         will run poorly or not at all."
+                    } else {
+                        "Windows is using its basic display driver for one of your graphics adapters because no \
+                         driver is installed for it. Games on that adapter will run poorly or not at all."
+                    }
+                    .into(),
                     "Install the driver for your graphics card from its manufacturer.".into(),
                 ],
                 source: None,
+                advice: None,
                 disabled: false,
             });
             continue;
@@ -389,6 +512,7 @@ pub fn assess(
             provider: None,
             reasoning: Vec::new(),
             source: vendor_page(g.vendor),
+            advice: None,
             disabled: false,
         };
         match (&g.driver_raw, &g.driver_vendor_version) {
@@ -403,6 +527,10 @@ pub fn assess(
                     item.status = a.severity;
                     item.reasoning.push(format!("{} (fixed in {}).", a.title, a.fixed_in));
                     item.source = Some(a.source_url);
+                } else if let Some(code) = problem_code(problems, &g.name) {
+                    item.status = DriverStatus::WorthReviewing;
+                    item.advice = Some(code_advice(code));
+                    item.reasoning.push("Windows reports a problem with this device (see above).".into());
                 } else if problems_read {
                     item.reasoning.push("No device errors reported.".into());
                 } else {
@@ -457,13 +585,13 @@ pub fn assess(
 
     // 3. Network, audio and chipset drivers from the inventory.
     let listed = |d: &DriverInfo, c: Component| -> Assessment {
-        let has_problem = out_has_problem(problems, &d.device);
+        let problem = problem_code(problems, &d.device);
         let (status, mut reasoning) = match (&d.version, problems_read) {
             (None, _) => (DriverStatus::Unknown, vec!["The driver version couldn't be read.".to_string()]),
             (Some(_), false) => {
                 (DriverStatus::Unknown, vec!["Device problems couldn't be read, so its health is unverified.".into()])
             }
-            (Some(_), true) if has_problem => {
+            (Some(_), true) if problem.is_some() => {
                 (DriverStatus::WorthReviewing, vec!["Windows reports a problem with this device (see above).".into()])
             }
             (Some(_), true) => (DriverStatus::NoActionNeeded, vec!["No device errors reported.".into()]),
@@ -480,6 +608,7 @@ pub fn assess(
             provider: d.provider.clone(),
             reasoning,
             source: None,
+            advice: problem.map(code_advice),
             disabled: false,
         }
     };
@@ -499,12 +628,14 @@ pub fn assess(
     out
 }
 
-fn out_has_problem(problems: &[ProblemDevice], device: &str) -> bool {
-    problems.iter().any(|p| {
-        p.config_manager_error_code != 0
-            && p.config_manager_error_code != 45
-            && p.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(device))
-    })
+/// The problem code Windows reports for this device, if any.
+fn problem_code(problems: &[ProblemDevice], device: &str) -> Option<u32> {
+    // 22 = turned off by the user, 45 = not connected.
+    problems
+        .iter()
+        .filter(|p| p.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(device)))
+        .map(|p| p.config_manager_error_code)
+        .find(|c| !matches!(c, 0 | 22 | 45))
 }
 
 /// The worst advisory whose fix is newer than `installed` (manufacturer
@@ -579,55 +710,6 @@ mod tests {
     use crate::hw::GpuFacts;
     use crate::sysinfo::SystemInfo;
 
-    /// The pre-0.9.0 PowerShell read, kept only for the parity test below.
-    const OLD_SCRIPT: &str = "$ProgressPreference='SilentlyContinue'; try { [Console]::OutputEncoding = \
-                              [Text.Encoding]::UTF8 } catch {}; @(Get-CimInstance Win32_PnPEntity -Filter \
-                              'ConfigManagerErrorCode <> 0' -Property Name,PNPClass,ConfigManagerErrorCode,DeviceID | \
-                              Select-Object Name,PNPClass,ConfigManagerErrorCode,DeviceID) | ConvertTo-Json -Compress \
-                              -Depth 2";
-
-    /// The old PowerShell JSON parser (single object or list).
-    fn parse_problem_devices(json: &str) -> Result<Vec<ProblemDevice>, String> {
-        let t = json.trim().trim_start_matches('\u{FEFF}');
-        if t.is_empty() {
-            return Ok(Vec::new());
-        }
-        if t.starts_with('[') {
-            serde_json::from_str(t).map_err(|e| format!("device list: {e}"))
-        } else {
-            serde_json::from_str::<ProblemDevice>(t).map(|d| vec![d]).map_err(|e| format!("device list: {e}"))
-        }
-    }
-
-    /// Read-only parity check on this PC: the old PowerShell/WMI read and the
-    /// new cfgmgr32 read must list the same devices. Compared sorted by
-    /// device id; ids compared case-insensitively (both come from the same
-    /// Plug and Play store, but case is not part of a device's identity).
-    /// Run: cargo test problem_devices_parity -- --ignored --nocapture
-    #[test]
-    #[ignore = "reads this PC's devices and starts PowerShell"]
-    fn problem_devices_parity() {
-        let old_out = crate::util::powershell_timeout(OLD_SCRIPT, Duration::from_secs(60)).expect("old read");
-        let norm = |mut v: Vec<ProblemDevice>| {
-            for d in &mut v {
-                d.device_id = d.device_id.as_ref().map(|s| s.to_ascii_uppercase());
-            }
-            v.sort_by(|a, b| a.device_id.cmp(&b.device_id));
-            v
-        };
-        let old = norm(parse_problem_devices(&old_out).expect("old parse"));
-        let new = norm(read_problem_devices().expect("new read"));
-        println!("old (PowerShell): {} device(s)", old.len());
-        for d in &old {
-            println!("  {d:?}");
-        }
-        println!("new (cfgmgr32):   {} device(s)", new.len());
-        for d in &new {
-            println!("  {d:?}");
-        }
-        assert_eq!(old, new);
-    }
-
     fn gpu(vendor: GpuVendor, name: &str, raw: Option<&str>) -> GpuFacts {
         GpuFacts {
             vendor,
@@ -648,7 +730,74 @@ mod tests {
             pnp_class: Some(class.into()),
             config_manager_error_code: code,
             device_id: Some(format!("ID\\{name}")),
+            service: None,
         }
+    }
+
+    #[test]
+    fn a_usb_headset_broken_by_a_windows_update_is_told_so() {
+        let usb = |service: &str, code| ProblemDevice {
+            device_id: Some(r"USB\VID_1234&PID_5678&MI_00\6&1".into()),
+            service: Some(service.into()),
+            ..problem("USB Headset", "MEDIA", code)
+        };
+        let listed = SystemInfo {
+            other_drivers: vec![DriverInfo {
+                device: "USB Headset".into(),
+                version: Some("10.0.26100.1".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let run = |p: ProblemDevice, build: &str, edition: Option<&str>| {
+            let problems = [p];
+            let mut items = assess(&HwFacts::default(), &listed, &problems, true, &[]);
+            explain_usb_audio(&mut items, &problems, build, edition);
+            items.into_iter().find(|a| a.key.starts_with("problem|")).unwrap()
+        };
+        let generic = code_advice(10);
+        // Inside the range, both ends.
+        for build in ["26100.9445", "26200.9445", "26200.9973", "26300.1", "28000.2954", "28000.3500", "19045.7845"] {
+            let a = run(usb("usbaudio", 10), build, Some("Enterprise"));
+            assert_eq!(a.advice, Some(USB_AUDIO_UPDATE), "{build}");
+            assert_eq!(a.reasoning.last().map(String::as_str), a.advice, "the page shows the same");
+            assert_eq!(a.status, DriverStatus::CriticalAttention);
+        }
+        // Before it, fixed, a version Microsoft gives no builds for, unreadable.
+        for build in [
+            "26200.9444",
+            "26200.9974",
+            "26300.9974",
+            "28000.2953",
+            "28000.3501",
+            "19045.7724",
+            "19045.7846",
+            "22631.9999",
+            "26200",
+            "",
+        ] {
+            assert_eq!(run(usb("usbaudio", 10), build, Some("Core")).advice, Some(generic), "{build}");
+        }
+        // Home and Pro 24H2 stopped getting updates before the fix.
+        for edition in ["Core", "Professional"] {
+            assert_eq!(run(usb("usbaudio", 10), "26100.9711", Some(edition)).advice, Some(USB_AUDIO_NEW_VERSION));
+            assert_eq!(run(usb("usbaudio", 10), "26200.9711", Some(edition)).advice, Some(USB_AUDIO_UPDATE));
+        }
+        assert_eq!(run(usb("usbaudio", 10), "26100.9711", None).advice, Some(USB_AUDIO_UPDATE), "edition unread");
+        // Another driver, code or connection isn't this fault.
+        assert_eq!(run(usb("usbaudio2", 10), "26200.9500", None).advice, Some(generic));
+        assert_eq!(run(usb("usbaudio", 43), "26200.9500", None).advice, Some(code_advice(43)));
+        let onboard = ProblemDevice { service: None, ..usb("", 10) };
+        assert_eq!(run(onboard, "26200.9500", None).advice, Some(generic));
+        for text in [USB_AUDIO_UPDATE, USB_AUDIO_NEW_VERSION] {
+            assert!(!text.to_lowercase().contains("uninstall"), "never suggest removing an update");
+        }
+        // The driver list's own row for the headset says the same.
+        let problems = [usb("usbaudio", 10)];
+        let mut items = assess(&HwFacts::default(), &listed, &problems, true, &[]);
+        explain_usb_audio(&mut items, &problems, "26200.9500", None);
+        assert!(items.iter().any(|a| a.key.starts_with("drv|")));
+        assert!(items.iter().all(|a| a.advice == Some(USB_AUDIO_UPDATE)));
     }
 
     #[test]
@@ -656,6 +805,15 @@ mod tests {
         let f = facts(vec![gpu(GpuVendor::MicrosoftBasic, "Microsoft Basic Display Adapter", Some("10.0.26100.1"))]);
         let a = assess(&f, &SystemInfo::default(), &[], true, &[]);
         assert_eq!(a[0].status, DriverStatus::CriticalAttention);
+        // Beside a card with its driver, only that adapter is affected.
+        let f = facts(vec![
+            gpu(GpuVendor::Nvidia, "NVIDIA GeForce RTX 4070", Some("32.0.15.8278")),
+            gpu(GpuVendor::MicrosoftBasic, "Microsoft Basic Display Adapter", Some("10.0.26100.1")),
+        ]);
+        let a = assess(&f, &SystemInfo::default(), &[], true, &[]);
+        let basic = a.iter().find(|x| x.key.starts_with("gpu-basic")).unwrap();
+        assert_eq!(basic.status, DriverStatus::WorthReviewing);
+        assert!(basic.reasoning[0].contains("one of your graphics adapters"));
     }
 
     #[test]
@@ -749,12 +907,54 @@ mod tests {
         ];
         let a = assess(&HwFacts::default(), &SystemInfo::default(), &p, true, &[]);
         let st = |n: &str| a.iter().find(|x| x.device == n).map(|x| x.status);
+        assert_eq!(problem_code(&p, "Bluetooth radio"), None, "turned off on purpose is no driver problem");
+        assert_eq!(problem_code(&p, "Realtek PCIe GbE"), Some(43));
         assert_eq!(st("Realtek PCIe GbE"), Some(DriverStatus::CriticalAttention));
         assert_eq!(st("Some USB gadget"), Some(DriverStatus::WorthReviewing));
         assert_eq!(st("Bluetooth radio"), Some(DriverStatus::NoActionNeeded), "disabled is listed, not flagged");
         assert_eq!(st("Unknown device"), Some(DriverStatus::WorthReviewing));
         assert_eq!(st("Ghost"), None, "not-connected devices are normal");
         assert_eq!(a[0].status, DriverStatus::CriticalAttention, "worst first");
+    }
+
+    /// Microsoft's fix for each code ("Error codes in Device Manager in Windows").
+    #[test]
+    fn each_problem_code_gets_microsofts_advice() {
+        let gpu_name = "NVIDIA GeForce RTX 4070";
+        let one = |code| {
+            let f = facts(vec![gpu(GpuVendor::Nvidia, gpu_name, Some("32.0.15.8278"))]);
+            assess(&f, &SystemInfo::default(), &[problem(gpu_name, "Display", code)], true, &[])
+        };
+        let of = |code| one(code).into_iter().find(|a| a.key.starts_with("problem|")).unwrap();
+        // A restart or plugging it in again: not critical, and no driver install.
+        for (code, says) in [(14, "Restart the PC"), (21, "Wait a few seconds"), (38, "Restart"), (47, "Unplug")] {
+            let a = of(code);
+            assert_eq!(a.status, DriverStatus::WorthReviewing, "{code}");
+            assert!(a.advice.unwrap().contains(says) && !a.advice.unwrap().contains("driver"), "{code}: {a:?}");
+            assert!(a.reasoning[0].contains(&format!("(code {code})")), "{code}: {a:?}");
+            // The card's own row says the same.
+            let card = one(code).into_iter().find(|a| a.key.starts_with("gpu|")).unwrap();
+            assert_eq!(card.advice, a.advice);
+        }
+        for (code, says) in [
+            (10, "Update its driver"),
+            (12, "same resources"),
+            (18, "Scan for hardware changes"),
+            (24, "uninstall it in Device Manager"),
+            (28, "Install the driver"),
+            (31, "Scan for hardware changes"),
+            (43, "may be faulty"),
+            (52, "latest driver"),
+        ] {
+            let a = of(code);
+            assert_eq!(a.status, DriverStatus::CriticalAttention, "{code}");
+            assert!(a.advice.unwrap().contains(says), "{code}: {a:?}");
+        }
+        // Turned off by the user: no fault, and no driver to install.
+        let off = of(22);
+        assert!(off.disabled && off.status == DriverStatus::NoActionNeeded);
+        assert!(off.advice.unwrap().contains("Enable device") && !off.advice.unwrap().contains("driver"));
+        assert!(one(45).iter().all(|a| !a.key.starts_with("problem|")), "not connected is normal");
     }
 
     #[test]
@@ -769,16 +969,6 @@ mod tests {
         });
         let a = assess(&f, &inv, &[], false, &[]);
         assert!(a.iter().all(|x| x.status == DriverStatus::Unknown), "{a:?}");
-    }
-
-    #[test]
-    fn parses_single_and_list_json() {
-        let one = r#"{"Name":"X","PNPClass":"Net","ConfigManagerErrorCode":43,"DeviceID":"PCI\\1"}"#;
-        assert_eq!(parse_problem_devices(one).unwrap()[0].config_manager_error_code, 43);
-        let many = format!("[{one},{one}]");
-        assert_eq!(parse_problem_devices(&many).unwrap().len(), 2);
-        assert!(parse_problem_devices("").unwrap().is_empty());
-        assert!(parse_problem_devices("garbage").is_err());
     }
 
     #[test]

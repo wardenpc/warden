@@ -4,7 +4,6 @@
 
 /// Board makers whose names Warden recognises. Used by the BIOS guide
 /// (hardware intelligence phase 6); tested now so the parsing is settled.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardVendor {
     Asus,
@@ -15,7 +14,6 @@ pub enum BoardVendor {
     Nzxt,
 }
 
-#[allow(dead_code)]
 impl BoardVendor {
     pub fn name(self) -> &'static str {
         match self {
@@ -32,7 +30,6 @@ impl BoardVendor {
 /// The board maker, from the manufacturer text (or the manufacturer and model
 /// joined, as Warden shows them). `None` for anything else, including PC
 /// makers' own boards (Dell, HP, Lenovo), whose BIOS menus differ by model.
-#[allow(dead_code)]
 pub fn vendor(manufacturer: &str) -> Option<BoardVendor> {
     let m = manufacturer.trim().to_ascii_lowercase();
     // Prefixes as Windows reports them, e.g. "ASUSTeK COMPUTER INC.",

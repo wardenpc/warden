@@ -206,6 +206,10 @@ fn old_versions(text: &str) -> Vec<String> {
 
 fn allowed(path: &Path, text: &str) -> bool {
     let p = path.to_string_lossy().replace('\\', "/");
+    // The version "What's new" was written for: a test keeps it equal to this one.
+    if p.ends_with("src/ui/onboarding.rs") && text == env!("CARGO_PKG_VERSION") {
+        return true;
+    }
     ALLOWED.iter().any(|(file, needle, _)| p.ends_with(file) && text.contains(needle))
 }
 

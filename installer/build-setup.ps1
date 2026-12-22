@@ -14,7 +14,7 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
 Write-Host "Warden $version"
 
 $env:Path = "$env:USERPROFILE\.cargo\bin;" + $env:Path
-cargo build --release
+cargo build --release --locked
 if ($LASTEXITCODE -ne 0) { throw "cargo build (Warden) failed" }
 
 $iscc = @(
@@ -36,7 +36,7 @@ if (-not (Test-Path $payload)) { throw "payload not found: $payload" }
 $env:WARDEN_SETUP_PAYLOAD = $payload
 Push-Location (Join-Path $root "setup")
 try {
-    cargo build --release
+    cargo build --release --locked
     if ($LASTEXITCODE -ne 0) { throw "cargo build (setup) failed" }
 } finally {
     Pop-Location

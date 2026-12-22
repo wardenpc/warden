@@ -30,6 +30,10 @@ pub struct Seen {
     /// Unix seconds when Warden last saw this version (0 in files from before this field).
     #[serde(default)]
     pub last_seen: u64,
+    /// The most devices of this name seen with this version set (0 in files
+    /// from before this field).
+    #[serde(default)]
+    pub devices: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -64,6 +68,11 @@ pub fn joined(versions: &[String]) -> String {
     v.sort_by(|a, b| cmp_version(a, b));
     v.dedup();
     v.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" + ")
+}
+
+/// Pure: every version of the joined set `a` is also in the joined set `b`.
+fn within(a: &str, b: &str) -> bool {
+    a.split(" + ").all(|x| b.split(" + ").any(|y| x == y))
 }
 
 /// Pure: repair files written before same-name devices were joined. Entries of
@@ -113,20 +122,38 @@ pub fn merge(h: &mut History, items: &[Assessment], now: u64) -> Vec<Change> {
     let mut changes = Vec::new();
     for (key, device, versions, provider) in today {
         let v = joined(&versions);
+        let n = versions.len();
         let last = h.entries.iter().rev().find(|e| e.device == key).cloned();
         match last {
-            Some(l) if l.version == v => {
+            // The same, or one of several same-name devices is unplugged: not a change.
+            Some(l) if l.version == v || (n < l.devices && within(&v, &l.version)) => {
                 if let Some(e) = h.entries.iter_mut().rev().find(|e| e.device == key) {
                     e.last_seen = now;
+                    e.devices = e.devices.max(n);
+                }
+            }
+            // Another device of this name was plugged in: not a change either.
+            Some(l) if l.devices > 0 && n > l.devices && within(&l.version, &v) => {
+                if let Some(e) = h.entries.iter_mut().rev().find(|e| e.device == key) {
+                    e.version = v;
+                    e.last_seen = now;
+                    e.devices = n;
                 }
             }
             other => {
                 if let Some(l) = other {
                     changes.push(Change { device: device.clone(), from: l.version, to: v.clone() });
                 }
-                h.entries.push(Seen { device: key.clone(), version: v, provider, first_seen: now, last_seen: now });
-                let n = h.entries.iter().filter(|e| e.device == key).count();
-                if n > KEEP_PER_DEVICE {
+                h.entries.push(Seen {
+                    device: key.clone(),
+                    version: v,
+                    provider,
+                    first_seen: now,
+                    last_seen: now,
+                    devices: n,
+                });
+                let kept = h.entries.iter().filter(|e| e.device == key).count();
+                if kept > KEEP_PER_DEVICE {
                     if let Some(i) = h.entries.iter().position(|e| e.device == key) {
                         h.entries.remove(i);
                     }
@@ -185,11 +212,14 @@ pub fn recorded_changes(h: &History) -> Vec<Recorded> {
 }
 
 /// Pure: the latest version of each device of one component ("Gpu"), as
-/// "name: version".
+/// "name: version". Only the devices of its newest read: a graphics card that
+/// was taken out isn't part of the PC any more.
 pub fn latest(h: &History, component: &str) -> Vec<String> {
     let prefix = format!("{component}|");
     let mut seen: Vec<(&str, &str)> = Vec::new();
-    for e in h.entries.iter().rev() {
+    // Older files have no last_seen: 0 then, so every device counts.
+    let newest = h.entries.iter().filter(|e| e.device.starts_with(&prefix)).map(|e| e.last_seen).max().unwrap_or(0);
+    for e in h.entries.iter().rev().filter(|e| e.last_seen == newest) {
         if let Some(name) = e.device.strip_prefix(&prefix) {
             if !seen.iter().any(|(n, _)| *n == name) {
                 seen.push((name, &e.version));
@@ -262,17 +292,13 @@ fn tag<'a>(block: &'a str, name: &str) -> Option<&'a str> {
     Some(block[start..end].trim())
 }
 
-fn unescape(s: &str) -> String {
-    s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'")
-}
-
 /// Pure: packages from `pnputil /enum-drivers /format xml`.
 pub fn parse_store(xml: &str) -> Vec<Package> {
     xml.split("<Driver DriverName=\"")
         .skip(1)
         .filter_map(|block| {
             let published = block.split('"').next()?.to_string();
-            let provider = unescape(tag(block, "ProviderName")?);
+            let provider = crate::probe::events::unescape(tag(block, "ProviderName")?);
             let dv = tag(block, "DriverVersion")?;
             let (date, version) = dv.split_once(' ').unwrap_or(("", dv));
             Some(Package { published, provider, date: date.to_string(), version: version.trim().to_string() })
@@ -295,6 +321,26 @@ pub fn rollback_target<'a>(store: &'a [Package], provider: &str, installed: &str
         .max_by(|a, b| cmp_version(&a.version, &b.version))
 }
 
+/// Pure: the rollback line for `items[i]`. None when another device of its
+/// class has a driver from the same provider: an older package could be that
+/// device's (Wi-Fi and Ethernet both from Intel).
+fn rollback_note(items: &[Assessment], i: usize, store: &[Package]) -> Option<String> {
+    let a = &items[i];
+    let provider = a.provider.as_deref()?.trim();
+    let same = |b: &&Assessment| {
+        b.component == a.component && b.provider.as_deref().is_some_and(|p| p.trim().eq_ignore_ascii_case(provider))
+    };
+    if items.iter().filter(same).count() > 1 {
+        return None;
+    }
+    let p = rollback_target(store, provider, a.installed_version.as_deref()?)?;
+    Some(format!(
+        "An older package ({}, {}) is still in the driver store, so Device Manager's Roll Back Driver may \
+         be available. Warden never rolls back drivers itself.",
+        p.version, p.date
+    ))
+}
+
 fn store_class(c: Component) -> Option<&'static str> {
     match c {
         Component::Gpu => Some("Display"),
@@ -313,30 +359,25 @@ fn read_store(class: &str) -> Option<Vec<Package>> {
 /// assessments (worker thread). Never fails: missing information is simply
 /// not mentioned.
 pub fn annotate(items: &mut [Assessment]) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = crate::util::now();
     let h = record_versions(items, now);
     let mut stores: std::collections::HashMap<&'static str, Option<Vec<Package>>> = Default::default();
-    for a in items.iter_mut() {
+    for i in 0..items.len() {
+        let a = &mut items[i];
         if let Some((prev, cur)) = previous(&h, &device_key(a.component, &a.device)) {
             a.reasoning.push(format!(
                 "Before {} (first seen {}), Warden saw version {}.",
                 cur.version,
-                crate::history::format_local_unix(cur.first_seen),
+                crate::civil::local_stamp(cur.first_seen),
                 prev.version
             ));
         }
-        let (Some(class), Some(installed), Some(provider)) =
-            (store_class(a.component), a.installed_version.clone(), a.provider.clone())
-        else {
+        let (Some(class), Some(_), Some(_)) = (store_class(a.component), &a.installed_version, &a.provider) else {
             continue;
         };
         let store = stores.entry(class).or_insert_with(|| read_store(class));
-        if let Some(p) = store.as_ref().and_then(|s| rollback_target(s, &provider, &installed)) {
-            a.reasoning.push(format!(
-                "An older package ({}, {}) is still in the driver store, so Device Manager's Roll Back Driver may \
-                 be available. Warden never rolls back drivers itself.",
-                p.version, p.date
-            ));
+        if let Some(note) = store.as_ref().and_then(|s| rollback_note(items, i, s)) {
+            items[i].reasoning.push(note);
         }
     }
 }
@@ -356,6 +397,7 @@ mod tests {
             provider: Some("Advanced Micro Devices, Inc.".into()),
             reasoning: vec![],
             source: None,
+            advice: None,
             disabled: false,
         }
     }
@@ -372,6 +414,11 @@ mod tests {
         assert_eq!((prev.version.as_str(), cur.version.as_str(), cur.first_seen), ("32.0.1", "32.0.2", 300));
         assert_eq!(prev.last_seen, 200, "unchanged reads move last_seen");
         assert_eq!(latest(&h, "Gpu"), vec!["RX 9070 XT: 32.0.2".to_string()]);
+        // A card that was taken out is no longer listed.
+        let mut swapped = h.clone();
+        let old = Seen { device: "Gpu|RTX 3080".into(), last_seen: 1, ..swapped.entries[0].clone() };
+        swapped.entries.insert(0, old);
+        assert_eq!(latest(&swapped, "Gpu"), vec!["RX 9070 XT: 32.0.2".to_string()]);
         assert!(latest(&h, "Audio").is_empty());
         assert_eq!(
             recorded_changes(&h),
@@ -406,6 +453,28 @@ mod tests {
     }
 
     #[test]
+    fn unplugging_one_of_two_same_name_devices_is_not_a_change() {
+        let dac = |v: &str| a(Component::Audio, "USB Audio Device", v);
+        let mut h = History::default();
+        merge(&mut h, &[dac("1.0")], 100);
+        // A second one plugged in, unplugged, and back.
+        for (t, items) in
+            [(200, vec![dac("1.0"), dac("2.0")]), (300, vec![dac("2.0")]), (400, vec![dac("1.0"), dac("2.0")])]
+        {
+            assert!(merge(&mut h, &items, t).is_empty(), "read at {t}");
+        }
+        assert!(recorded_changes(&h).is_empty(), "{:?}", h.entries);
+        assert_eq!((h.entries[0].version.as_str(), h.entries[0].last_seen), ("1.0 + 2.0", 400));
+        // Real updates still count, also when the new set holds or lies within the old one.
+        assert_eq!(merge(&mut h, &[dac("2.0"), dac("2.0")], 500).len(), 1, "the 1.0 one updated to 2.0");
+        assert_eq!(merge(&mut h, &[dac("2.0"), dac("3.0")], 600).len(), 1, "one of two updated");
+        assert_eq!(merge(&mut h, &[dac("4.0")], 700).len(), 1, "one unplugged, the other updated");
+        // A file from before the device count still loads.
+        let old = r#"{"device":"Audio|x","version":"1","first_seen":1,"last_seen":2}"#;
+        assert_eq!(serde_json::from_str::<Seen>(old).unwrap().devices, 0);
+    }
+
+    #[test]
     fn old_files_with_alternating_entries_are_repaired() {
         let s = |v: &str, t: u64| Seen {
             device: "Chipset|AMD GPIO Controller".into(),
@@ -413,6 +482,7 @@ mod tests {
             provider: None,
             first_seen: t,
             last_seen: t,
+            devices: 0,
         };
         let gpu = |v: &str, t: u64, l: u64| Seen {
             device: "Gpu|RX".into(),
@@ -420,6 +490,7 @@ mod tests {
             provider: None,
             first_seen: t,
             last_seen: l,
+            devices: 0,
         };
         let mut h = History {
             version: 0,
@@ -485,6 +556,37 @@ mod tests {
         assert!(rollback_target(&s, "Advanced Micro Devices, Inc.", "32.0.21001.9").is_none(), "nothing older");
         assert!(rollback_target(&s, "NVIDIA", "1.0").is_none(), "other providers don't count");
         assert_eq!(cmp_version("32.0.9.1", "32.0.10.0"), std::cmp::Ordering::Less, "numeric, not text");
+    }
+
+    /// A provider name is decoded once: "&amp;lt;" is the text "&lt;", not "<".
+    #[test]
+    fn provider_names_are_decoded_once() {
+        let name = |xml: &str| parse_store(&XML.replacen("Advanced Micro Devices, Inc.", xml, 1))[0].provider.clone();
+        assert_eq!(name("Smith &amp; Sons"), "Smith & Sons");
+        assert_eq!(name("A &lt;B&gt;"), "A <B>");
+        assert_eq!(name("A &amp;lt;B"), "A &lt;B");
+    }
+
+    /// Wi-Fi and Ethernet from one maker: the older package may be the other
+    /// one's driver, so nothing is said.
+    #[test]
+    fn no_rollback_line_when_two_devices_share_a_provider() {
+        let net = |device: &str, v: &str, provider: &str| Assessment {
+            provider: Some(provider.into()),
+            ..a(Component::Network, device, v)
+        };
+        let store = [Package {
+            published: "oem5.inf".into(),
+            provider: "Intel".into(),
+            date: "01/02/2025".into(),
+            version: "2.1.4.3".into(),
+        }];
+        let wifi = net("Intel Wi-Fi 7", "23.60.1.2", "Intel");
+        let two = [wifi.clone(), net("Intel Ethernet I226-V", "2.1.4.3", "intel ")];
+        assert_eq!(rollback_note(&two, 0, &store), None);
+        let other = [wifi, net("Realtek Gaming GbE", "10.68.1.1", "Realtek")];
+        assert!(rollback_note(&other, 0, &store).unwrap().contains("(2.1.4.3, 01/02/2025)"));
+        assert_eq!(rollback_note(&other, 1, &store), None);
     }
 
     #[test]

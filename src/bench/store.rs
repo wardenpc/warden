@@ -17,7 +17,6 @@ use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -88,10 +87,6 @@ pub struct Library {
 
 fn lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Path of a session's frame file. The name comes from a `Uuid`, which only
@@ -228,7 +223,7 @@ fn write_index(base: &Path, sessions: &[SessionMeta]) -> io::Result<()> {
 
 /// Move a damaged index aside as `index.corrupt-<unix time>.json`.
 fn set_aside(base: &Path) -> io::Result<PathBuf> {
-    let t = now_secs();
+    let t = crate::util::now();
     let mut i = 0;
     loop {
         let name = if i == 0 { format!("index.corrupt-{t}.json") } else { format!("index.corrupt-{t}-{i}.json") };
@@ -285,8 +280,8 @@ fn load_locked(base: &Path) -> Result<Library, String> {
     lib.sessions.retain(|m| frame_path(base, &m.id).is_file());
     if lib.sessions.len() != before {
         lib.notes.push(format!(
-            "{} session(s) in the list had no frame file and are not shown.",
-            before - lib.sessions.len()
+            "Not shown, because the frame file is missing: {}.",
+            crate::util::count(before - lib.sessions.len(), "session", "sessions")
         ));
         dirty = true;
     }
@@ -311,7 +306,8 @@ fn load_locked(base: &Path) -> Result<Library, String> {
         }
     }
     if recovered > 0 {
-        lib.notes.push(format!("{recovered} session(s) were restored from their frame files."));
+        lib.notes
+            .push(format!("Restored from the frame files: {}.", crate::util::count(recovered, "session", "sessions")));
         dirty = true;
     }
     for u in unreadable {
@@ -449,6 +445,36 @@ pub(crate) mod tests {
         }
     }
 
+    /// Run `n` as the list shows it: imported at `at`, one minute at `fps`.
+    pub(crate) fn run_meta(n: u8, at: u64, fps: f64) -> SessionMeta {
+        let mut id = [0u8; 16];
+        id[0] = n;
+        SessionMeta {
+            version: 1,
+            id: Uuid::from_random_bytes(id),
+            title: format!("run {n}"),
+            game: String::new(),
+            notes: String::new(),
+            application: None,
+            format: SourceFormat::PresentMon2,
+            tool_version: None,
+            file_name: String::new(),
+            file_size: 0,
+            file_sha256: String::new(),
+            imported_at: at,
+            captured_at: None,
+            dropped: Default::default(),
+            series: vec![SeriesInfo {
+                kind: Some(MeasurementKind::PresentInterval),
+                frames: (fps * 60.0) as u64,
+                invalid: InvalidCounts::default(),
+                unavailable: 0,
+                duration_s: 60.0,
+            }],
+            context: None,
+        }
+    }
+
     pub(crate) fn sample_session(title: &str, sha: &str, frames: Vec<f32>) -> Session {
         let display: Vec<f32> = frames.iter().map(|v| v + 0.5).collect();
         let mk = |kind, f: &Vec<f32>| SeriesInfo {
@@ -470,7 +496,7 @@ pub(crate) mod tests {
             file_name: "x.csv".into(),
             file_size: 123,
             file_sha256: sha.into(),
-            imported_at: now_secs(),
+            imported_at: crate::util::now(),
             captured_at: None,
             dropped: crate::bench::model::Dropped::Reported(3),
             series: vec![mk(MeasurementKind::PresentInterval, &frames), mk(MeasurementKind::DisplayInterval, &display)],

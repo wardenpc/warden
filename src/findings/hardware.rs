@@ -9,7 +9,7 @@
 
 use super::{Area, Confidence, Finding, Fix, Hardware, Origin, Severity, READ_DIRECTLY};
 use crate::platform::MonitorCaps;
-use crate::probe::net::NetLink;
+use crate::probe::net::{speed_text, NetLink};
 use crate::probe::pcie::{Attach, LinkKind, PcieLink};
 use crate::probe::{
     cpu::Topology,
@@ -33,21 +33,8 @@ pub(crate) fn base_finding(
 
 fn base(key: impl Into<String>, area: Area, title: impl Into<String>, severity: Severity) -> Finding {
     Finding {
-        key: format!("hw:{}", key.into()),
-        origin: Origin::Hardware,
-        area,
-        title: title.into(),
-        severity,
         confidence: (severity != Severity::UnableToVerify).then_some((Confidence::Confirmed, READ_DIRECTLY)),
-        found: String::new(),
-        evidence: Vec::new(),
-        why: String::new(),
-        todo: None,
-        fix: None,
-        link: None,
-        tradeoffs: None,
-        reversibility: None,
-        validation: None,
+        ..Finding::new(format!("hw:{}", key.into()), Origin::Hardware, area, title.into(), severity)
     }
 }
 
@@ -64,21 +51,40 @@ pub(super) fn unreadable(why: &str) -> Finding {
 
 pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
     let laptop = h.facts.is_laptop() == Some(true);
+    let dual_x3d = h.facts.cpu.as_ref().is_some_and(crate::hw::CpuFacts::dual_ccd_x3d);
     let mut out = Vec::new();
     if let Ok(t) = &h.platform.topology {
-        out.extend(topology(t, h.facts.windows_build));
+        out.extend(topology(t, dual_x3d, h.facts.windows_build));
     }
     if let Some(model) = h.inventory.cpu.as_deref() {
         out.extend(microcode(model, &h.platform.microcode));
     }
     if let Ok(p) = &h.platform.power {
-        let dual_x3d = h.facts.cpu.as_ref().is_some_and(crate::hw::CpuFacts::dual_ccd_x3d);
         out.extend(cpu_power(p, laptop, dual_x3d));
+        let mode = h.platform.gaming.as_ref().and_then(|g| g.power_mode.as_ref().ok());
+        if let (Some(m), Some(f)) = (mode, out.iter_mut().find(|f| f.key == "hw:cpu_epp")) {
+            if *m != crate::probe::gaming::PowerMode::Balanced {
+                f.evidence.push(format!(
+                    "Windows' power mode is \"{}\". It can use its own value instead of the plan's.",
+                    m.label()
+                ));
+            }
+        }
         if h.facts.gpus.iter().any(crate::hw::GpuFacts::is_intel_arc) {
             aspm_on_arc(&mut out);
         }
     }
-    out.extend(memory(&h.inventory.memory_modules));
+    let mut mem = memory(&h.inventory.memory_modules);
+    if laptop {
+        mem.iter_mut().for_each(memory_on_a_laptop);
+    }
+    // Intel's H610 and H810 don't support memory overclocking (Intel ARK), so
+    // these boards may not offer the profile (the BIOS guide says so).
+    let chipset = h.inventory.board_model.as_deref().and_then(crate::knowledge::board::chipset);
+    if matches!(chipset, Some("H610" | "H810")) {
+        mem.iter_mut().filter(|f| f.key == "hw:mem_speed").for_each(less_certain);
+    }
+    out.extend(mem);
     out.extend(drive_health(h.inventory));
     let has_ssd = h.inventory.disks.iter().any(|d| d.media.as_deref().is_some_and(|m| m.contains("SSD")));
     if let Ok(on) = h.platform.trim {
@@ -104,9 +110,14 @@ pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
         out.push(pagefile(p, dumps_failed));
     }
     if let Ok(ev) = &h.platform.events {
-        let gpu = h.facts.gpus.first().map(|g| (g.name.as_str(), g.driver_raw.as_deref()));
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        out.extend(super::events::evaluate(ev, &h.inventory.memory_modules, &h.platform.write_caches, gpu, now));
+        let now = crate::util::now();
+        out.extend(super::events::evaluate(
+            ev,
+            &h.inventory.memory_modules,
+            &h.platform.write_caches,
+            &h.facts.gpus,
+            now,
+        ));
     }
     if let Ok(links) = &h.platform.pcie {
         let vram = |name: &str| {
@@ -119,8 +130,53 @@ pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
     let gpus: Vec<String> = h.inventory.gpus.iter().map(|g| g.name.clone()).collect();
     out.extend(monitor_on_igpu(&h.platform.monitors, &gpus, h.facts.is_laptop() == Some(false)));
     out.extend(gpu_support(&h.inventory.gpus));
+    out.extend(nvidia_log_writes(&h.facts.gpus));
     out.extend(handheld(h.inventory));
     out
+}
+
+/// GeForce drivers reported to keep writing a log to the drive while idle
+/// (NVIDIA bug 7116722). NVIDIA lists it as fixed in 621.40; the 621.35
+/// hotfix was reported not to stop it on every PC.
+const NVIDIA_LOG_WRITES: [&str; 3] = ["621.14", "621.24", "621.35"];
+
+/// Only for exactly these versions: a driver's age alone is never a finding.
+fn nvidia_log_writes(gpus: &[crate::hw::GpuFacts]) -> Option<Finding> {
+    let (g, v) = gpus.iter().filter(|g| g.vendor == crate::hw::GpuVendor::Nvidia).find_map(|g| {
+        let v = g.driver_vendor_version.as_deref()?;
+        NVIDIA_LOG_WRITES.contains(&v).then_some((g, v))
+    })?;
+    let mut f = base(
+        "nvidia_log_writes",
+        Area::Drivers,
+        "NVIDIA driver with a known drive-writing bug",
+        Severity::PotentialImprovement,
+    );
+    f.confidence = Some((
+        Confidence::Likely,
+        "The driver version is read from Windows. Not every PC with it is affected, and Warden didn't measure writes.",
+    ));
+    f.found = format!(
+        "{} uses driver {v}. Some PCs with this version keep writing a log file to the drive, even when idle.",
+        g.name.trim()
+    );
+    f.evidence = vec![
+        "Reports range from about 3 to 30 GB an hour. NVIDIA lists the bug (7116722) as fixed in 621.40.".into(),
+        if v == "621.35" {
+            "621.35 was the first fix, but some people reported that the writes came back.".into()
+        } else {
+            "Reported for 621.14 and 621.24 in November 2026.".into()
+        },
+    ];
+    f.why = "Constant writing wears an SSD for nothing. It isn't known to lower frame rates.".into();
+    f.todo = Some(
+        "Install NVIDIA's current driver from the NVIDIA app or its website. If a newer driver causes problems on \
+         your PC, NVIDIA's website also has the earlier ones."
+            .into(),
+    );
+    f.link = Some("https://www.nvidia.com/en-us/drivers/");
+    f.validation = Some("After installing the driver, press Refresh. The finding should go away.".into());
+    Some(f)
 }
 
 // ---------------------------------------------------------------------------
@@ -188,7 +244,9 @@ fn handheld(inv: &crate::sysinfo::SystemInfo) -> Option<Finding> {
 /// Windows 11's first build. Thread Director scheduling for hybrid CPUs is built for it.
 const WINDOWS_11_BUILD: u32 = 22000;
 
-fn topology(t: &Topology, build: Option<u32>) -> Vec<Finding> {
+/// Caches of different sizes mean 3D V-Cache only on a dual-CCD X3D: Ryzen AI
+/// laptop chips have a smaller cache for their compact cores.
+fn topology(t: &Topology, dual_x3d: bool, build: Option<u32>) -> Vec<Finding> {
     let mut out = Vec::new();
     let l3: Vec<String> = t.l3.iter().map(|c| format!("{} MB", c.size_bytes >> 20)).collect();
     let layout = match t.core_split() {
@@ -201,7 +259,7 @@ fn topology(t: &Topology, build: Option<u32>) -> Vec<Finding> {
         _ => format!(", {} L3 caches ({})", l3.len(), l3.join(", ")),
     };
 
-    if let Some(big) = t.larger_l3() {
+    if let Some(big) = t.larger_l3().filter(|_| dual_x3d) {
         let per = t.cores_per_l3();
         let mut f = base("cpu_layout", Area::Processor, "Processor layout", Severity::Informational);
         f.found = format!(
@@ -251,15 +309,38 @@ fn cpu_power(p: &power::CpuPower, laptop: bool, dual_x3d: bool) -> Vec<Finding> 
     let limit = if laptop { Severity::Informational } else { Severity::NeedsAttention };
     let where_to = "In Control Panel > Power Options > Change plan settings > Change advanced power settings > \
                     Processor power management.";
+    let below_full = "Below 100%, Windows stops the processor from boosting, so it runs well under its rated speed in \
+                      games. Some guides set 99% on purpose to stop boost for lower temperatures.";
+    // Warden's corrections don't reach the performance cores' own values.
+    let plan_defaults = "Control Panel doesn't list this value. \"Restore default settings for this plan\" in Control \
+                         Panel > Power Options > Change plan settings resets it, together with every other change made \
+                         to the plan.";
     let mut capped = false;
 
+    if let Some(max) = p.fast_max_state.filter(|m| *m < 100) {
+        capped = true;
+        let mut f = base("cpu_fast_max_state", Area::Processor, "Maximum processor state (performance cores)", limit);
+        f.found = format!("The active power plan limits the performance cores to {max}% when plugged in.");
+        f.why = below_full.into();
+        f.todo = Some(plan_defaults.into());
+        f.tradeoffs = Some("Full speed means more heat and power use under load.".into());
+        f.validation = Some(RECHECK_HW.into());
+        out.push(f);
+    }
     if let Some(max) = p.max_state.filter(|m| *m < 100) {
         capped = true;
-        let mut f = base("cpu_max_state", Area::Processor, "Maximum processor state", limit);
-        f.found = format!("The active power plan limits the processor to {max}% when plugged in.");
-        f.why = "Below 100%, Windows stops the processor from boosting, so it runs well under its rated speed in \
-                 games. Some guides set 99% on purpose to stop boost for lower temperatures."
-            .into();
+        // Hybrid processors: this value is the efficiency cores'.
+        let hybrid = p.fast_max_state.is_some();
+        let severity = if hybrid && !laptop { Severity::PotentialImprovement } else { limit };
+        let mut f = base("cpu_max_state", Area::Processor, "Maximum processor state", severity);
+        let cores = if hybrid { "efficiency cores" } else { "processor" };
+        f.found = format!("The active power plan limits the {cores} to {max}% when plugged in.");
+        f.why = if hybrid {
+            "Below 100%, these cores don't boost. Games run mainly on the performance cores, which have their own value."
+        } else {
+            below_full
+        }
+        .into();
         f.todo = Some(format!("Set Maximum processor state to 100%. {where_to}"));
         if !laptop {
             f.fix = Some(Fix::Tweak(crate::corrections::MAX_STATE));
@@ -287,7 +368,7 @@ fn cpu_power(p: &power::CpuPower, laptop: bool, dual_x3d: bool) -> Vec<Finding> 
         f.validation = Some(RECHECK_HW.into());
         out.push(f);
     }
-    if let Some(epp) = p.epp.filter(|e| *e >= 80) {
+    if let Some(epp) = p.fast_epp.or(p.epp).filter(|e| *e >= 80) {
         // Laptops: reported, never corrected (as Recommendations and profiles).
         let severity = if laptop { Severity::Informational } else { Severity::PotentialImprovement };
         let mut f = base("cpu_epp", Area::Processor, "Energy performance preference", severity);
@@ -305,6 +386,7 @@ fn cpu_power(p: &power::CpuPower, laptop: bool, dual_x3d: bool) -> Vec<Finding> 
                         .into(),
                 );
             }
+            _ if p.fast_epp.is_some() => f.todo = Some(plan_defaults.into()),
             Some(d) => {
                 f.todo = Some(format!(
                     "Apply sets it back to Windows' default for this plan ({d}) and re-applies the plan."
@@ -420,6 +502,13 @@ pub(crate) fn vmin_affected(model: &str) -> bool {
     }
 }
 
+/// The microcode revision of an affected processor that doesn't have Intel's
+/// fix yet. Shared with the BIOS guide, so both say the same.
+pub(crate) fn vmin_outdated(cpu: Option<&crate::hw::CpuFacts>, revision: &Result<u32, String>) -> Option<u32> {
+    let r = *revision.as_ref().ok()?;
+    (r < VMIN_FIXED && vmin_affected(&cpu?.model)).then_some(r)
+}
+
 fn microcode(model: &str, revision: &Result<u32, String>) -> Option<Finding> {
     if !vmin_affected(model) {
         return None;
@@ -442,9 +531,12 @@ fn microcode(model: &str, revision: &Result<u32, String>) -> Option<Finding> {
             f.why = why.into();
             f.todo = Some(
                 "Update the BIOS from your board maker's support page to a version with microcode \
-                 0x12F or later, and use Intel Default Settings for power limits. Warden can't update the BIOS."
+                 0x12F or later, and use Intel Default Settings for power limits. Follow the maker's steps, stay on \
+                 mains power, and have the BitLocker recovery key at hand if the drive is encrypted. An update resets \
+                 BIOS settings. System > BIOS guide has more. Warden can't update the BIOS."
                     .into(),
             );
+            f.fix = Some(Fix::Open("bios"));
             f.evidence = vec!["Microcode revision from the processor's registry entry (Update Revision).".into()];
             f.tradeoffs =
                 Some("Some boards lower power limits with the update; that's Intel's intended behaviour.".into());
@@ -590,13 +682,10 @@ pub(crate) fn rated_from_part(part: &str) -> Option<u32> {
                 .then(|| up[p..p + 2].parse::<u32>().ok().map(|v| v * 100))
                 .flatten()
         };
-        let prefix = &up[i..];
-        if (prefix.starts_with("KF4")
-            || prefix.starts_with("KF5")
-            || prefix.starts_with("HX4")
-            || prefix.starts_with("HX5"))
-            && i + 3 < b.len()
-        {
+        // Bytes, not text: a part number can hold other characters, and
+        // cutting one in half would panic.
+        let prefix = &b[i..];
+        if [b"KF4", b"KF5", b"HX4", b"HX5"].iter().any(|p| prefix.starts_with(*p)) && i + 3 < b.len() {
             if let Some(v) = short(i + 3).filter(|v| SPEEDS.contains(v)) {
                 found.push(v);
             }
@@ -646,6 +735,77 @@ fn memory(mods: &[MemoryModule]) -> Vec<Finding> {
     out
 }
 
+/// Why memory below its rating isn't a problem to fix on a laptop. Shared with
+/// the BIOS guide.
+pub(crate) const LAPTOP_MEMORY_NOTE: &str =
+    "On most laptops the maker or the processor sets the memory speed, and the BIOS has no EXPO or XMP profile to \
+     turn on.";
+
+/// A problem Warden isn't sure enough about to put on Overview: listed on
+/// Diagnostics as something that may help.
+fn less_certain(f: &mut Finding) {
+    if f.severity == Severity::NeedsAttention {
+        f.severity = Severity::PotentialImprovement;
+    }
+}
+
+/// Does the part number show a latency that only a profile reaches? Speeds
+/// such as DDR4-3200 and DDR5-5600 are sold with and without one: standard
+/// DDR4-3200 is CL20 to 24, DDR5-5600 CL46, DDR5-6400 CL52.
+fn profile_latency(part: &str, rated: u32) -> bool {
+    let up = part.to_ascii_uppercase();
+    let shown = |prefixes: &[&str], cl: std::ops::RangeInclusive<u32>| {
+        cl.into_iter().any(|cl| prefixes.iter().any(|p| up.contains(&format!("{p}{cl}"))))
+    };
+    match rated {
+        3200 => shown(&["3200C", "3200HC", "432C", "G32C"], 14..=18),
+        5600 => shown(&["5600C", "5600HC", "5600J", "5600U", "556C", "G56C"], 28..=36),
+        6400 => shown(&["6400C", "6400HC", "6400J", "6400U", "564C", "G64C"], 28..=40),
+        _ => false,
+    }
+}
+
+/// Clearly a kit with a profile that is off: matching desktop modules, sold
+/// above every standard speed or with a latency only a profile reaches. Mixed
+/// or partly unread modules may be held back by one of them.
+fn surely_a_profile_kit(mods: &[MemoryModule]) -> bool {
+    let Some(part) = mods.first().and_then(|m| m.part_number.as_deref()) else { return false };
+    let ddr5 = mods[0].mem_type == Some(34);
+    rated_from_part(part).is_some_and(|r| {
+        // DDR5-6400 also exists as standard memory.
+        let above = !standard_speed(mods[0].mem_type, r) && !(ddr5 && r == 6400);
+        above || profile_latency(part, r)
+    }) && mods
+        .iter()
+        .all(|m| m.form_factor == Some(DIMM) && m.part_number.as_deref().is_some_and(|p| p.trim() == part.trim()))
+}
+
+/// The memory findings, worded for a laptop: no slot names, no "unplug it" and
+/// no memory profile, which few laptops offer.
+fn memory_on_a_laptop(f: &mut Finding) {
+    if f.todo.is_none() {
+        return;
+    }
+    match f.key.as_str() {
+        "hw:mem_channels" => {
+            f.todo = Some(
+                "Check your laptop's manual for a second memory slot and which memory fits it. Some laptops have only \
+                 one, or memory that can't be changed. Opening it means disconnecting the battery first, so if you \
+                 haven't done that before, let a repair shop do it."
+                    .into(),
+            );
+        }
+        "hw:mem_speed" => {
+            f.severity = Severity::Informational;
+            f.why = LAPTOP_MEMORY_NOTE.into();
+            f.todo = None;
+            f.tradeoffs = None;
+            f.validation = None;
+        }
+        _ => {}
+    }
+}
+
 fn module_line(m: &MemoryModule) -> String {
     let slot = m.device_locator.as_deref().or(m.bank_label.as_deref()).unwrap_or("Unknown slot");
     let size = m.capacity.map(|c| format!("{} GB", c >> 30)).unwrap_or_else(|| "unknown size".into());
@@ -663,12 +823,20 @@ fn channels(mods: &[MemoryModule]) -> Option<Finding> {
     let evidence: Vec<String> = mods.iter().map(module_line).collect();
     let fix_text = "Install a second, identical module, or move the modules to the slots the motherboard manual \
                     names for two modules (usually A2 and B2). Turn the PC off and unplug it first.";
-    let why_single = "One memory channel halves the bandwidth the processor has. Games are sensitive to it, 1% \
-                      lows most: tests measured about 3-4% on a Ryzen 7 9800X3D, whose large cache hides much of \
-                      it, and dual channel raised 1% lows by up to 28% on a Core Ultra 9 285K.";
+    let why_single = "One memory channel halves the bandwidth the processor has. How much games lose depends on the \
+                      processor and the game: about 3% on average on a Ryzen 7 9800X3D, whose large cache hides \
+                      much of it, but on a Ryzen 7 7700X3D two games' 1% lows were 17% and 24% higher with two \
+                      modules. On a Core Ultra 9 285K, one game's 1% lows were 28% higher with two modules (which \
+                      also doubled the memory), while another barely changed.";
     if mods.len() == 1 {
         let mut f = base("mem_channels", Area::Memory, "Single-channel memory", Severity::NeedsAttention);
         f.confidence = Some((Confidence::Confirmed, FIRMWARE_REPORTED));
+        // A virtual machine reports its memory as one module, without a real
+        // part number.
+        let part = mods[0].part_number.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+        if part.is_empty() || part == "NONE" || part.starts_with("VMW") {
+            less_certain(&mut f);
+        }
         f.found = "One memory module is installed, so memory runs in single-channel mode.".into();
         f.why = why_single.into();
         f.todo = Some(fix_text.into());
@@ -713,15 +881,66 @@ fn channels(mods: &[MemoryModule]) -> Option<Finding> {
 /// the BIOS guide, so both judge EXPO/XMP the same way.
 pub(crate) fn running_and_rated(mods: &[MemoryModule]) -> Option<(u32, Option<u32>)> {
     let running = mods.iter().filter_map(|m| m.configured_mts).min()?;
-    let from_parts: Vec<u32> = mods.iter().filter_map(|m| m.part_number.as_deref().and_then(rated_from_part)).collect();
-    // A reported speed is evidence of a rating only when it's above the running speed.
-    let reported = mods.iter().filter_map(|m| m.speed_mts).max().filter(|s| *s > running);
+    // Most of Crucial's "CT" parts are standard-speed memory without a
+    // profile: their speed is what they can do, not something to turn on. The
+    // desktop DDR5-5600 ones (CT16G56C46U5) do have XMP and EXPO.
+    let plain = |p: &str| {
+        let p = p.trim().to_ascii_uppercase();
+        p.starts_with("CT") && !(p.contains("G56C46U"))
+    };
+    let from_parts: Vec<u32> = mods
+        .iter()
+        .filter_map(|m| m.part_number.as_deref())
+        .filter_map(|p| rated_from_part(p).filter(|r| !plain(p) || *r <= running))
+        .collect();
+    // A reported speed is evidence of a rating only when it's above the
+    // running speed and isn't a standard speed: standard memory reports its
+    // own maximum, which the processor or board may not reach, and there is
+    // no profile to turn on.
+    let reported = mods
+        .iter()
+        .filter_map(|m| m.speed_mts.filter(|s| !standard_speed(m.mem_type, *s)))
+        .max()
+        .filter(|s| *s > running);
     Some((running, from_parts.iter().copied().min().into_iter().chain(reported).max()))
+}
+
+/// Speeds memory runs at without an EXPO or XMP profile. Soldered laptop
+/// memory (LPDDR) never has one.
+fn standard_speed(mem_type: Option<u64>, mts: u32) -> bool {
+    match mem_type {
+        Some(34) => matches!(mts, 3200 | 3600 | 4000 | 4400 | 4800 | 5200 | 5600),
+        Some(26) | None => matches!(mts, 1600 | 1866 | 2133 | 2400 | 2666 | 2667 | 2933 | 3200),
+        Some(_) => true,
+    }
+}
+
+/// The speed AMD lists for four DDR5 modules (Ryzen 7 9800X3D: 3600 with four,
+/// 5600 with two). The lowest such rating Warden knows, used for every processor.
+const FOUR_DDR5_MTS: u32 = 3600;
+
+/// Why four DDR5 modules below their rating aren't a problem. Shared with the
+/// BIOS guide.
+pub(crate) const FOUR_DDR5_NOTE: &str =
+    "That is normal: processors usually support a lower speed with four DDR5 modules than with two (AMD lists \
+     DDR5-3600 with four on the Ryzen 7 9800X3D), and four often aren't stable at their full rated speed.";
+
+/// Four DDR5 modules at or above the speed processors support for four: below
+/// the kit's rating isn't something to fix. Shared with the BIOS guide.
+pub(crate) fn four_ddr5_at_supported_speed(mods: &[MemoryModule]) -> bool {
+    mods.len() == 4
+        && mods.iter().all(|m| m.mem_type == Some(34))
+        && running_and_rated(mods).is_some_and(|(running, _)| running >= FOUR_DDR5_MTS)
 }
 
 /// Below the rated speed by more than rounding.
 pub(crate) fn below_rated(running: u32, rated: u32) -> bool {
     running + 100 < rated
+}
+
+/// Above the rated speed by more than rounding: overclocked by hand.
+pub(crate) fn above_rated(running: u32, rated: u32) -> bool {
+    below_rated(rated, running)
 }
 
 fn speed(mods: &[MemoryModule]) -> Option<Finding> {
@@ -731,8 +950,16 @@ fn speed(mods: &[MemoryModule]) -> Option<Finding> {
     let evidence: Vec<String> = mods.iter().map(module_line).collect();
 
     match rated {
+        Some(r) if below_rated(running, r) && four_ddr5_at_supported_speed(mods) => {
+            let mut f = base("mem_speed", Area::Memory, "Memory speed with four modules", Severity::Informational);
+            f.confidence = Some((Confidence::Likely, FIRMWARE_REPORTED));
+            f.found = format!("Four memory modules run at {running} MT/s; they indicate {label}{r}.");
+            f.why = FOUR_DDR5_NOTE.into();
+            f.evidence = evidence;
+            Some(f)
+        }
         Some(r) if below_rated(running, r) => {
-            let mut f = base("mem_speed", Area::Memory, "Memory below its rated speed", Severity::PotentialImprovement);
+            let mut f = base("mem_speed", Area::Memory, "Memory below its rated speed", Severity::NeedsAttention);
             f.confidence = Some((
                 Confidence::Likely,
                 "The rating is taken from the part number or the speed the module reports; Warden can't read \
@@ -740,8 +967,8 @@ fn speed(mods: &[MemoryModule]) -> Option<Finding> {
             ));
             f.found = format!("Memory runs at {running} MT/s; the modules indicate {label}{r}.");
             f.why = "Kits rated above the standard speed need their EXPO (AMD) or XMP (Intel) profile turned on in \
-                     the BIOS. Without it they run at the slower standard speed, which costs frame rate in \
-                     CPU-heavy games."
+                     the BIOS. Without it they run at the slower standard speed. In CPU-heavy games that usually \
+                     costs a few percent of the frame rate, more in some, and least on processors with 3D V-Cache."
                 .into();
             f.todo = Some(
                 "In the BIOS, enable the memory profile: EXPO or XMP (ASUS: AI Overclock Tuner or D.O.C.P., MSI: \
@@ -751,18 +978,27 @@ fn speed(mods: &[MemoryModule]) -> Option<Finding> {
             );
             f.tradeoffs = Some(
                 "The profile is an overclock the kit is sold for. If the PC becomes unstable, turn it off again or \
-                 update the BIOS."
+                 update the BIOS. On an AMD processor, a profile above the processor's official memory speed voids \
+                 AMD's product warranty, AMD says, even when an AMD feature such as EXPO turns it on."
                     .into(),
             );
             f.evidence = evidence;
             f.validation = Some(RECHECK_HW.into());
+            if !surely_a_profile_kit(mods) {
+                less_certain(&mut f);
+            }
             Some(f)
         }
         Some(r) => {
             let mut f = base("mem_speed", Area::Memory, "Memory speed", Severity::Healthy);
             f.confidence = Some((Confidence::Likely, FIRMWARE_REPORTED));
-            f.found = format!("Memory runs at {running} MT/s, its rated {label}{r}.");
-            f.why = "The memory runs at the speed it's sold for.".into();
+            if above_rated(running, r) {
+                f.found = format!("Memory runs at {running} MT/s, faster than its rated {label}{r}.");
+                f.why = "That is a manual overclock. It's fine as long as the PC is stable.".into();
+            } else {
+                f.found = format!("Memory runs at {running} MT/s, its rated {label}{r}.");
+                f.why = "The memory runs at the speed it's sold for.".into();
+            }
             f.evidence = evidence;
             Some(f)
         }
@@ -955,7 +1191,12 @@ fn data_rate_gbps(pixel_clock_khz: u64, bits_per_color: u32) -> f64 {
     pixel_clock_khz as f64 * 1000.0 * (bits_per_color * 3) as f64 / 1e9
 }
 
-fn monitor_caps(m: &MonitorCaps) -> Option<Finding> {
+pub(crate) fn monitor_caps(m: &MonitorCaps) -> Option<Finding> {
+    // Duplicated displays share the modes both can show: a slower one limits
+    // the other, not its cable or port.
+    if m.duplicated {
+        return None;
+    }
     let edid = m.edid.as_ref().ok()?;
     let top = edid.max_at_native()?;
     // Compared only at the native resolution: other resolutions have other limits.
@@ -971,11 +1212,21 @@ fn monitor_caps(m: &MonitorCaps) -> Option<Finding> {
             format!("Refresh available: {}", m.label),
             Severity::Healthy,
         );
-        f.found =
-            format!("Windows offers up to {:.0} Hz at {res}, the highest the monitor advertises.", offered.round());
-        f.why = "Nothing between the graphics card and the monitor is holding back the refresh rate.".into();
+        f.found = format!(
+            "Windows offers up to {:.0} Hz at {res}, the highest the monitor advertises here.",
+            offered.round()
+        );
+        f.why = "The graphics card and cable carry everything the monitor asks for on this input. Some monitors \
+                 allow less over HDMI than over DisplayPort, or need an overclock option in their own menu: if yours \
+                 is sold as faster, check its manual."
+            .into();
         f.evidence = vec![format!("Highest refresh in the monitor's EDID at {res}: {:.0} Hz.", top.refresh_hz)];
         return Some(f);
+    }
+    // A laptop's own panel has no cable to check: the driver or the maker's
+    // app decides what it offers.
+    if m.connection.as_deref().is_some_and(|c| c.starts_with("Internal")) {
+        return None;
     }
     let bpc = m.bits_per_color.unwrap_or(8).max(6);
     let need = data_rate_gbps(top.pixel_clock_khz, bpc);
@@ -1045,9 +1296,10 @@ fn monitor_caps(m: &MonitorCaps) -> Option<Finding> {
     Some(f)
 }
 
-/// Refresh rates (Hz) where the frame-cap note applies. Below 360 Hz the
-/// usual "a few FPS under the refresh" advice (Blur Busters' tests, up to
-/// 240 Hz) holds; above 500 Hz nothing has been checked.
+/// Refresh rates (Hz) where the frame-cap note applies to every monitor.
+/// Below 360 Hz the usual "a few FPS under the refresh" advice (Blur Busters'
+/// tests, up to 240 Hz) also holds, so only the main monitor gets a number;
+/// above 500 Hz nothing has been checked.
 const FRAME_CAP_RANGE: std::ops::RangeInclusive<u32> = 360..=500;
 
 /// The refresh-scaled cap Hz × 3600 / (Hz + 3600), rounded down: what NVIDIA
@@ -1061,14 +1313,16 @@ fn refresh_scaled_cap(hz: u32) -> u32 {
 const VRR_UNKNOWN: &str = "Windows doesn't report whether G-SYNC or FreeSync is on, so this assumes it is; if it's \
                            off, this cap doesn't apply.";
 
-/// A frame-cap suggestion for variable refresh on 360-500 Hz monitors.
+/// A frame-cap suggestion for variable refresh: any 360-500 Hz monitor, and
+/// the main one from 120 Hz (one number for the screen games open on).
 /// Informational: Windows has no reliable per-monitor VRR reading, so the
 /// advice is shown with an explicit caveat (VRR_UNKNOWN) that it assumes
 /// G-SYNC or FreeSync is on.
 fn frame_cap(m: &MonitorCaps) -> Option<Finding> {
     let now = m.refresh_hz?;
     let hz = now.round() as u32;
-    if !FRAME_CAP_RANGE.contains(&hz) {
+    let fast = FRAME_CAP_RANGE.contains(&hz);
+    if !fast && !(m.primary && (120..*FRAME_CAP_RANGE.start()).contains(&hz)) {
         return None;
     }
     let cap = refresh_scaled_cap(hz);
@@ -1091,11 +1345,16 @@ fn frame_cap(m: &MonitorCaps) -> Option<Finding> {
         format!("Current refresh rate: {now:.2} Hz."),
         format!("{hz} × 3600 / ({hz} + 3600) = {cap} FPS (rounded down)."),
     ];
-    f.why = "Variable refresh only works while the frame rate stays below the refresh rate. The usual advice, a \
-             cap a few FPS below the refresh, comes from tests up to 240 Hz. At 360 Hz and above, frame times \
-             vary more than those few FPS allow, so frames can still reach the top of the range, where V-Sync \
-             delay or tearing returns. A refresh-scaled cap leaves more room."
-        .into();
+    f.why = if fast {
+        "Variable refresh only works while the frame rate stays below the refresh rate. The usual advice, a cap a \
+         few FPS below the refresh, comes from tests up to 240 Hz. At 360 Hz and above, frame times vary more than \
+         those few FPS allow, so frames can still reach the top of the range, where V-Sync delay or tearing \
+         returns. A refresh-scaled cap leaves more room."
+    } else {
+        "Variable refresh only works while the frame rate stays below the refresh rate. Above it, V-Sync delay or \
+         tearing returns. A cap a little lower helps keep frames in range."
+    }
+    .into();
     f.todo = Some(format!(
         "Optional: if you use variable refresh, set a cap of about {cap} FPS, in the game's own limiter where it \
          has one (otherwise in the graphics driver). Games with NVIDIA Reflex are reported to set a similar cap by \
@@ -1165,9 +1424,13 @@ fn monitor_on_igpu(monitors: &[MonitorCaps], gpus: &[String], desktop: bool) -> 
     if on_igpu.is_empty() {
         return None;
     }
+    // A side monitor on the motherboard is a common setup: only worth knowing
+    // when the main monitor, where games normally open, is on the card.
+    let main_on_card =
+        monitors.iter().any(|m| m.primary && m.adapter.as_deref().is_some_and(|a| gpu_kind(a) == GpuKind::Discrete));
+    let severity = if main_on_card { Severity::Informational } else { Severity::NeedsAttention };
     let names: Vec<String> = on_igpu.iter().map(|m| m.label.clone()).collect();
-    let mut f =
-        base("monitor_igpu", Area::Display, "Monitor on the motherboard's video output", Severity::NeedsAttention);
+    let mut f = base("monitor_igpu", Area::Display, "Monitor on the motherboard's video output", severity);
     f.confidence = Some((
         Confidence::Likely,
         "Which adapter drives each monitor is read from Windows; whether a graphics chip is built in or a card is \
@@ -1190,6 +1453,17 @@ fn monitor_on_igpu(monitors: &[MonitorCaps], gpus: &[String], desktop: bool) -> 
          keep games on the one connected to the card."
             .into(),
     );
+    if main_on_card {
+        f.found += " Your main monitor is on the graphics card.";
+        f.why = "This is fine for other windows. A game on that monitor either runs on the much slower built-in \
+                 graphics, or runs on the graphics card and has every frame copied across, which adds latency."
+            .into();
+        f.todo = Some(
+            "Nothing to do if you play on the main monitor. To play on this one, plug it into a port on the graphics \
+             card."
+                .into(),
+        );
+    }
     f.validation = Some(RECHECK_HW.into());
     Some(f)
 }
@@ -1260,11 +1534,12 @@ fn pagefile(p: &crate::probe::pagefile::Pagefile, dumps_failed: bool) -> Finding
 // Network links
 // ---------------------------------------------------------------------------
 
-fn speed_text(bps: u64) -> String {
-    match bps {
-        b if b >= 1_000_000_000 => format!("{} Gbps", (b as f64 / 1e9 * 10.0).round() / 10.0),
-        b => format!("{} Mbps", b / 1_000_000),
-    }
+/// The driver's Speed & Duplex value was read and is automatic (NDIS value 0).
+fn speed_automatic(nics: &[crate::hw::NicFacts], description: &str) -> bool {
+    nics.iter()
+        .find(|n| n.description.eq_ignore_ascii_case(description))
+        .and_then(|n| n.props.iter().find(|p| p.keyword.eq_ignore_ascii_case("*SpeedDuplex")))
+        .is_some_and(|p| p.effective().map(str::trim) == Some("0"))
 }
 
 /// NDIS standardized *SpeedDuplex values other than 0 (auto).
@@ -1426,6 +1701,7 @@ fn intel_i22x(l: &NetLink, nics: &[crate::hw::NicFacts]) -> Option<Finding> {
 fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
     let mut out = Vec::new();
     let mut fine = Vec::new();
+    let mut unknown = false;
     for l in links.iter().filter(|l| l.connected) {
         // Errors on any connected adapter.
         if l.packets >= 10_000 && l.errors >= 100 && l.errors * 1000 >= l.packets {
@@ -1457,24 +1733,58 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
         if !l.wireless {
             let mbps = l.speed_bps / 1_000_000;
             let rated = crate::probe::net::rated_mbps(&l.description);
-            match rated {
-                Some(r) if r >= 1000 && mbps > 0 && mbps <= 100 => {
-                    let mut f = base(
-                        "net_link",
-                        Area::Network,
-                        "Wired link running at 100 Mbps or less",
-                        Severity::PotentialImprovement,
-                    );
+            let supports =
+                rated.filter(|r| *r > mbps).map(|r| format!(", though it supports {}", speed_text(r * 1_000_000)));
+            let connected = format!("{} is connected at {}", l.description, speed_text(l.speed_bps));
+            const CRAWL: &str = "At 10 Mbps, one download or video fills the whole link, and everything else, games \
+                                 included, waits behind it.";
+            // (title, severity, found, why, what to do)
+            let slow = if let Some((was, at)) = l.slower_since {
+                Some((
+                    "Network link slower than before",
+                    Severity::NeedsAttention,
+                    format!(
+                        "{connected}. It was {} before Warden changed this adapter's settings ({}).",
+                        speed_text(was),
+                        crate::knowledge::update::date(at)
+                    ),
+                    if mbps <= 10 {
+                        CRAWL
+                    } else {
+                        "A network link picks its speed again whenever the adapter restarts, and can settle on a \
+                         slower one. Downloads are then capped."
+                    },
+                    "Unplug the network cable and plug it back in, then restart the PC if that doesn't help. If it \
+                     stays slow, try another cable and router port, then revert Warden's network adapter settings.",
+                ))
+            } else if mbps > 0 && mbps <= 10 {
+                Some((
+                    "Wired link running at 10 Mbps or less",
+                    Severity::NeedsAttention,
+                    format!("{connected}{}.", supports.unwrap_or_default()),
+                    CRAWL,
+                    "Unplug the network cable and plug it back in, then restart the PC if that doesn't help. If it \
+                     stays at this speed, try another cable and another port on the router, switch or wall socket.",
+                ))
+            } else if mbps > 0 && mbps <= 100 && rated.is_some_and(|r| r >= 1000) {
+                Some((
+                    "Wired link running at 100 Mbps or less",
+                    Severity::PotentialImprovement,
+                    format!("{connected}{}.", supports.unwrap_or_default()),
+                    "At 100 Mbps, downloads and game updates are capped, and the link is slower to clear bursts. \
+                     Latency in games changes very little.",
+                    "A link stuck at 100 Mbps usually means a damaged cable (a broken wire pair) or a 100 Mbps port \
+                     on the router, switch or wall socket. Try another cable and port.",
+                ))
+            } else {
+                None
+            };
+            match slow {
+                Some((title, severity, found, why, todo)) => {
+                    let mut f = base("net_link", Area::Network, title, severity);
                     f.confidence = Some((Confidence::Likely, "The link speed is read directly; the cause isn't."));
-                    f.found = format!(
-                        "{} is connected at {}, though it supports {}.",
-                        l.description,
-                        speed_text(l.speed_bps),
-                        speed_text(r * 1_000_000)
-                    );
-                    f.why = "At 100 Mbps, downloads and game updates are capped, and the link is slower to clear \
-                             bursts. Latency in games changes very little."
-                        .into();
+                    f.found = found;
+                    f.why = why.into();
                     match forced_speed(nics, &l.description) {
                         Some((s, _)) => {
                             f.evidence.push(format!("The adapter's Speed & Duplex setting is fixed at \"{s}\"."));
@@ -1485,25 +1795,25 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
                             );
                         }
                         None => {
-                            f.evidence
-                                .push("Speed & Duplex is on automatic, so the link negotiated this speed.".into());
-                            f.todo = Some(
-                                "A link stuck at 100 Mbps usually means a damaged cable (a broken wire pair) or a \
-                                 100 Mbps port on the router, switch or wall socket. Try another cable and port."
-                                    .into(),
-                            );
+                            if speed_automatic(nics, &l.description) {
+                                f.evidence
+                                    .push("Speed & Duplex is on automatic, so the link negotiated this speed.".into());
+                            }
+                            f.todo = Some(todo.into());
                         }
                     }
                     f.validation = Some(RECHECK_HW.into());
                     out.push(f);
                 }
-                _ if mbps > 0 => {
+                None if mbps > 0 => {
+                    // Below gigabit, only the name could say whether that's all it does.
+                    unknown |= rated.is_none() && mbps < 1000;
                     fine.push(format!("{} connected at {}", l.description, speed_text(l.speed_bps)));
                     if let Some((s, half)) = forced_speed(nics, &l.description) {
                         out.push(speed_fixed(l, &s, half));
                     }
                 }
-                _ => {}
+                None => {}
             }
             if let Some(f) = intel_i22x(l, nics) {
                 out.push(f);
@@ -1553,9 +1863,15 @@ fn network(links: &[NetLink], nics: &[crate::hw::NicFacts]) -> Vec<Finding> {
         }
     }
     if !fine.is_empty() {
-        let mut f = base("net_link", Area::Network, "Wired link speed", Severity::Healthy);
+        let severity = if unknown { Severity::Informational } else { Severity::Healthy };
+        let mut f = base("net_link", Area::Network, "Wired link speed", severity);
         f.found = format!("{}.", fine.join("; "));
-        f.why = "The wired link isn't slowing the connection.".into();
+        f.why = if unknown {
+            "The adapter's name doesn't say how fast it can go, so Warden can't tell whether this is its full speed."
+        } else {
+            "The wired link isn't slowing the connection."
+        }
+        .into();
         out.push(f);
     }
     out
@@ -1664,7 +1980,12 @@ fn free_space(volumes: &[Volume]) -> Vec<Finding> {
     if !ok.is_empty() {
         let mut f = base("space", Area::Storage, "Free space", Severity::Healthy);
         f.found = format!("{}.", ok.join(", "));
-        f.why = "Every fixed drive has at least 10% free.".into();
+        f.why = if out.is_empty() {
+            "Every fixed drive has at least 10% free."
+        } else {
+            "These drives have enough free space."
+        }
+        .into();
         out.push(f);
     }
     out
@@ -1691,6 +2012,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn standard_speed_memory_isnt_told_to_enable_a_profile() {
+        let rated = |m: &[MemoryModule]| running_and_rated(m).unwrap().1;
+        // JEDEC DDR5-5600 held to 5200 or lower by the processor or board.
+        assert_eq!(rated(&[module("A", "A2", "M425R1GB4BB0", 5200, 5600)]), None);
+        assert_eq!(rated(&[module("A", "A2", "CT16G48C40U5", 4400, 4800)]), None);
+        assert_eq!(rated(&[module("A", "A2", "CT16G56C46S5", 4800, 5600)]), None, "laptop memory");
+        // Characters outside ASCII don't break the read.
+        assert_eq!(rated_from_part("\u{ff}\u{ff}KF560C36\u{fffd}"), Some(6000));
+        assert_eq!(rated_from_part("\u{fffd}\u{ae}"), None);
+        // Crucial's desktop DDR5-5600 has XMP and EXPO.
+        assert_eq!(rated(&[module("A", "A2", "CT16G56C46U5", 4800, 5600)]), Some(5600));
+        // A speed no standard module has is a profile, and so is a profile kit's part number.
+        assert_eq!(rated(&[module("A", "A2", "unknown", 4800, 6000)]), Some(6000));
+        assert_eq!(rated(&[module("A", "A2", "CMK32GX5M2B5600C36", 4800, 4800)]), Some(5600));
+        let ddr4 = MemoryModule { mem_type: Some(26), ..module("A", "A2", "x", 2666, 3200) };
+        assert_eq!(rated(&[ddr4]), None);
+        let soldered = MemoryModule { mem_type: Some(35), ..module("A", "A2", "x", 6400, 7500) };
+        assert_eq!(rated(&[soldered]), None);
+    }
+
     fn find<'a>(v: &'a [Finding], key: &str) -> &'a Finding {
         v.iter().find(|f| f.key == format!("hw:{key}")).unwrap_or_else(|| panic!("no {key} in {v:#?}"))
     }
@@ -1711,6 +2053,27 @@ mod tests {
         assert!(find(&f, "mem_channels").found.contains("channels A and B"));
         assert_eq!(find(&f, "mem_speed").severity, Severity::Healthy);
         assert!(!has(&f, "mem_mixed"));
+    }
+
+    #[test]
+    fn four_ddr5_modules_below_their_rating_are_not_a_problem() {
+        let kit = |n: usize, mts: u32| -> Vec<MemoryModule> {
+            [("A", "DIMMA1"), ("A", "DIMMA2"), ("B", "DIMMB1"), ("B", "DIMMB2")][4 - n..]
+                .iter()
+                .map(|(c, slot)| module(&format!("P0 CHANNEL {c}"), slot, "F5-6000J3038F16G", mts, 6000))
+                .collect()
+        };
+        for mts in [3600, 4800] {
+            let f = memory(&kit(4, mts));
+            assert_eq!(find(&f, "mem_speed").severity, Severity::Informational, "{mts}");
+            assert!(find(&f, "mem_speed").todo.is_none());
+        }
+        // Below what AMD lists for four, two modules, and DDR4: as before.
+        let ddr4: Vec<_> = kit(4, 4800).into_iter().map(|m| MemoryModule { mem_type: Some(26), ..m }).collect();
+        for mods in [kit(4, 3200), kit(2, 4800), ddr4] {
+            assert_eq!(find(&memory(&mods), "mem_speed").severity, Severity::NeedsAttention);
+        }
+        assert_eq!(find(&memory(&kit(4, 6000)), "mem_speed").severity, Severity::Healthy);
     }
 
     #[test]
@@ -1839,15 +2202,74 @@ mod tests {
     }
 
     #[test]
+    fn overclocked_memory_isnt_called_its_rated_speed() {
+        let f = memory(&[module("P0 CHANNEL A", "DIMMA2", "F5-6000J3038F16G", 6400, 4800)]);
+        let s = find(&f, "mem_speed");
+        assert_eq!(s.severity, Severity::Healthy);
+        assert_eq!(s.found, "Memory runs at 6400 MT/s, faster than its rated DDR5-6000.");
+        assert!(!s.why.contains("sold for"), "{}", s.why);
+    }
+
+    #[test]
+    fn a_laptop_gets_no_desktop_memory_steps() {
+        let mut one = memory(&[module("P0 CHANNEL A", "DIMM 0", "F5-5600S4040A16G", 5200, 5600)]);
+        one.iter_mut().for_each(memory_on_a_laptop);
+        let speed = find(&one, "mem_speed");
+        assert_eq!((speed.severity, &speed.todo), (Severity::Informational, &None));
+        let ch = find(&one, "mem_channels");
+        assert_eq!(ch.severity, Severity::NeedsAttention, "one module still costs frame rate");
+        let todo = ch.todo.as_deref().unwrap();
+        assert!(todo.contains("battery") && !todo.contains("A2"), "{todo}");
+    }
+
+    #[test]
     fn expo_off_is_a_likely_improvement() {
         let f = memory(&[
             module("P0 CHANNEL A", "DIMMA2", "F5-6000J3038F16G", 4800, 4800),
             module("P0 CHANNEL B", "DIMMB2", "F5-6000J3038F16G", 4800, 4800),
         ]);
         let s = find(&f, "mem_speed");
-        assert_eq!(s.severity, Severity::PotentialImprovement);
+        assert_eq!(s.severity, Severity::NeedsAttention);
         assert_eq!(s.confidence.unwrap().0, Confidence::Likely);
         assert!(s.found.contains("4800") && s.found.contains("DDR5-6000"), "{}", s.found);
+        // Not sure enough for Overview: a standard speed, or modules that differ.
+        for mods in [
+            vec![
+                module("A", "DIMMA2", "F5-5600S4645A16G", 4800, 4800),
+                module("B", "DIMMB2", "F5-5600S4645A16G", 4800, 4800),
+            ],
+            vec![
+                module("A", "DIMMA2", "F5-6000J3038F16G", 4800, 4800),
+                module("B", "DIMMB2", "F5-6400J3239G16G", 4800, 4800),
+            ],
+            vec![module("A", "DIMMA2", "F5-6000J3038F16G", 4800, 4800), module("B", "DIMMB2", "", 4800, 4800)],
+        ] {
+            assert_eq!(find(&memory(&mods), "mem_speed").severity, Severity::PotentialImprovement);
+        }
+        for part in ["CT16G64C52CU5", "TED516G6400C5201"] {
+            assert!(!surely_a_profile_kit(&[module("A", "DIMMA2", part, 5600, 6400)]), "{part}");
+        }
+        // The latency gives a profile away at a standard speed too.
+        for (part, mem_type) in [
+            ("F4-3200C16-16GVK", 26),
+            ("CMK32GX4M2B3200C16", 26),
+            ("KF432C16BB1/16", 26),
+            ("F5-5600J3636C16G", 34),
+            ("F5-6400J3239G16G", 34),
+            ("KF564C32BBK2-32", 34),
+            ("CP16G64C38U5B", 34),
+            ("BL8G32C16U4B", 26),
+            ("F5-6000J3038F16G", 34),
+        ] {
+            let m = MemoryModule { mem_type: Some(mem_type), ..module("A", "DIMMA2", part, 2133, 2133) };
+            assert!(surely_a_profile_kit(&[m]), "{part}");
+        }
+        for (part, mem_type) in [("CT16G4DFRA32A", 26), ("KVR32N22S8/16", 26), ("F5-5600S4645A16G", 34)] {
+            let m = MemoryModule { mem_type: Some(mem_type), ..module("A", "DIMMA2", part, 2133, 2133) };
+            assert!(!surely_a_profile_kit(&[m]), "{part}");
+        }
+        let vm = memory(&[module("A", "DIMM 0", "VMW-8192MB", 4800, 4800)]);
+        assert_eq!(find(&vm, "mem_channels").severity, Severity::PotentialImprovement);
         // No rating anywhere: informational only, no claim.
         let unknown = memory(&[
             module("P0 CHANNEL A", "DIMMA2", "", 4800, 4800),
@@ -1873,7 +2295,33 @@ mod tests {
             aspm: Some(aspm),
             boost_default: Some(2),
             epp_default: Some(33),
+            ..Default::default()
         }
+    }
+
+    /// On a hybrid processor the plan's usual values are the efficiency cores';
+    /// the performance cores have their own.
+    #[test]
+    fn hybrid_processors_are_judged_by_the_performance_cores_own_values() {
+        let hybrid = |slow: u32, fast: u32, epp: u32, fast_epp: u32| power::CpuPower {
+            fast_max_state: Some(fast),
+            fast_epp: Some(fast_epp),
+            ..power(slow, 5, 2, epp, 0)
+        };
+        let f = cpu_power(&hybrid(99, 100, 90, 33), false, false);
+        assert_eq!(find(&f, "cpu_max_state").severity, Severity::PotentialImprovement);
+        assert!(find(&f, "cpu_max_state").found.contains("efficiency cores"));
+        assert!(!has(&f, "cpu_fast_max_state") && !has(&f, "cpu_epp") && !has(&f, "cpu_power"));
+
+        let f = cpu_power(&hybrid(100, 80, 33, 90), false, false);
+        let c = find(&f, "cpu_fast_max_state");
+        assert_eq!((c.severity, &c.fix), (Severity::NeedsAttention, &None), "Warden's fix doesn't reach these cores");
+        assert!(!has(&f, "cpu_power"), "never called full speed");
+        assert_eq!(find(&f, "cpu_epp").fix, None);
+
+        let f = cpu_power(&hybrid(100, 100, 33, 33), false, false);
+        assert_eq!(f.len(), 1);
+        assert_eq!(find(&f, "cpu_power").severity, Severity::Healthy);
     }
 
     #[test]
@@ -2012,6 +2460,8 @@ mod tests {
     fn caps(conn: &str, res: (u32, u32), offered: &[f64]) -> MonitorCaps {
         MonitorCaps {
             label: "Dell AW2524HF".into(),
+            primary: true,
+            duplicated: false,
             adapter: Some("AMD Radeon RX 9070 XT".into()),
             connection: Some(conn.into()),
             resolution: Some(res),
@@ -2084,6 +2534,27 @@ mod tests {
         assert!(monitor_on_igpu(&[m.clone()], &gpus[1..], true).is_none(), "no graphics card");
         m.adapter = Some("Some Virtual Adapter".into());
         assert!(monitor_on_igpu(&[m], &gpus, true).is_none(), "unknown adapter");
+    }
+
+    #[test]
+    fn a_side_monitor_on_the_motherboard_is_only_worth_knowing() {
+        let gpus = vec!["AMD Radeon RX 9070 XT".to_string(), "AMD Radeon(TM) Graphics".to_string()];
+        let main = caps("DisplayPort", (1920, 1080), &[500.0]);
+        let mut side = caps("HDMI", (1920, 1080), &[60.0]);
+        side.label = "Side".into();
+        side.primary = false;
+        side.adapter = Some("AMD Radeon(TM) Graphics".into());
+        let f = monitor_on_igpu(&[main.clone(), side.clone()], &gpus, true).unwrap();
+        assert_eq!(f.severity, Severity::Informational);
+        assert!(f.found.starts_with("Side is driven by") && f.found.contains("main monitor is on the graphics card"));
+        assert!(f.todo.unwrap().starts_with("Nothing to do"));
+        // The other way round, or a main monitor on an adapter Warden doesn't know: as before.
+        let (mut a, mut b) = (main, side);
+        (a.primary, b.primary) = (false, true);
+        assert_eq!(monitor_on_igpu(&[a.clone(), b.clone()], &gpus, true).unwrap().severity, Severity::NeedsAttention);
+        (a.primary, b.primary) = (true, false);
+        a.adapter = Some("Some Virtual Adapter".into());
+        assert_eq!(monitor_on_igpu(&[a, b], &gpus, true).unwrap().severity, Severity::NeedsAttention);
     }
 
     #[test]
@@ -2200,8 +2671,22 @@ mod tests {
         let i226 = network(&[nl("Intel(R) Ethernet Controller I226-V", 1000)], &[]);
         assert!(i226.iter().any(|f| f.severity == Severity::Healthy));
         assert!(i226.iter().all(|f| matches!(f.severity, Severity::Healthy | Severity::Informational)), "{i226:#?}");
-        // Unknown rating: nothing judged.
-        assert_eq!(network(&[nl("USB Ethernet", 100)], &[])[0].severity, Severity::Healthy);
+        // Unknown rating: nothing judged, and not called healthy either.
+        assert_eq!(network(&[nl("USB Ethernet", 100)], &[])[0].severity, Severity::Informational);
+        assert_eq!(network(&[nl("USB Ethernet", 1000)], &[])[0].severity, Severity::Healthy);
+        // 10 Mbps is a fault whatever the adapter's name says.
+        for (name, supports) in [("USB Ethernet", false), ("Realtek PCIe GbE Family Controller", true)] {
+            let f = &network(&[nl(name, 10)], &[])[0];
+            assert_eq!(f.severity, Severity::NeedsAttention);
+            assert!(f.why.contains("fills the whole link") && f.found.contains("supports 1 Gbps") == supports, "{f:?}");
+        }
+        // Slower than before Warden changed the adapter.
+        let mut dropped = nl("Realtek PCIe GbE Family Controller", 100);
+        dropped.slower_since = Some((1_000_000_000, 1_798_000_000));
+        let f = &network(&[dropped], &[])[0];
+        assert_eq!((f.title.as_str(), f.severity), ("Network link slower than before", Severity::NeedsAttention));
+        assert!(f.found.contains("at 100 Mbps. It was 1 Gbps before") && f.found.contains("2026-"), "{}", f.found);
+        assert!(f.todo.as_deref().unwrap().contains("revert Warden's network adapter settings"));
         // Errors.
         let mut bad = nl("Realtek PCIe GbE Family Controller", 1000);
         bad.errors = 5000;
@@ -2215,6 +2700,17 @@ mod tests {
         assert!(wf[0].evidence.iter().any(|e| e.contains("2.4 GHz")));
         w.wifi.as_mut().unwrap().signal = Some(90);
         assert_eq!(network(&[w], &[])[0].severity, Severity::Informational);
+    }
+
+    /// 6 GHz uses channel numbers 1, 5, 9 and 13 too: no advice to move to 5 GHz there.
+    #[test]
+    fn a_channel_shared_by_2_4_and_6_ghz_gets_no_band_advice() {
+        let mut w = nl("Wi-Fi 6E", 0);
+        w.wireless = true;
+        w.wifi = Some(crate::probe::net::Wifi { signal: Some(35), channel: Some(5) });
+        let f = &network(&[w], &[])[0];
+        assert_eq!(f.evidence, ["Signal 35%.", "Band: 2.4 GHz, or 6 GHz on a Wi-Fi 6E/7 router."]);
+        assert!(!f.todo.as_deref().unwrap().contains("5 GHz"), "{:?}", f.todo);
     }
 
     #[test]
@@ -2259,8 +2755,13 @@ mod tests {
         // HDMI capped at 240 Hz: 500 Hz exceeds HDMI 2.0, 240 Hz fits it.
         let hdmi = monitor_caps(&caps("HDMI", (1920, 1080), &[60.0, 240.0])).unwrap();
         assert!(hdmi.evidence.iter().any(|e| e.contains("HDMI 2.0")));
+        // A laptop's own panel: no advice about its cable.
+        assert!(monitor_caps(&caps("Internal (eDP)", (1920, 1080), &[60.0])).is_none());
         // Not at native resolution: not compared.
         assert!(monitor_caps(&caps("DisplayPort", (1280, 720), &[60.0])).is_none());
+        // Duplicated with a slower display: no advice about its cable.
+        let dup = MonitorCaps { duplicated: true, ..caps("DisplayPort", (1920, 1080), &[60.0]) };
+        assert!(monitor_caps(&dup).is_none());
         // EDID not trusted: nothing said.
         let mut bad = caps("DisplayPort", (1920, 1080), &[60.0]);
         bad.edid = Err("the stored EDID belongs to a different monitor".into());
@@ -2274,7 +2775,7 @@ mod tests {
         assert_eq!(refresh_scaled_cap(500), 439);
         let at = |hz: Option<f64>| {
             let mut m = caps("DisplayPort", (1920, 1080), &[60.0, 500.0]);
-            m.refresh_hz = hz;
+            (m.refresh_hz, m.primary) = (hz, false);
             frame_cap(&m)
         };
         let f = at(Some(499.99)).unwrap();
@@ -2289,9 +2790,23 @@ mod tests {
         );
         assert!(f.todo.unwrap().starts_with("Optional"));
         assert_eq!(at(Some(359.97)).unwrap().evidence[1], "360 × 3600 / (360 + 3600) = 327 FPS (rounded down).");
-        // Outside 360-500 Hz, or the current rate unknown: nothing said.
+        // Below 360 Hz only the main monitor, from 120 Hz.
+        let main = |hz| {
+            let mut m = caps("DisplayPort", (1920, 1080), &[60.0, 500.0]);
+            (m.refresh_hz, m.primary) = (hz, true);
+            frame_cap(&m)
+        };
+        for (hz, cap) in [(119.88, 116), (143.98, 138), (239.76, 225), (345.0, 314)] {
+            let f = main(Some(hz)).unwrap();
+            assert!(f.found.contains(&format!("about {cap} FPS")), "{}", f.found);
+            assert!(!f.why.contains("360 Hz"), "{}", f.why);
+        }
+        // A side monitor, a slower or faster one, or an unknown rate: nothing said.
         for hz in [Some(240.0), Some(345.0), Some(540.0), None] {
             assert!(at(hz).is_none(), "{hz:?}");
+        }
+        for hz in [Some(60.0), Some(100.0), Some(540.0), None] {
+            assert!(main(hz).is_none(), "{hz:?}");
         }
     }
 
@@ -2372,16 +2887,29 @@ mod tests {
     #[test]
     fn topology_findings() {
         let t = parse(&fixtures::dual_ccd(96, 32)).unwrap();
-        let f = topology(&t, Some(26100));
+        let f = topology(&t, true, Some(26100));
         let l = find(&f, "cpu_layout");
         assert_eq!(l.severity, Severity::Informational);
         assert!(l.found.contains("96 MB"), "{}", l.found);
         let hybrid = parse(&fixtures::hybrid()).unwrap();
-        assert_eq!(find(&topology(&hybrid, Some(19045)), "hybrid_win10").severity, Severity::PotentialImprovement);
-        assert!(!has(&topology(&hybrid, Some(26100)), "hybrid_win10"));
-        assert!(!has(&topology(&hybrid, None), "hybrid_win10"), "unknown build: no claim");
+        assert_eq!(
+            find(&topology(&hybrid, false, Some(19045)), "hybrid_win10").severity,
+            Severity::PotentialImprovement
+        );
+        assert!(!has(&topology(&hybrid, false, Some(26100)), "hybrid_win10"));
+        assert!(!has(&topology(&hybrid, false, None), "hybrid_win10"), "unknown build: no claim");
         let single = parse(&fixtures::dual_ccd(32, 32)).unwrap();
-        assert_eq!(find(&topology(&single, Some(26100)), "cpu_layout").severity, Severity::Healthy);
+        assert_eq!(find(&topology(&single, false, Some(26100)), "cpu_layout").severity, Severity::Healthy);
+    }
+
+    /// Ryzen AI 9 HX 370: 16 MB for the Zen 5 cores, 8 MB for the Zen 5c ones, no 3D V-Cache.
+    #[test]
+    fn different_cache_sizes_alone_are_not_3d_v_cache() {
+        let f = topology(&parse(&fixtures::dual_ccd(16, 8)).unwrap(), false, Some(26100));
+        let l = find(&f, "cpu_layout");
+        assert_eq!(l.severity, Severity::Healthy);
+        assert!(l.found.contains("2 L3 caches (16 MB, 8 MB)"), "{}", l.found);
+        assert!(!l.found.contains("V-Cache") && !l.why.contains("V-Cache"), "{l:#?}");
     }
 
     fn disk(model: &str, media: &str, health: Option<u64>) -> DiskInfo {
@@ -2416,10 +2944,27 @@ mod tests {
         let ok = free_space(&[v("C:", 465, 182, true), v("D:", 954, 404, false)]);
         assert_eq!(ok.len(), 1);
         assert_eq!(find(&ok, "space").severity, Severity::Healthy);
+        assert!(find(&ok, "space").why.contains("Every fixed drive"));
         let low = free_space(&[v("C:", 1000, 150, false), v("D:", 1000, 50, false), v("E:", 100, 15, true)]);
         assert!(!has(&low, "space:C:"), "15% free is fine");
         assert_eq!(find(&low, "space:D:").severity, Severity::PotentialImprovement, "5% on a data drive");
         assert_eq!(find(&low, "space:E:").severity, Severity::NeedsAttention, "system drive under 20 GB");
+    }
+
+    #[test]
+    fn the_fine_drives_card_doesnt_speak_for_a_full_one() {
+        let v = |l: &str, free_gb: u64, system: bool| Volume {
+            letter: l.into(),
+            total_bytes: 1000 << 30,
+            free_bytes: free_gb << 30,
+            system,
+            disk: None,
+        };
+        let f = free_space(&[v("C:", 50, true), v("D:", 400, false)]);
+        assert_eq!(find(&f, "space:C:").severity, Severity::NeedsAttention);
+        let fine = find(&f, "space");
+        assert!(fine.found.contains("D:") && !fine.found.contains("C:"), "{}", fine.found);
+        assert!(!fine.why.contains("Every"), "{}", fine.why);
     }
 
     fn card(name: &str, vendor: u16, device: u16, driver_date: &str) -> crate::sysinfo::GpuInfo {
@@ -2459,6 +3004,29 @@ mod tests {
         ] {
             assert!(gpu_support(std::slice::from_ref(&g)).is_empty(), "{}", g.name);
         }
+    }
+
+    #[test]
+    fn nvidia_log_bug_is_named_for_exactly_the_reported_versions() {
+        let gpu = |vendor, v: Option<&str>| crate::hw::GpuFacts {
+            vendor,
+            name: "NVIDIA GeForce RTX 4090".into(),
+            driver_raw: None,
+            driver_vendor_version: v.map(Into::into),
+            driver_date: None,
+        };
+        use crate::hw::GpuVendor::{Amd, Nvidia};
+        for v in ["621.14", "621.24", "621.35"] {
+            let f = nvidia_log_writes(&[gpu(Nvidia, Some(v))]).unwrap();
+            assert!(f.found.contains(v) && f.severity == Severity::PotentialImprovement);
+        }
+        for v in [Some("621.01"), Some("621.40"), Some("560.94"), None] {
+            assert!(nvidia_log_writes(&[gpu(Nvidia, v)]).is_none(), "{v:?}");
+        }
+        assert!(nvidia_log_writes(&[gpu(Amd, Some("621.14"))]).is_none());
+        // Windows' form of the version: 32.0.16.2114 is 621.14.
+        let shown = crate::hw::vendor_driver_version(Nvidia, "32.0.16.2114");
+        assert_eq!(shown.as_deref(), Some("621.14"));
     }
 
     #[test]
@@ -2529,16 +3097,20 @@ mod tests {
             restore_points: e(),
             checks: Default::default(),
             read_at: 0,
-            boot_options: e(),
+            clock_read_ns: None,
             update_hold: e(),
             uac: e(),
             os_build: None,
+            os_edition: None,
             ipv6_disabled: e(),
             system_path: e(),
             hosts: e(),
+            pxhlpa: None,
         };
         let monitor = MonitorCaps {
             label: "Display 1".into(),
+            primary: true,
+            duplicated: false,
             adapter: None,
             connection: None,
             resolution: None,

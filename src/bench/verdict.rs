@@ -38,8 +38,8 @@
 //! 6. **Measurement** (first shared kind, average FPS and slowest 1% avg FPS,
 //!    the "1% low"): a metric shows a measurable difference only when the two
 //!    groups' run ranges don't overlap ([`Variation::Separate`]) and the
-//!    difference doesn't round to zero. Otherwise it is within run-to-run
-//!    variation.
+//!    difference is at least [`MIN_DIFF_PCT`] (1%): runs held by an FPS cap
+//!    barely vary, so their ranges separate over nothing.
 //!    - Neither metric measurable: No measurable difference.
 //!    - Measurable in opposite directions: Inconclusive.
 //!    - Otherwise the measurable direction(s): Measured benefit or Worse.
@@ -60,6 +60,8 @@ use super::report;
 pub const MIN_RUNS: usize = compare::MIN_RUNS_FOR_RANGE;
 /// Runs per group needed when run-to-run variation is above HIGH_CV_PCT.
 pub const MIN_RUNS_NOISY: usize = 5;
+/// Smallest difference (%) called a benefit or worse.
+pub const MIN_DIFF_PCT: f64 = 1.0;
 
 /// Always shown with a verdict.
 pub const LIMITS: &str = "This is what your runs measured on this PC, not proof of what caused it. Warden can't see \
@@ -78,8 +80,8 @@ pub const INTERLEAVED: &str = "The runs of the two groups were recorded interlea
 pub const INTERLEAVED_OK: &str = "The runs were recorded alternating between the two setups, which spreads slow \
      drift (heat, background tasks) over both groups.";
 /// Reason when alternating runs lack a capture time.
-pub const INTERLEAVED_NO_TIMES: &str = "The runs were recorded alternating, but the capture time isn't recorded for \
-     every run, so Warden can't tell which runs had the change.";
+pub const INTERLEAVED_NO_TIMES: &str = "The runs of the two groups were imported alternating, but the capture time \
+     isn't recorded for every run, so Warden can't tell which runs had the change.";
 /// Reason when a run's group doesn't match the change's state at capture.
 pub const INTERLEAVED_MIXED_STATE: &str = "The runs were recorded alternating, but some runs in a group were recorded \
      with the change on and others with it off. Put each run in the group that matches the setup it was recorded \
@@ -87,6 +89,10 @@ pub const INTERLEAVED_MIXED_STATE: &str = "The runs were recorded alternating, b
 /// Reason when the compared group was recorded before the baseline.
 pub const REVERSED: &str = "The compared runs were recorded before the baseline runs, so they don't measure a before \
      and an after.";
+/// As [`REVERSED`], when only the import order is known.
+pub const REVERSED_IMPORT: &str =
+    "The compared runs were imported before the baseline runs, and the capture time isn't \
+     recorded for every run, so Warden can't tell which group was recorded first.";
 /// Reason when more than one Warden change falls between the groups.
 pub const SEVERAL_CHANGES: &str = "More than one Warden change was made between the groups. Test one change at a time.";
 /// Reason when average FPS and 1% low move in opposite directions.
@@ -95,9 +101,11 @@ pub const MIXED: &str = "Average FPS and 1% lows moved in opposite directions, b
 pub const HEAD_NO_DATA: &str = "Warden can't compare these runs.";
 pub const HEAD_NOT_ALIKE: &str = "Inconclusive: these runs may not be of the same test.";
 pub const HEAD_ORDER: &str = "Inconclusive: the runs weren't recorded as a before and an after.";
+pub const HEAD_ORDER_UNKNOWN: &str = "Inconclusive: Warden can't tell which runs were recorded first.";
 pub const HEAD_CONFOUNDED: &str = "Inconclusive: other things changed between the groups.";
 pub const HEAD_MIXED: &str = "Inconclusive: average FPS and 1% lows disagree.";
 pub const HEAD_NO_DIFFERENCE: &str = "No measurable difference: the results are within your run-to-run variation.";
+pub const HEAD_TOO_SMALL: &str = "No measurable difference: less than 1%.";
 
 /// What the runs show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,8 +137,8 @@ impl Outcome {
                  else Warden can see changed between the groups."
             }
             Outcome::NoDifference => {
-                "Any difference is smaller than how much your runs vary from one to the next, so this change made \
-                 no difference Warden can measure here."
+                "Any difference is under 1% or smaller than how much your runs vary from one to the next, so this \
+                 change made no difference Warden can measure here."
             }
             Outcome::Worse => {
                 "After the change your runs were slower, and the before and after ranges don't overlap. Nothing \
@@ -168,15 +176,21 @@ pub struct Verdict {
 enum Signal {
     Missing,
     Unmeasurable,
+    /// Beyond run-to-run variation, but under [`MIN_DIFF_PCT`].
+    TooSmall,
     Measured(MetricVerdict),
 }
 
 fn signal(d: Option<&DiffOutcome>) -> Signal {
     match d {
-        Some(DiffOutcome::Value { verdict, variation: Variation::Separate, .. })
+        Some(DiffOutcome::Value { verdict, variation: Variation::Separate, pct, .. })
             if *verdict != MetricVerdict::NoChange =>
         {
-            Signal::Measured(*verdict)
+            if pct.is_some_and(|p| p.abs() < MIN_DIFF_PCT) {
+                Signal::TooSmall
+            } else {
+                Signal::Measured(*verdict)
+            }
         }
         Some(DiffOutcome::Value { .. }) => Signal::Unmeasurable,
         Some(DiffOutcome::Unavailable(_)) | None => Signal::Missing,
@@ -186,12 +200,13 @@ fn signal(d: Option<&DiffOutcome>) -> Signal {
 /// Setting names (from `context::RunContext`) and words that tie them to a
 /// Warden change's name: a setup difference in that setting is the change's
 /// expected effect, not a confounder.
-const SETTING_WORDS: [(&str, &[&str]); 5] = [
+const SETTING_WORDS: [(&str, &[&str]); 6] = [
     ("Power plan", &["power plan"]),
     ("Game Mode", &["game mode"]),
     ("Hardware-accelerated GPU scheduling", &["gpu scheduling"]),
     ("Game Bar background recording", &["game bar", "game dvr"]),
     ("Memory integrity", &["memory integrity"]),
+    ("Display mode", &["display mode"]),
 ];
 
 fn explained_by(setting: &str, change: Option<&str>) -> bool {
@@ -368,8 +383,10 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
         }
     }
 
-    // A possible shader warm-up run is a caution, not a reason to refuse a verdict.
-    caveats.extend(c.warnings.iter().filter(|w| w.kind == WarningKind::WarmUp).map(|w| w.text.clone()));
+    // A possible shader warm-up run, or a file that doesn't tell generated
+    // frames apart, is a caution, not a reason to refuse a verdict.
+    let caution = |w: &&compare::Warning| matches!(w.kind, WarningKind::WarmUp | WarningKind::FrameTypes);
+    caveats.extend(c.warnings.iter().filter(caution).map(|w| w.text.clone()));
 
     // 3. Enough runs.
     let sizes = (base_g.runs.len(), cmp_g.runs.len());
@@ -413,22 +430,29 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
     // 4. Order. Since 0.8.4, runs recorded alternately (A B A B) are allowed:
     // they spread drift (heat, background tasks) over both groups, the
     // stronger test. Each run must still belong to the right side.
+    // Import times don't say in which order the runs were recorded.
+    let (head_order, reversed) =
+        if p.uses_import_time { (HEAD_ORDER_UNKNOWN, REVERSED_IMPORT) } else { (HEAD_ORDER, REVERSED) };
     if p.interleaved {
         match sides_match(c, p) {
+            Ok(()) if p.uses_import_time => {}
             Ok(()) => caveats.push(INTERLEAVED_OK.into()),
             Err(why) => {
-                set_head(HEAD_ORDER.into(), &mut headline);
+                set_head(head_order.into(), &mut headline);
                 reasons.push(why);
             }
         }
     } else if p.reversed {
-        set_head(HEAD_ORDER.into(), &mut headline);
-        reasons.push(REVERSED.into());
+        set_head(head_order.into(), &mut headline);
+        reasons.push(reversed.into());
     }
 
     // 5. Confounders.
     for e in p.events.iter().filter(|e| e.outside) {
         confounders.push(format!("Changed outside Warden between the groups: {}.", e.name));
+    }
+    for e in &p.within {
+        confounders.push(format!("Changed while one group's runs were being recorded: {}.", e.name));
     }
     let (net, cancelled) = if p.interleaved {
         // Switching the change under test on and off between alternating runs
@@ -534,6 +558,14 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
     };
     let headline = match outcome {
         Outcome::Inconclusive => headline.unwrap_or_else(|| HEAD_NO_DATA.into()),
+        Outcome::NoDifference if avg == Signal::TooSmall || low == Signal::TooSmall => {
+            reasons.push(
+                "Any difference is under 1%, or no bigger than your runs vary from one to the next. That is too small \
+                 to call a benefit or worse."
+                    .into(),
+            );
+            HEAD_TOO_SMALL.into()
+        }
         Outcome::NoDifference => {
             reasons.push(if low == Signal::Missing {
                 "Average FPS doesn't differ by more than your runs vary from one to the next.".into()
@@ -560,12 +592,15 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
             };
             let pct = diff_of(id).map(report::fmt_pct).unwrap_or_default();
             caveats.push(chance_caveat(sizes.0, sizes.1));
-            if !p.interleaved {
+            if p.uses_import_time || !p.interleaved {
+                let order = if p.uses_import_time {
+                    "Warden doesn't know in which order these runs were recorded".to_string()
+                } else {
+                    format!("All {} runs were recorded before all {} runs", base_g.label, cmp_g.label)
+                };
                 caveats.push(format!(
-                    "All {} runs were recorded before all {} runs, so slow drift (heat, background tasks, a \
-                     restart in between) can look like a difference. Alternating the runs (before, after, before, \
-                     after) guards against it.",
-                    base_g.label, cmp_g.label
+                    "{order}, so slow drift (heat, background tasks, a restart in between) can look like a \
+                     difference. Alternating the runs (before, after, before, after) guards against it."
                 ));
             }
             if outcome == Outcome::Benefit {
@@ -601,6 +636,8 @@ mod tests {
         ] {
             assert!(explained_by(setting, Some(name(id))), "{id}: {}", name(id));
         }
+        // `display_modes` records it under this name.
+        assert!(explained_by("Display mode", Some("Display mode: MPG 271QRX")));
     }
     use crate::bench::compare::tests::run;
     use crate::bench::compare::{compare, GroupSpec, HistoryItem, RunInput};
@@ -701,6 +738,17 @@ mod tests {
     }
 
     #[test]
+    fn a_change_inside_one_groups_runs_blocks_the_verdict() {
+        let rs = runs(&[100.0, 101.0, 102.0], &[120.0, 121.0, 122.0]);
+        let at = |i: usize| rs[i].captured_at.unwrap_or(rs[i].imported_at);
+        let (lo, hi) = (at(3), at(5));
+        assert!(hi - lo >= 2, "the After runs span some time");
+        let v = judge_runs(&rs, 3, &[game_mode(), change("Disable network throttling", lo + 1)]);
+        assert_eq!(v.outcome, Outcome::Inconclusive, "{v:#?}");
+        assert!(v.confounders.iter().any(|c| c.contains("Disable network throttling")), "{:?}", v.confounders);
+    }
+
+    #[test]
     fn alternating_runs_are_judged_when_every_run_is_on_its_side() {
         let (rs, history) = alternating([100.0, 101.0, 102.0], [120.0, 121.0, 122.0]);
         let c = compare(&rs, &groups(3, 3), 0, &history).unwrap();
@@ -760,6 +808,55 @@ mod tests {
         assert!(v.caveats.iter().any(|x| x.contains("warm-up")));
         let md = crate::bench::report::markdown(&c, &crate::bench::report::ReportContext::utc(0));
         assert!(md.contains("Possible warm-up run"), "{md}");
+    }
+
+    /// Capped runs barely vary, so their ranges separate over nothing.
+    #[test]
+    fn a_separate_difference_under_one_percent_is_no_benefit() {
+        let v = judge_runs(&runs(&[119.90, 119.91, 119.92], &[119.97, 119.98, 119.99]), 3, &[game_mode()]);
+        assert_eq!(v.outcome, Outcome::NoDifference, "{v:#?}");
+        assert_eq!(v.headline, HEAD_TOO_SMALL);
+        assert!(!v.reasons.iter().any(|r| r.contains("Neither")), "{:?}", v.reasons);
+        assert_wording(&v);
+        let v = judge_runs(&runs(&[100.0, 100.1, 100.2], &[101.4, 101.5, 101.6]), 3, &[game_mode()]);
+        assert_eq!(v.outcome, Outcome::Benefit, "{v:#?}");
+    }
+
+    /// Without capture times only the import order is known, and the text says so.
+    #[test]
+    fn import_order_is_never_called_recording_order() {
+        let mut rs = runs(&[100.0, 101.0, 102.0], &[120.0, 121.0, 122.0]);
+        rs.iter_mut().for_each(|x| x.captured_at = None);
+        let pick = |b: [usize; 3], a: [usize; 3]| {
+            let g = |label: &str, runs: [usize; 3]| GroupSpec { label: label.into(), runs: runs.to_vec() };
+            compare(&rs, &[g("Before", b), g("After", a)], 0, &[]).unwrap()
+        };
+        let flipped = pick([3, 4, 5], [0, 1, 2]);
+        let v = judge(&flipped, 0);
+        assert_eq!((v.outcome, v.headline.as_str()), (Outcome::Inconclusive, HEAD_ORDER_UNKNOWN));
+        assert!(v.reasons.contains(&REVERSED_IMPORT.to_string()), "{v:#?}");
+        let mixed = pick([0, 1, 5], [2, 3, 4]);
+        assert!(mixed.changes[0].interleaved);
+        for c in [&flipped, &mixed, &pick([0, 1, 2], [3, 4, 5])] {
+            let v = judge(c, 0);
+            let texts = v.reasons.iter().chain(&v.caveats).map(String::as_str).chain(c.changes[0].notes());
+            for s in texts {
+                assert!(!s.contains("were recorded before") && !s.contains("were recorded alternating"), "{s}");
+                assert!(!s.contains("recorded interleaved"), "{s}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mix_of_files_with_and_without_frame_types_is_a_caveat_not_a_refusal() {
+        let mut rs = runs(&[100.0, 101.0, 102.0], &[120.0, 121.0, 122.0]);
+        rs[0].no_frame_types = true;
+        let v = judge_runs(&rs, 3, &[game_mode()]);
+        assert_eq!(v.outcome, Outcome::Benefit);
+        assert!(v.caveats.contains(&compare::NO_FRAME_TYPES_SOME.to_string()), "{:?}", v.caveats);
+        rs.iter_mut().for_each(|r| r.no_frame_types = true);
+        let v = judge_runs(&rs, 3, &[game_mode()]);
+        assert!(!v.caveats.contains(&compare::NO_FRAME_TYPES_SOME.to_string()), "all alike: {:?}", v.caveats);
     }
 
     fn judge_runs(rs: &[RunInput], nb: usize, history: &[HistoryItem]) -> Verdict {
@@ -1004,6 +1101,25 @@ mod tests {
         assert_eq!(v.outcome, Outcome::Inconclusive);
         assert!(v.reasons.contains(&REVERSED.to_string()));
         assert_wording(&v);
+    }
+
+    /// The guided test's way to 5 runs on each side: 3 before, 5 after, then
+    /// the change is undone for the last 2 before runs.
+    #[test]
+    fn before_runs_recorded_after_undoing_the_change_count() {
+        // 100 FPS on average in every run, with 1% lows that vary.
+        let lows = |slow: f64, at: u64| spiky((1_000.0 - slow) / 99.0, slow, at);
+        let mut rs: Vec<RunInput> = (0..3).map(|i| lows(20.0 + i as f64 * 10.0, T_BEFORE + i * 100)).collect();
+        let after: Vec<RunInput> = (0..5).map(|i| lows(20.0 + (i % 3) as f64 * 10.0, T_AFTER + i * 100)).collect();
+        let first: Vec<RunInput> = rs.iter().chain(&after[..3]).cloned().collect();
+        assert_eq!(judge_runs(&first, 3, &[game_mode()]).runs_needed, Some(MIN_RUNS_NOISY));
+        rs.extend((0..2).map(|i| lows(25.0 + i as f64 * 10.0, T_AFTER + 2_000 + i * 100)));
+        rs.extend(after);
+        let undone = HistoryItem { restored_at: Some(T_AFTER + 1_000), ..game_mode() };
+        let v = judge_runs(&rs, 5, &[undone]);
+        assert_eq!((v.outcome, v.runs_needed), (Outcome::NoDifference, None), "{v:#?}");
+        // Without undoing it first, they aren't before runs.
+        assert_eq!(judge_runs(&rs, 5, &[game_mode()]).headline, HEAD_ORDER);
     }
 
     #[test]

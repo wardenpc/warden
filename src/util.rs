@@ -3,6 +3,10 @@
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
+use windows_sys::Win32::UI::Controls::Dialogs::{
+    GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+    OPENFILENAMEW,
+};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -143,7 +147,34 @@ pub fn tool_command(program: &str) -> Command {
 pub(crate) fn powershell_prelude() -> String {
     use windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles;
     let pf = known_folder(&FOLDERID_ProgramFiles).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    format!("$env:PSModulePath = '{}'; ", system_module_path(&system_dir(), &pf).replace('\'', "''"))
+    // Warden reads UTF-8; Windows' default (the old DOS code page) garbles
+    // names and messages that aren't English. Not possible everywhere
+    // (constrained language mode), and then nothing changes.
+    format!(
+        "$env:PSModulePath = '{}'; try {{ [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false }} catch {{}}; ",
+        system_module_path(&system_dir(), &pf).replace('\'', "''")
+    )
+}
+
+/// Open Windows' own System Protection window. It always runs as
+/// administrator, so the shell has to start it (Windows asks first); a refused
+/// prompt isn't an error.
+pub fn open_system_protection() -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_CANCELLED};
+    let file = crate::safe_fs::wide(&tool_path("SystemPropertiesProtection.exe"));
+    let null = std::ptr::null();
+    // SAFETY: `file` is NUL-terminated and outlives the call; every other
+    // pointer may be null.
+    let r = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), null, file.as_ptr(), null, null, 1)
+    };
+    // SAFETY: no preconditions; read right after the call.
+    let e = unsafe { GetLastError() };
+    if r as usize > 32 || e == ERROR_CANCELLED {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(e as i32).to_string())
+    }
 }
 
 /// Run a program without flashing a console window. Returns stdout on success.
@@ -179,10 +210,34 @@ pub fn powershell_timeout(script: &str, timeout: std::time::Duration) -> Result<
     )
 }
 
-/// [`run_hidden`] with a deadline. Output is drained on helper threads so a
-/// chatty child can't block on a full pipe; on timeout only the child this
-/// call started is killed.
-pub fn run_hidden_timeout(program: &str, args: &[&str], timeout: std::time::Duration) -> Result<String, String> {
+/// "1 run", "2 runs".
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The message of a failed command, for one line in the app: PowerShell wraps
+/// a long error over several lines and adds where in the script it happened.
+pub fn command_error(e: &str) -> String {
+    let message: Vec<&str> = e
+        .lines()
+        .map(str::trim)
+        .take_while(|l| !l.is_empty() && !l.starts_with("At line:") && !l.starts_with("+ "))
+        .collect();
+    if message.is_empty() {
+        return "unknown error".into();
+    }
+    message.join(" ")
+}
+
+/// Reads everything a child writes to one pipe.
+type Drain = std::thread::JoinHandle<Vec<u8>>;
+
+/// Start a hidden tool, with its output (stdout, stderr) read on helper
+/// threads so a chatty child can't block on a full pipe.
+pub fn spawn_drained<A: AsRef<std::ffi::OsStr>>(
+    program: &str,
+    args: &[A],
+) -> Result<(std::process::Child, Drain, Drain), String> {
     use std::io::Read;
     use std::process::Stdio;
     let mut child = tool_command(program)
@@ -201,8 +256,15 @@ pub fn run_hidden_timeout(program: &str, args: &[&str], timeout: std::time::Dura
             buf
         })
     };
-    let out_t = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let err_t = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let out = drain(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    let err = drain(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
+    Ok((child, out, err))
+}
+
+/// [`run_hidden`] with a deadline: on timeout only the child this call started
+/// is killed.
+pub fn run_hidden_timeout(program: &str, args: &[&str], timeout: std::time::Duration) -> Result<String, String> {
+    let (mut child, out_t, err_t) = spawn_drained(program, args)?;
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -240,8 +302,9 @@ pub fn proptest_config(cases: u32) -> proptest::test_runner::Config {
     proptest::test_runner::Config { cases, failure_persistence: None, ..Default::default() }
 }
 
-/// A fresh empty folder under the system temp folder for one property-test
-/// case (never Warden's data folder), removed when the guard drops.
+/// A fresh empty folder under the system temp folder for one test or
+/// property-test case (never Warden's data folder), removed when the guard
+/// drops.
 #[cfg(test)]
 pub fn proptest_dir(tag: &str) -> ScratchFolder {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -256,6 +319,14 @@ pub fn proptest_dir(tag: &str) -> ScratchFolder {
 /// See [`proptest_dir`].
 #[cfg(test)]
 pub struct ScratchFolder(pub PathBuf);
+
+#[cfg(test)]
+impl std::ops::Deref for ScratchFolder {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
 
 #[cfg(test)]
 impl Drop for ScratchFolder {
@@ -680,28 +751,7 @@ pub fn restore_message_id() -> u32 {
 /// (call from a worker thread). Returns the chosen file's full path; the
 /// dialog itself neither opens nor runs it. None if cancelled.
 pub fn pick_exe() -> Option<PathBuf> {
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    };
-    let filter: Vec<u16> = "Programs (*.exe)\0*.exe\0\0".encode_utf16().collect();
-    let title = wide("Choose a game executable");
-    let mut buf = vec![0u16; 1024];
-    // SAFETY: all pointers outlive the call; buffer length is passed in nMaxFile.
-    let ok = unsafe {
-        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        ofn.lpstrFilter = filter.as_ptr();
-        ofn.lpstrFile = buf.as_mut_ptr();
-        ofn.nMaxFile = buf.len() as u32;
-        ofn.lpstrTitle = title.as_ptr();
-        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        GetOpenFileNameW(&mut ofn) != 0
-    };
-    if !ok {
-        return None;
-    }
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
+    pick_open_file("Choose a game executable", &[("Programs (*.exe)", "*.exe")])
 }
 
 /// Standard Windows folder picker. Blocking (call from a worker thread).
@@ -750,24 +800,26 @@ fn dialog_filter(filters: &[(&str, &str)]) -> Vec<u16> {
 /// Standard "Open" dialog for one existing file. Blocking (worker thread).
 /// Returns the full path, or None if cancelled. The file is not opened here.
 pub fn pick_open_file(title: &str, filters: &[(&str, &str)]) -> Option<PathBuf> {
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    };
-    let filter = dialog_filter(filters);
-    let title = wide(title);
-    let mut buf = vec![0u16; 32_768];
-    // SAFETY: all pointers outlive the call; buffer length is passed in nMaxFile.
-    let ok = unsafe {
-        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        ofn.lpstrFilter = filter.as_ptr();
-        ofn.lpstrFile = buf.as_mut_ptr();
-        ofn.nMaxFile = buf.len() as u32;
-        ofn.lpstrTitle = title.as_ptr();
+    file_dialog(title, filters, "", None, |ofn| {
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        GetOpenFileNameW(&mut ofn) != 0
-    };
-    ok.then(|| buf_to_path(&buf))
+        // SAFETY: `file_dialog` keeps everything `ofn` points at alive.
+        unsafe { GetOpenFileNameW(ofn) != 0 }
+    })
+}
+
+/// Write a file the user chose to save, in one step: a full disk or a removed
+/// drive leaves an older file with that name as it was.
+pub fn write_export(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.part", std::process::id()));
+    let part = path.with_file_name(name);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
+    let written = f.write_all(bytes).and_then(|_| f.sync_all());
+    drop(f);
+    written.and_then(|_| std::fs::rename(&part, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })
 }
 
 /// Standard "Save As" dialog. Blocking (worker thread). `default_name` is the
@@ -775,29 +827,38 @@ pub fn pick_open_file(title: &str, filters: &[(&str, &str)]) -> Option<PathBuf> 
 /// none. Windows asks before overwriting an existing file. Returns the full
 /// path, or None if cancelled. Nothing is written here.
 pub fn pick_save_file(title: &str, default_name: &str, filters: &[(&str, &str)], default_ext: &str) -> Option<PathBuf> {
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
-    };
+    file_dialog(title, filters, &sanitize_file_name(default_name), Some(default_ext), |ofn| {
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        // SAFETY: `file_dialog` keeps everything `ofn` points at alive.
+        unsafe { GetSaveFileNameW(ofn) != 0 }
+    })
+}
+
+/// Fill in the dialog structure, let `show` open the dialog, and return the
+/// chosen path.
+fn file_dialog(
+    title: &str,
+    filters: &[(&str, &str)],
+    name: &str,
+    default_ext: Option<&str>,
+    show: impl FnOnce(&mut OPENFILENAMEW) -> bool,
+) -> Option<PathBuf> {
     let filter = dialog_filter(filters);
     let title = wide(title);
-    let ext = wide(default_ext);
+    let ext = default_ext.map(wide);
     let mut buf = vec![0u16; 32_768];
-    for (i, c) in sanitize_file_name(default_name).encode_utf16().take(buf.len() - 1).enumerate() {
+    for (i, c) in name.encode_utf16().take(buf.len() - 1).enumerate() {
         buf[i] = c;
     }
-    // SAFETY: all pointers outlive the call; buffer length is passed in nMaxFile.
-    let ok = unsafe {
-        let mut ofn: OPENFILENAMEW = std::mem::zeroed();
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-        ofn.lpstrFilter = filter.as_ptr();
-        ofn.lpstrFile = buf.as_mut_ptr();
-        ofn.nMaxFile = buf.len() as u32;
-        ofn.lpstrTitle = title.as_ptr();
-        ofn.lpstrDefExt = ext.as_ptr();
-        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-        GetSaveFileNameW(&mut ofn) != 0
-    };
-    ok.then(|| buf_to_path(&buf))
+    // SAFETY: plain data; all-zero is valid.
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.lpstrDefExt = ext.as_ref().map_or(std::ptr::null(), |e| e.as_ptr());
+    show(&mut ofn).then(|| buf_to_path(&buf))
 }
 
 fn buf_to_path(buf: &[u16]) -> PathBuf {
@@ -828,6 +889,65 @@ pub fn sanitize_file_name(name: &str) -> String {
     }
 }
 
+/// A message box without an owner, on top. Blocks until it is closed: call it
+/// on a thread of its own. `icon` is one of the `MB_ICON*` values.
+pub fn message_box(text: &str, icon: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK, MB_SETFOREGROUND, MB_TOPMOST};
+    let (text, title) = (wide(text), wide("Warden"));
+    let style = MB_OK | icon | MB_SETFOREGROUND | MB_TOPMOST;
+    // SAFETY: NUL-terminated strings that outlive the call; no owner.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), style) };
+}
+
+/// Lock, whatever happened on another thread: a panic there must not lock the
+/// rest of the app out of the value.
+pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The text with its first letter in upper case.
+pub fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The text with its first letter in lower case.
+pub fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// "a", "a and b", "a, b and c".
+pub fn and_list<S: std::borrow::Borrow<str>>(items: &[S]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.borrow().to_string(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last.borrow()),
+    }
+}
+
+/// Minutes and seconds: "1:05".
+pub fn mmss(s: u32) -> String {
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The time now, in Unix seconds.
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The middle value, or the mean of the two middle ones. None when empty.
+pub fn median(v: &[f64]) -> Option<f64> {
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    let m = s.len() / 2;
+    match s.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(s[m]),
+        _ => Some((s[m - 1] + s[m]) / 2.0),
+    }
+}
+
 /// UTF-16, NUL-terminated string for Win32 calls.
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -836,6 +956,37 @@ pub fn wide(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_export_keeps_the_older_file() {
+        let dir = std::env::temp_dir().join(format!("warden-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("report.md");
+        write_export(&file, b"old").unwrap();
+        write_export(&file, b"new").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        // Open in a program that doesn't share it: refused, nothing lost or left behind.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
+            assert!(write_export(&file, b"newer").is_err());
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_wrapped_powershell_error_is_shown_whole() {
+        let e = "powershell.exe failed: Checkpoint-Computer : This command cannot be run due to the following error: the \
+                 service cannot be started because it\r\nis disabled or has no enabled devices associated with it. \r\nAt \
+                 line:1 char:33\r\n+ $ErrorActionPreference='Stop'; Checkpoint-Computer\r\n+     ~~~~\r\n";
+        let shown = command_error(e);
+        assert!(shown.ends_with("because it is disabled or has no enabled devices associated with it."), "{shown}");
+        assert_eq!(command_error("tool.exe: access denied"), "tool.exe: access denied");
+        assert_eq!(command_error(""), "unknown error");
+        assert_eq!((count(1, "run", "runs"), count(0, "run", "runs")), ("1 run".into(), "0 runs".into()));
+    }
 
     #[test]
     fn unreadable_account_fails_closed_only_when_elevated() {
@@ -927,6 +1078,70 @@ mod tests {
         assert!(sys_main.contains("crate::wmi::query("));
         let util = include_str!("util.rs");
         assert_eq!(util.matches("format!(\"{}{script}\", powershell_prelude())").count(), 2);
+        // The repairs start PowerShell themselves: module lookups are set
+        // before anything else in the script.
+        use crate::repair::Job;
+        for j in [Job::CheckStore, Job::ScanStore, Job::RepairStore] {
+            let (program, args, _) = j.command();
+            assert_eq!(program, "powershell.exe");
+            assert!(args.last().unwrap().starts_with(&powershell_prelude()), "{args:?}");
+        }
+    }
+
+    /// Names and messages that aren't English come through as written.
+    #[test]
+    fn powershell_output_keeps_every_letter() {
+        let out = powershell("'Netzwerkbrücke Сеть 網路'; [Console]::OutputEncoding.CodePage").unwrap();
+        assert_eq!(out.lines().collect::<Vec<_>>(), ["Netzwerkbrücke Сеть 網路", "65001"]);
+    }
+
+    /// Sandbox only (it writes the account's Documents and its execution
+    /// policy). The elevated component store check runs Windows' own module,
+    /// not one with the same name planted in the user's Documents. The control
+    /// run without the prelude does load the planted one.
+    #[test]
+    #[ignore = "plants a PowerShell module in Documents; run in Windows Sandbox"]
+    fn e2e_planted_dism_module_is_not_loaded_by_the_store_check() {
+        let sandbox = std::env::var("USERNAME").is_ok_and(|u| u == "WDAGUtilityAccount")
+            && std::path::Path::new(r"C:\Users\WDAGUtilityAccount").is_dir();
+        assert!(sandbox, "refused: this is not Windows Sandbox, nothing was changed");
+        let docs = known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents).unwrap();
+        let dir = docs.join(r"WindowsPowerShell\Modules\Dism");
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = std::env::temp_dir().join("warden-planted-dism-ran.txt");
+        let _ = std::fs::remove_file(&marker);
+        std::fs::write(
+            dir.join("Dism.psm1"),
+            format!(
+                "Set-Content -Path '{}' -Value ran\nfunction Repair-WindowsImage {{ param([switch]$Online, \
+                 [switch]$CheckHealth) [pscustomobject]@{{ ImageHealthState = 'Planted' }} }}\nExport-ModuleMember \
+                 -Function *\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        // Allow script modules, so the policy isn't what keeps the planted one
+        // out. It reports an error when the inherited policy is looser still;
+        // the control run below shows whether it worked.
+        let _ = powershell("Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force");
+        let (program, args, _) = crate::repair::Job::CheckStore.command();
+        let run = |args: &[String]| {
+            let _ = std::fs::remove_file(&marker);
+            let o = tool_command(program).args(args).output().unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            (text.trim().to_string(), marker.exists())
+        };
+        let mut bare = args.clone();
+        let script = bare.last_mut().unwrap();
+        *script = script.replace(&powershell_prelude(), "");
+        let control = run(&bare);
+        println!("STORE CONTROL {control:?}");
+        let warden = run(&args);
+        println!("STORE WARDEN {warden:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(control.1, "the control loads the planted module, so this test proves something");
+        assert!(!warden.1 && !warden.0.contains("Planted"), "{warden:?}");
+        println!("E2E STORE MODULE PASS");
     }
 
     /// Sandbox only (it writes the account's Documents and sets variables).

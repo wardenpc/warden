@@ -81,17 +81,50 @@ impl Motion {
     }
 }
 
-/// What the user expects one monitor to run at. Matched by GDI device name;
-/// the friendly name is only for display.
+/// What the user expects one monitor to run at (see [`DisplayExpectation::is_for`]).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct DisplayExpectation {
-    /// e.g. `\\.\DISPLAY1`.
+    /// e.g. `\\.\DISPLAY1` when it was saved. Windows can number the monitors
+    /// differently later.
     pub device_name: String,
-    /// e.g. "AW2524HF" (shown to the user; not used for matching).
+    /// e.g. "AW2524HF" (shown to the user).
     pub friendly_name: Option<String>,
+    /// The monitor itself (0.9.1; missing in older files).
+    pub device_path: Option<String>,
     pub resolution: Option<(u32, u32)>,
     pub refresh_hz: Option<f64>,
+}
+
+impl DisplayExpectation {
+    /// Whether this was saved for monitor `m`: the same device path or, saved
+    /// before 0.9.1, the same device name with still the same monitor on it.
+    fn is_for(&self, m: &crate::display::Monitor) -> bool {
+        match &self.device_path {
+            Some(p) => m.device_path.as_ref().is_some_and(|q| q.eq_ignore_ascii_case(p)),
+            None => {
+                m.device_name.eq_ignore_ascii_case(&self.device_name)
+                    && self.friendly_name == Some(crate::display::monitor_label(m))
+            }
+        }
+    }
+}
+
+/// Pure: which saved expectation belongs to monitor `m` of the `connected` ones:
+/// the one saved for it, or else one it had on another port.
+pub fn expectation_for(
+    saved: &[DisplayExpectation],
+    m: &crate::display::Monitor,
+    connected: &[crate::display::Monitor],
+) -> Option<usize> {
+    let id = |m: &crate::display::Monitor| (m.device_path.clone(), crate::display::monitor_label(m));
+    saved.iter().position(|d| d.is_for(m)).or_else(|| {
+        let all: Vec<_> = connected.iter().map(id).collect();
+        saved.iter().position(|d| {
+            let (Some(path), Some(name)) = (&d.device_path, &d.friendly_name) else { return false };
+            crate::display_modes::moved_here(path, name, &id(m), &all)
+        })
+    })
 }
 
 /// Optional user expectations for the readiness checklist. Unset (`None` /
@@ -146,6 +179,10 @@ pub struct Settings {
     /// get "What's new" once. 0 = a file from before 0.8.
     #[serde(default, deserialize_with = "lenient")]
     pub tour_seen: u32,
+    /// The Warden version whose "What's new" was last shown (0.9.1). Empty in
+    /// older files, so people upgrading see the current one once.
+    #[serde(default, deserialize_with = "lenient")]
+    pub whats_new_seen: String,
     /// Glass effects: translucent, layered surfaces (v0.5). On by default; off
     /// gives fully opaque surfaces with the same layout.
     #[serde(default = "on", deserialize_with = "lenient_on")]
@@ -179,6 +216,21 @@ pub struct Settings {
     /// are used in memory and `read_only` is set, so the file is left as it is.
     #[serde(skip)]
     pub unreadable: bool,
+    /// The file was damaged and a copy of it was kept: these are defaults.
+    #[serde(skip)]
+    pub restarted: bool,
+}
+
+/// Said at start when some of Warden's own files (`names`) were damaged and
+/// new ones are started.
+pub fn restarted_message(names: &[&str]) -> String {
+    let (files, was, copies) = match names {
+        [one] => (format!("{one} file"), "was", "a new one. A copy of the damaged one was"),
+        _ => (format!("{} files", names.join(" and ")), "were", "new ones. Copies of the damaged ones were"),
+    };
+    format!(
+        "Warden's {files} {was} damaged, so Warden started {copies} kept in its data folder (Settings > Open folder)."
+    )
 }
 
 impl Default for Settings {
@@ -194,6 +246,7 @@ impl Default for Settings {
             driver_notifications: false,
             onboarding_done: false,
             tour_seen: 0,
+            whats_new_seen: String::new(),
             glass: true,
             performance_mode: false,
             nav_expanded: Vec::new(),
@@ -201,6 +254,7 @@ impl Default for Settings {
             live_ping: false,
             read_only: false,
             unreadable: false,
+            restarted: false,
         }
     }
 }
@@ -239,13 +293,15 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
             Err(_) => return Settings { read_only: true, unreadable: true, ..Settings::default() },
         };
-        let text = match String::from_utf8(bytes) {
-            Ok(t) => crate::backup::strip_bom(t),
-            Err(e) => {
-                crate::backup::preserve_damaged_once(path, e.as_bytes());
-                return Settings::default();
-            }
+        // Replaced only once a copy was kept.
+        let damaged = || {
+            let kept = crate::backup::preserve_damaged_once(path, &bytes);
+            Settings { restarted: kept, read_only: !kept, unreadable: !kept, ..Settings::default() }
         };
+        let Ok(text) = String::from_utf8(bytes.clone()) else {
+            return damaged();
+        };
+        let text = crate::backup::strip_bom(text);
         if text.trim().is_empty() {
             return Settings::default();
         }
@@ -254,7 +310,7 @@ impl Settings {
             if newer {
                 return Settings { read_only: true, ..Settings::default() };
             }
-            crate::backup::preserve_damaged_once(path, text.as_bytes());
+            return damaged();
         }
         Self::from_json(&text)
     }
@@ -386,6 +442,46 @@ mod tests {
         assert_eq!(s.accent_color(), None);
     }
 
+    /// A settings file from 0.9.0 has no device path: read as before.
+    #[test]
+    fn display_expectations_from_before_the_device_path_still_load() {
+        let s = Settings::from_json(
+            r#"{"expectations":{"displays":[{"device_name":"\\\\.\\DISPLAY1","friendly_name":"AW","resolution":null,"refresh_hz":360.0}]}}"#,
+        );
+        let d = &s.expectations.displays[0];
+        assert_eq!((d.device_name.as_str(), d.device_path.as_deref()), (r"\\.\DISPLAY1", None));
+        assert_eq!(d.refresh_hz, Some(360.0));
+        let mut m = crate::display::Monitor {
+            device_name: r"\\.\DISPLAY1".into(),
+            friendly_name: Some("AW".into()),
+            device_path: Some("A".into()),
+            ..Default::default()
+        };
+        assert!(d.is_for(&m));
+        m.friendly_name = Some("Side".into());
+        assert!(!d.is_for(&m), "another monitor has that number now");
+    }
+
+    #[test]
+    fn an_expectation_follows_its_monitor_to_another_port() {
+        let on = |port: u32| crate::display::Monitor {
+            friendly_name: Some("AW".into()),
+            device_path: Some(format!(r"\\?\DISPLAY#DELA238#7&2691&0&UID{port}#{{e6f07b5f}}")),
+            ..Default::default()
+        };
+        let saved = |port: u32| DisplayExpectation {
+            friendly_name: Some("AW".into()),
+            device_path: on(port).device_path,
+            ..Default::default()
+        };
+        let (a, b) = (on(256), on(260));
+        assert_eq!(expectation_for(&[saved(256)], &b, std::slice::from_ref(&b)), Some(0));
+        // Its own entry comes first, and two identical monitors aren't guessed at.
+        assert_eq!(expectation_for(&[saved(256), saved(260)], &b, std::slice::from_ref(&b)), Some(1));
+        assert_eq!(expectation_for(&[saved(256)], &b, &[a, b.clone()]), None);
+        assert_eq!(expectation_for(&[saved(256)], &b, &[b.clone(), on(261)]), None);
+    }
+
     #[test]
     fn valid_settings_round_trip() {
         let s = Settings {
@@ -398,6 +494,7 @@ mod tests {
                 displays: vec![DisplayExpectation {
                     device_name: r"\\.\DISPLAY1".into(),
                     friendly_name: Some("AW2524HF".into()),
+                    device_path: Some(r"\\?\DISPLAY#DELA238#1#{e6f0}".into()),
                     resolution: Some((1920, 1080)),
                     refresh_hz: Some(360.0),
                 }],
@@ -511,6 +608,17 @@ mod tests {
         assert_eq!(back.tour_seen, 2);
         let bad = Settings::from_json(r#"{"tour_seen": "two"}"#);
         assert_eq!(bad.tour_seen, 0);
+    }
+
+    #[test]
+    fn whats_new_seen_round_trips_and_older_files_read_as_empty() {
+        // A 0.9.0 file: no record of which "What's new" was shown.
+        let old = Settings::from_json(r#"{"onboarding_done": true, "tour_seen": 2}"#);
+        assert_eq!(old.whats_new_seen, "");
+        let s = Settings { whats_new_seen: "0.9.1".into(), ..Default::default() };
+        let back = Settings::from_json(&serde_json::to_string(&s).unwrap());
+        assert_eq!(back.whats_new_seen, "0.9.1");
+        assert_eq!(Settings::from_json(r#"{"whats_new_seen": 5}"#).whats_new_seen, "", "a bad value reads as empty");
     }
 
     #[test]
@@ -665,6 +773,7 @@ mod proptests {
         (
             "(?s).{0,16}",
             proptest::option::of("(?s).{0,16}"),
+            proptest::option::of("(?s).{0,16}"),
             proptest::option::of(any::<(u32, u32)>()),
             // Refresh rates as Windows reports them (millihertz steps), plus NaN and
             // infinities. serde_json reads some extreme floats (e.g. 1e-236) back one
@@ -676,9 +785,10 @@ mod proptests {
                 Just(f64::NEG_INFINITY),
             ]),
         )
-            .prop_map(|(device_name, friendly_name, resolution, refresh_hz)| DisplayExpectation {
+            .prop_map(|(device_name, friendly_name, device_path, resolution, refresh_hz)| DisplayExpectation {
                 device_name,
                 friendly_name,
+                device_path,
                 resolution,
                 refresh_hz,
             })

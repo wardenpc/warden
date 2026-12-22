@@ -57,12 +57,13 @@
 //! See `docs/research/sensor-logs.md` for the full notes.
 
 // UI wiring comes next; until then most of this API is only used by tests.
-#![allow(dead_code)]
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+use crate::util::count;
 
 /// Version of the [`SensorLog`] layout.
 pub const FORMAT_VERSION: u32 = 1;
@@ -140,6 +141,16 @@ impl ChannelKind {
         ChannelKind::RamUsed,
     ];
 
+    /// Kinds read from a graphics card.
+    pub const GPU: [ChannelKind; 6] = [
+        ChannelKind::GpuTemp,
+        ChannelKind::GpuHotspot,
+        ChannelKind::GpuUsage,
+        ChannelKind::GpuClock,
+        ChannelKind::GpuPower,
+        ChannelKind::GpuMemUsed,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             ChannelKind::CpuTemp => "CPU temperature",
@@ -182,7 +193,8 @@ pub enum TimeBase {
     /// time as if it were UTC (no time zone is known).
     LocalClock,
     /// Seconds since the first sample or the start of logging (no absolute
-    /// date: CapFrameX, or an HWiNFO log whose date order is ambiguous).
+    /// date: CapFrameX, or an HWiNFO log whose date order is ambiguous, see
+    /// [`SensorLog::starts`]).
     SinceStart,
 }
 
@@ -202,6 +214,10 @@ pub struct SensorLog {
     /// Date order used for HWiNFO dates; `None` when ambiguous or not
     /// applicable (CapFrameX has no dates).
     pub date_order: Option<DateOrder>,
+    /// When the date order is ambiguous: the first sample's local clock time
+    /// read as day/month and as month/day. The run it is attached to decides.
+    #[serde(default)]
+    pub starts: Vec<f64>,
     pub columns: Vec<Channel>,
     pub samples: Vec<Sample>,
     /// Rows that could not be read (bad date/time, wrong field count, ...).
@@ -210,12 +226,14 @@ pub struct SensorLog {
 }
 
 impl SensorLog {
-    /// The best column of `kind`: by [`PREFERRED`] name, then file order.
-    pub fn channel(&self, kind: ChannelKind) -> Option<usize> {
+    /// The best column of `kind`: by [`PREFERRED`] name, then file order. With
+    /// `gpu` (see [`device`]), graphics readings come from that card only.
+    pub fn channel(&self, kind: ChannelKind, gpu: Option<&str>) -> Option<usize> {
+        let gpu = gpu.filter(|_| ChannelKind::GPU.contains(&kind));
         self.columns
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.kind == kind)
+            .filter(|(_, c)| c.kind == kind && (gpu.is_none() || device(c) == gpu))
             .min_by_key(|(i, c)| (preference(&c.name), *i))
             .map(|(i, _)| i)
     }
@@ -224,6 +242,35 @@ impl SensorLog {
     pub fn span(&self) -> Option<(f64, f64)> {
         Some((self.samples.first()?.t, self.samples.last()?.t))
     }
+}
+
+/// The device a column belongs to: `GPU [#0]` from HWiNFO's group names,
+/// `/gpu-nvidia/0` from CapFrameX's identifiers.
+fn device(c: &Channel) -> Option<&str> {
+    let g = c.group.as_deref()?;
+    let end = if g.starts_with('/') { g.match_indices('/').nth(2).map(|m| m.0) } else { g.find(']').map(|i| i + 1) };
+    Some(&g[..end.unwrap_or(g.len())])
+}
+
+/// The graphics card doing the work in these samples (highest average load,
+/// then power, then file order), when the log has more than one.
+fn busiest_gpu<'a>(log: &'a SensorLog, window: &[&Sample]) -> Option<&'a str> {
+    let mut gpus: Vec<&str> = Vec::new();
+    for d in log.columns.iter().filter(|c| ChannelKind::GPU.contains(&c.kind)).filter_map(device) {
+        if !gpus.contains(&d) {
+            gpus.push(d);
+        }
+    }
+    if gpus.len() < 2 {
+        return None;
+    }
+    let avg = |gpu: &str, kind: ChannelKind| {
+        let col = log.channel(kind, Some(gpu))?;
+        let vals: Vec<f64> = window.iter().filter_map(|s| s.values.get(col).copied().flatten()).collect();
+        (!vals.is_empty()).then(|| vals.iter().sum::<f64>() / vals.len() as f64)
+    };
+    let work = |gpu: &str| (avg(gpu, ChannelKind::GpuUsage), avg(gpu, ChannelKind::GpuPower));
+    gpus.into_iter().reduce(|best, g| if work(g) > work(best) { g } else { best })
 }
 
 // ---------------------------------------------------------------------------
@@ -242,6 +289,7 @@ pub fn read_file(path: &Path) -> Result<SensorLog, String> {
 }
 
 /// Detect the format and parse with default limits.
+#[cfg(test)]
 pub fn parse_bytes(bytes: &[u8]) -> Result<SensorLog, String> {
     parse_bytes_with(bytes, &Limits::default())
 }
@@ -371,7 +419,10 @@ fn preference(name: &str) -> usize {
 pub fn classify_hwinfo(name: &str, unit: Option<&str>) -> ChannelKind {
     let n = name.trim().to_ascii_lowercase();
     let is = |list: &[&str]| list.contains(&n.as_str());
-    if n.contains("thermal throttling") || n.contains("power limit exceeded") || n.contains("performance limit") {
+    // NVIDIA cards also report "Performance Limit" flags for normal running
+    // (voltage at its rated maximum, low load): only heat and power count.
+    let limit = n.contains("performance limit") && (n.contains("thermal") || n.contains("power"));
+    if n.contains("thermal throttling") || n.contains("power limit exceeded") || limit {
         return ChannelKind::ThrottleFlag;
     }
     let temp = unit_is(unit, &["°C"]);
@@ -436,27 +487,6 @@ fn parse_date_parts(s: &str) -> Option<(DateStyle, [u32; 3])> {
     Some((style, n))
 }
 
-fn days_in_month(y: i64, m: u32) -> u32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
-        2 => 28,
-        _ => 0,
-    }
-}
-
-/// Days since 1970-01-01 (proleptic Gregorian, H. Hinnant's algorithm).
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (m as i64 + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// Seconds since 1970 for the date numbers read in `order`, if valid.
 fn date_seconds(n: [u32; 3], order: DateOrder) -> Option<f64> {
     let (y, m, d) = match order {
@@ -465,10 +495,10 @@ fn date_seconds(n: [u32; 3], order: DateOrder) -> Option<f64> {
         DateOrder::MonthDayYear => (n[2], n[0], n[1]),
     };
     let y = if y < 100 { 2000 + y as i64 } else { y as i64 };
-    if !(1..=12).contains(&m) || d == 0 || d > days_in_month(y, m) {
+    if !(1..=12).contains(&m) || d == 0 || d > crate::civil::days_in_month(y, m) {
         return None;
     }
-    Some(days_from_civil(y, m, d) as f64 * 86_400.0)
+    Some(crate::civil::to_days(y, m, d) as f64 * 86_400.0)
 }
 
 /// `H:M[:S[.fff]]` with optional AM/PM, `.` or `,` before the fraction.
@@ -558,6 +588,7 @@ struct RawRow {
     values: Vec<Option<f64>>,
 }
 
+#[cfg(test)]
 pub fn parse_hwinfo_csv(text: &str) -> Result<SensorLog, String> {
     parse_hwinfo_csv_with(text, &Limits::default())
 }
@@ -687,7 +718,8 @@ pub fn parse_hwinfo_csv_with(text: &str, limits: &Limits) -> Result<SensorLog, S
                     limits.max_columns
                 ));
             }
-            notes.push(format!("{} sensor(s) appear only in the trailing header.", t.len() - header.len()));
+            let n = count(t.len() - header.len(), "sensor appears", "sensors appear");
+            notes.push(format!("{n} only in the trailing header."));
             col_header = t;
         } else if t[..] != header[..] {
             notes.push("The trailing header differs from the first one; the first one is used.".into());
@@ -714,10 +746,20 @@ pub fn parse_hwinfo_csv_with(text: &str, limits: &Limits) -> Result<SensorLog, S
         }
     }
     if after_trailer > 0 {
-        notes.push(format!("{after_trailer} row(s) after the trailing header were ignored."));
+        notes.push(format!("Ignored {} after the trailing header.", count(after_trailer, "row", "rows")));
     }
     if style_mismatch > 0 {
-        notes.push(format!("{style_mismatch} row(s) used a different date format and were skipped."));
+        notes.push(format!("Skipped {} with a different date format.", count(style_mismatch, "row", "rows")));
+    }
+
+    // Short rows are padded to the header's width below: the limit applies to
+    // that size too, or a small file could ask for a huge table.
+    if rows.len().saturating_mul(ncols) > limits.max_cells {
+        return Err(format!(
+            "The log is too large ({} rows of {ncols} sensors; at most {} values).",
+            rows.len(),
+            limits.max_cells
+        ));
     }
 
     // Row width: extra non-empty fields mean the row does not fit the header.
@@ -746,14 +788,14 @@ pub fn parse_hwinfo_csv_with(text: &str, limits: &Limits) -> Result<SensorLog, S
         return Err("The log has a header but no readable sensor rows.".into());
     }
     if too_wide > 0 {
-        notes.push(format!("{too_wide} row(s) had more fields than the header and were skipped."));
+        notes.push(format!("Skipped {} with more fields than the header.", count(too_wide, "row", "rows")));
     }
     if !header_named {
         notes.push("The header does not start with Date,Time; accepted because the rows carry dates.".into());
     }
 
     let style = first_style.unwrap_or(DateStyle::Iso);
-    let (date_order, time_base, times) = resolve_times(&rows, style, &mut notes)?;
+    let Resolved { date_order, time_base, starts, times } = resolve_times(&rows, style, &mut notes)?;
     let mut samples = Vec::with_capacity(rows.len());
     for (row, t) in rows.into_iter().zip(times) {
         match t {
@@ -766,11 +808,12 @@ pub fn parse_hwinfo_csv_with(text: &str, limits: &Limits) -> Result<SensorLog, S
     }
     let backwards = samples.windows(2).filter(|w| w[1].t < w[0].t).count();
     if backwards > 0 {
-        notes.push(format!("Time goes backwards {backwards} time(s) (clock change?); samples were sorted."));
+        let n = count(backwards, "time", "times");
+        notes.push(format!("Time goes backwards {n} (clock change?); samples were sorted."));
         samples.sort_by(|a, b| a.t.total_cmp(&b.t));
     }
     if skipped > 0 {
-        notes.push(format!("{skipped} row(s) could not be read and were skipped."));
+        notes.push(format!("Skipped {} that couldn't be read.", count(skipped, "row", "rows")));
     }
     note_duplicates(&columns, &mut notes);
     Ok(SensorLog {
@@ -778,6 +821,7 @@ pub fn parse_hwinfo_csv_with(text: &str, limits: &Limits) -> Result<SensorLog, S
         source: SensorFormat::HwinfoCsv,
         time_base,
         date_order,
+        starts,
         columns,
         samples,
         skipped_rows: skipped,
@@ -785,22 +829,30 @@ pub fn parse_hwinfo_csv_with(text: &str, limits: &Limits) -> Result<SensorLog, S
     })
 }
 
-type Resolved = (Option<DateOrder>, TimeBase, Vec<Option<f64>>);
+struct Resolved {
+    date_order: Option<DateOrder>,
+    time_base: TimeBase,
+    /// See [`SensorLog::starts`].
+    starts: Vec<f64>,
+    times: Vec<Option<f64>>,
+}
 
 /// Choose the date order from the rows themselves; never guess.
 fn resolve_times(rows: &[RawRow], style: DateStyle, notes: &mut Vec<String>) -> Result<Resolved, String> {
     let timeline = |order: DateOrder| -> Vec<Option<f64>> {
         rows.iter().map(|r| Some(date_seconds(r.date, order)? + r.secs_of_day)).collect()
     };
+    let pick = |order, times| {
+        Ok(Resolved { date_order: Some(order), time_base: TimeBase::LocalClock, starts: Vec::new(), times })
+    };
     if style == DateStyle::Iso {
-        return Ok((Some(DateOrder::YearMonthDay), TimeBase::LocalClock, timeline(DateOrder::YearMonthDay)));
+        return pick(DateOrder::YearMonthDay, timeline(DateOrder::YearMonthDay));
     }
     let dmy = timeline(DateOrder::DayMonthYear);
     let mdy = timeline(DateOrder::MonthDayYear);
     let valid = |t: &[Option<f64>]| t.iter().filter(|v| v.is_some()).count();
     let (vd, vm) = (valid(&dmy), valid(&mdy));
     let n = rows.len();
-    let pick = |order, t| Ok((Some(order), TimeBase::LocalClock, t));
     match (vd == n, vm == n) {
         (true, false) => pick(DateOrder::DayMonthYear, dmy),
         (false, true) => pick(DateOrder::MonthDayYear, mdy),
@@ -829,7 +881,25 @@ fn resolve_times(rows: &[RawRow], style: DateStyle, notes: &mut Vec<String>) -> 
                     "Date order is ambiguous (day/month or month/day); times are relative to the first sample.".into(),
                 );
                 let t0 = d[0];
-                return Ok((None, TimeBase::SinceStart, d.iter().map(|t| Some(t - t0)).collect()));
+                return Ok(Resolved {
+                    date_order: None,
+                    time_base: TimeBase::SinceStart,
+                    starts: vec![t0, m[0]],
+                    times: d.iter().map(|t| Some(t - t0)).collect(),
+                });
+            }
+            // A log running past midnight: the wrong order turns one day into a month.
+            let continuous = |t: &[f64]| t.windows(2).all(|w| w[1] - w[0] < 86_400.0);
+            match (ordered(&d) && continuous(&d), ordered(&m) && continuous(&m)) {
+                (true, false) if ordered(&m) => {
+                    notes.push("Day/month order chosen: month/day would leave a long gap in the log.".into());
+                    return pick(DateOrder::DayMonthYear, dmy);
+                }
+                (false, true) if ordered(&d) => {
+                    notes.push("Month/day order chosen: day/month would leave a long gap in the log.".into());
+                    return pick(DateOrder::MonthDayYear, mdy);
+                }
+                _ => {}
             }
             match (ordered(&d), ordered(&m)) {
                 (true, false) => {
@@ -847,13 +917,31 @@ fn resolve_times(rows: &[RawRow], style: DateStyle, notes: &mut Vec<String>) -> 
 }
 
 fn note_duplicates(columns: &[Channel], notes: &mut Vec<String>) {
+    let mut unnamed_gpus = false;
     for kind in ChannelKind::MEASURED {
         let matches: Vec<&Channel> = columns.iter().filter(|c| c.kind == kind).collect();
+        if ChannelKind::GPU.contains(&kind) && matches.len() > 1 {
+            // Two graphics cards: the summary picks one and says which.
+            if matches.iter().any(|c| device(c) != device(matches[0])) {
+                continue;
+            }
+            unnamed_gpus |= matches
+                .iter()
+                .enumerate()
+                .any(|(i, c)| c.group.is_none() && matches[..i].iter().any(|x| x.name.eq_ignore_ascii_case(&c.name)));
+        }
         // The same choice as [`SensorLog::channel`].
         let used = matches.iter().enumerate().min_by_key(|(i, c)| (preference(&c.name), *i)).map(|(_, c)| c);
         if let (true, Some(used)) = (matches.len() > 1, used) {
             notes.push(format!("{} columns match {}; summaries use \"{}\".", matches.len(), kind.label(), used.name));
         }
+    }
+    if unnamed_gpus {
+        notes.push(
+            "This log has readings from more than one graphics card but doesn't name them, so the GPU figures may not \
+             be from the card your game used."
+                .into(),
+        );
     }
 }
 
@@ -936,6 +1024,7 @@ pub fn classify_capframex(name: &str, kind: &str) -> ChannelKind {
 }
 
 /// Parse `Runs[run].SensorData2`; `None` = first run that has sensor data.
+#[cfg(test)]
 pub fn parse_capframex_json(text: &str, run: Option<usize>) -> Result<SensorLog, String> {
     parse_capframex_json_with(text, run, &Limits::default())
 }
@@ -999,7 +1088,8 @@ pub fn parse_capframex_json_with(text: &str, run: Option<usize>, limits: &Limits
         series.push(entry.values);
     }
     if misaligned > 0 {
-        notes.push(format!("{misaligned} sensor(s) have a different number of values than MeasureTime."));
+        let n = count(misaligned, "sensor has", "sensors have");
+        notes.push(format!("{n} a different number of values than MeasureTime."));
     }
     let mut samples = Vec::with_capacity(n);
     let mut skipped = 0usize;
@@ -1020,7 +1110,7 @@ pub fn parse_capframex_json_with(text: &str, run: Option<usize>, limits: &Limits
         samples.sort_by(|a, b| a.t.total_cmp(&b.t));
     }
     if skipped > 0 {
-        notes.push(format!("{skipped} sample(s) without a valid time were skipped."));
+        notes.push(format!("Skipped {} without a valid time.", count(skipped, "sample", "samples")));
     }
     note_duplicates(&columns, &mut notes);
     Ok(SensorLog {
@@ -1028,6 +1118,7 @@ pub fn parse_capframex_json_with(text: &str, run: Option<usize>, limits: &Limits
         source: SensorFormat::CapFrameXJson,
         time_base: TimeBase::SinceStart,
         date_order: None,
+        starts: Vec::new(),
         columns,
         samples,
         skipped_rows: skipped,
@@ -1109,15 +1200,6 @@ pub struct Summary {
     pub notes: Vec<String>,
 }
 
-fn median(v: &mut [f64]) -> Option<f64> {
-    if v.is_empty() {
-        return None;
-    }
-    v.sort_by(f64::total_cmp);
-    let m = v.len() / 2;
-    Some(if v.len() % 2 == 1 { v[m] } else { (v[m - 1] + v[m]) / 2.0 })
-}
-
 /// Statistics over samples with `from <= t <= to` (defaults: the whole log).
 pub fn summarize(log: &SensorLog, from: Option<f64>, to: Option<f64>) -> Summary {
     let mut notes = Vec::new();
@@ -1129,9 +1211,9 @@ pub fn summarize(log: &SensorLog, from: Option<f64>, to: Option<f64>) -> Summary
     }
     let window: Vec<&Sample> = log.samples.iter().filter(|s| s.t >= from && s.t <= to).collect();
 
-    let mut intervals: Vec<f64> =
+    let intervals: Vec<f64> =
         log.samples.windows(2).map(|w| w[1].t - w[0].t).filter(|d| *d > 0.0 && d.is_finite()).collect();
-    let median_interval_s = median(&mut intervals);
+    let median_interval_s = crate::util::median(&intervals);
 
     // Coverage and gaps.
     let span = to - from;
@@ -1167,12 +1249,22 @@ pub fn summarize(log: &SensorLog, from: Option<f64>, to: Option<f64>) -> Summary
         }
     };
 
+    let gpu = busiest_gpu(log, &window);
+    if let Some(g) = gpu {
+        // HWiNFO's group names carry the card's name after the number.
+        let name = log.columns.iter().find(|c| device(c) == Some(g)).and_then(|c| c.group.as_deref());
+        let name = name.filter(|n| !n.starts_with('/')).unwrap_or(g);
+        notes.push(format!(
+            "This log has more than one graphics card. The GPU figures are from the busiest one: {name}."
+        ));
+    }
+
     // Per-kind statistics.
     let mut channels = Vec::new();
     let mut missing = Vec::new();
     let mut no_data = Vec::new();
     for kind in ChannelKind::MEASURED {
-        let Some(col) = log.channel(kind) else {
+        let Some(col) = log.channel(kind, gpu) else {
             missing.push(kind);
             continue;
         };
@@ -1420,6 +1512,10 @@ mod tests {
             ("IA: Thermal Throttling", Some("Yes/No"), ThrottleFlag),
             ("Package/Ring Power Limit Exceeded", Some("Yes/No"), ThrottleFlag),
             ("Performance Limit - Power", Some("Yes/No"), ThrottleFlag),
+            ("Performance Limit - Thermal", Some("Yes/No"), ThrottleFlag),
+            ("Performance Limit - Reliability Voltage", Some("Yes/No"), Other),
+            ("Performance Limit - Max Operating Voltage", Some("Yes/No"), Other),
+            ("Performance Limit - Utilization", Some("Yes/No"), Other),
             ("Core 0 T0 Usage", Some("%"), Other),
             ("Drive Temperature", Some("°C"), Other),
             ("", None, Other),
@@ -1526,7 +1622,7 @@ mod tests {
         assert_eq!(kinds, [CpuTemp, GpuTemp, CpuUsage, ThrottleFlag, Other]);
         assert_eq!(log.columns[0].unit.as_deref(), Some("°C"));
         assert_eq!(log.columns[1].group.as_deref(), Some("GPU [#0]: SYNTHETIC GPU"));
-        let day = days_from_civil(2026, 12, 13) as f64 * 86_400.0;
+        let day = crate::civil::to_days(2026, 12, 13) as f64 * 86_400.0;
         assert!(approx(log.samples[0].t, day + 14.0 * 3600.0 + 3.0 * 60.0 + 21.123));
         assert!(approx(log.samples[11].t - log.samples[0].t, 11.0));
         assert_eq!(log.samples[0].values, vec![Some(50.5), Some(60.0), Some(0.0), Some(1.0), Some(1.1)]);
@@ -1628,6 +1724,13 @@ mod tests {
         let err = parse_hwinfo_csv(&rows(&[("03/04/2026", "10:00:00"), ("04/04/2026", "10:00:00")])).unwrap_err();
         assert!(err.contains("cannot be determined"), "{err}");
 
+        // Running past midnight: only one order keeps the log continuous.
+        let log = parse_hwinfo_csv(&rows(&[("12/05/2026", "23:59:59"), ("12/06/2026", "0:00:01")])).unwrap();
+        assert_eq!(log.date_order, Some(DateOrder::MonthDayYear));
+        assert!(approx(log.samples[1].t - log.samples[0].t, 2.0));
+        let log = parse_hwinfo_csv(&rows(&[("05/12/2026", "23:59:59"), ("06/12/2026", "0:00:01")])).unwrap();
+        assert_eq!(log.date_order, Some(DateOrder::DayMonthYear));
+
         // Dotted single-day: day-first by convention, noted.
         let log = parse_hwinfo_csv(&rows(&[("03.04.2026", "10:00:00"), ("03.04.2026", "10:00:01")])).unwrap();
         assert_eq!(log.date_order, Some(DateOrder::DayMonthYear));
@@ -1641,6 +1744,31 @@ mod tests {
         let log = parse_hwinfo_csv(&rows(&[("2026-04-03", "10:00:00"), ("03.04.2026", "10:00:01")])).unwrap();
         assert_eq!(log.samples.len(), 1);
         assert_eq!(log.skipped_rows, 1);
+    }
+
+    /// Integrated graphics listed first: every GPU figure comes from the card
+    /// that did the work, and the summary names it.
+    #[test]
+    fn two_graphics_cards_are_never_mixed() {
+        let csv = "Date,Time,GPU Clock [MHz],GPU Temperature [°C],GPU Core Load [%],GPU Clock [MHz],GPU Core Load [%],GPU Power [W]\n\
+                   13.12.2026,10:00:00,600,45,3,2700,97,300\n\
+                   13.12.2026,10:00:01,600,45,5,2800,99,310\n";
+        let trailer = "Date,Time,GPU Clock [MHz],GPU Temperature [°C],GPU Core Load [%],GPU Clock [MHz],GPU Core Load [%],GPU Power [W]\n\
+                       ,,GPU [#0]: Integrated,GPU [#0]: Integrated,GPU [#0]: Integrated,GPU [#1]: Fast Card,GPU [#1]: Fast Card,GPU [#1]: Fast Card\n";
+        let log = parse_hwinfo_csv(&format!("{csv}{trailer}")).unwrap();
+        let s = summarize(&log, None, None);
+        let avg = |k| s.channels.iter().find(|c| c.kind == k).map(|c| c.avg);
+        assert_eq!(avg(ChannelKind::GpuClock), Some(2750.0));
+        assert_eq!(avg(ChannelKind::GpuUsage), Some(98.0));
+        assert_eq!(avg(ChannelKind::GpuPower), Some(305.0));
+        assert_eq!(avg(ChannelKind::GpuTemp), None, "only the other card has one");
+        assert!(s.missing.contains(&ChannelKind::GpuTemp));
+        assert!(s.notes.iter().any(|n| n.ends_with("GPU [#1]: Fast Card.")), "{:?}", s.notes);
+        assert!(!log.notes.iter().any(|n| n.contains("columns match")), "{:?}", log.notes);
+
+        // Cut off before the group names: said, not guessed.
+        let log = parse_hwinfo_csv(csv).unwrap();
+        assert!(log.notes.iter().any(|n| n.contains("more than one graphics card")), "{:?}", log.notes);
     }
 
     #[test]
@@ -1674,6 +1802,13 @@ mod tests {
         assert!(parse_bytes_with(hwinfo(10).as_bytes(), &rows).unwrap_err().contains("more than 5 rows"));
         let cells = Limits { max_cells: 20, ..Limits::default() };
         assert!(parse_bytes_with(hwinfo(10).as_bytes(), &cells).unwrap_err().contains("too large"));
+        // Rows shorter than the header count at the header's width.
+        let mut short = String::from("Date,Time,A [W],B [W],C [W],D [W],E [W],F [W]\n");
+        for s in 0..12 {
+            short += &format!("1.12.2026,10:00:{s:02}.000,1.0\n");
+        }
+        let err = parse_bytes_with(short.as_bytes(), &cells).unwrap_err();
+        assert!(err.contains("12 rows of 6 sensors"), "{err}");
         let cols = Limits { max_columns: 2, ..Limits::default() };
         assert!(parse_bytes_with(hwinfo(10).as_bytes(), &cols).unwrap_err().contains("at most 2"));
         assert!(parse_capframex_json_with(&cfx_json(), None, &cols).unwrap_err().contains("at most 2"));
@@ -1723,9 +1858,9 @@ mod tests {
         assert_eq!(log.columns.len(), 3);
         assert_eq!(log.samples.len(), 3, "NaN MeasureTime skipped");
         assert_eq!(log.skipped_rows, 1);
-        let cpu = log.channel(ChannelKind::CpuTemp).unwrap();
-        let gpu = log.channel(ChannelKind::GpuUsage).unwrap();
-        let ram = log.channel(ChannelKind::RamUsed).unwrap();
+        let cpu = log.channel(ChannelKind::CpuTemp, None).unwrap();
+        let gpu = log.channel(ChannelKind::GpuUsage, None).unwrap();
+        let ram = log.channel(ChannelKind::RamUsed, None).unwrap();
         assert_eq!(log.columns[cpu].unit.as_deref(), Some("°C"));
         assert_eq!(log.columns[ram].unit.as_deref(), Some("GB"));
         assert_eq!(log.columns[cpu].group.as_deref(), Some("/amdcpu/0/temperature/2"));
@@ -1761,6 +1896,7 @@ mod tests {
             source: SensorFormat::HwinfoCsv,
             time_base: TimeBase::SinceStart,
             date_order: None,
+            starts: vec![],
             columns: cols
                 .iter()
                 .map(|(n, u)| Channel {

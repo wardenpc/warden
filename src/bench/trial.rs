@@ -9,10 +9,14 @@
 //!
 //! Guidance (pure, [`guide`]): at least [`MIN_RUNS`] runs per side, or
 //! [`MIN_RUNS_NOISY`] when the runs on that side vary by more than
-//! [`HIGH_CV_PCT`] in average FPS. Runs are only offered for a side when they
-//! were imported in that side's time window (before runs after the trial
-//! started, after runs after the change was marked), so a side can't silently
-//! mix runs from both sides of the change.
+//! [`HIGH_CV_PCT`] in average FPS. The verdict also looks at 1% lows, which
+//! the library doesn't hold, so the number of runs it asked for counts too.
+//! After the change both sides need the same number, as for the verdict, and
+//! more before runs can be added once the change is undone.
+//!
+//! Before runs are offered when imported after the trial started, after runs
+//! when recorded after the change was marked, so a run made before the change
+//! but imported later isn't offered as an after run.
 //!
 //! Stored in `benchmarks/trials.json` (versioned; a corrupt file is set aside,
 //! a newer one is left untouched and shown read-only).
@@ -118,6 +122,11 @@ fn run_time(m: &SessionMeta) -> u64 {
     m.imported_at
 }
 
+/// When the run was recorded, or imported when that isn't known.
+fn recorded(m: &SessionMeta) -> u64 {
+    m.captured_at.unwrap_or(m.imported_at)
+}
+
 /// Average FPS of a session's preferred series, from its stored summary.
 pub fn avg_fps(m: &SessionMeta) -> Option<f64> {
     m.series
@@ -159,6 +168,13 @@ pub struct Guide {
     pub can_advance: bool,
     /// Sessions that can be added to the current side.
     pub candidates: Vec<Uuid>,
+    /// After the change, while the before side needs more runs: sessions that
+    /// can be added to it. Every one of `candidates` is among them, since
+    /// Warden can't tell whether the change was undone for a run.
+    pub before_candidates: Vec<Uuid>,
+    /// Unused runs imported after the change but recorded before it: not
+    /// offered as after runs.
+    pub recorded_before_change: usize,
     /// Runs imported in the window but from a different game than the trial's
     /// first run: not offered, with the game they belong to.
     pub other_game: Vec<(Uuid, String)>,
@@ -178,16 +194,21 @@ fn side(ids: &[Uuid], lib: &[SessionMeta]) -> Side {
     }
 }
 
-/// Pure: where the trial stands and what to do next.
-pub fn guide(t: &Trial, lib: &[SessionMeta]) -> Guide {
-    let before = side(&t.before, lib);
-    let after = side(&t.after, lib);
+/// Pure: where the trial stands and what to do next. `asked`: runs on each
+/// side the last verdict asked for (`Verdict::runs_needed`).
+pub fn guide(t: &Trial, lib: &[SessionMeta], asked: Option<usize>) -> Guide {
+    let mut before = side(&t.before, lib);
+    let mut after = side(&t.after, lib);
     let stage = t.stage();
+    if stage != Stage::Before {
+        let needed = before.needed.max(after.needed).max(asked.unwrap_or(0));
+        (before.needed, after.needed) = (needed, needed);
+    }
     let in_any_trial = |m: &SessionMeta| t.contains(&m.id);
     let mut candidates: Vec<&SessionMeta> = match stage {
         Stage::Before => lib.iter().filter(|m| run_time(m) >= t.created_at && !in_any_trial(m)).collect(),
         Stage::After => {
-            let from = t.change_at.unwrap_or(u64::MAX);
+            let from = if before.enough() { t.change_at.unwrap_or(u64::MAX) } else { t.created_at };
             lib.iter().filter(|m| run_time(m) >= from && !in_any_trial(m)).collect()
         }
         Stage::Finished => Vec::new(),
@@ -198,7 +219,16 @@ pub fn guide(t: &Trial, lib: &[SessionMeta]) -> Guide {
     let want = first.and_then(super::scenario::key);
     let (same, other): (Vec<&SessionMeta>, Vec<&SessionMeta>) =
         candidates.into_iter().partition(|m| want.is_none() || super::scenario::key(m) == want);
-    let candidates: Vec<Uuid> = same.iter().map(|m| m.id).collect();
+    let mut candidates: Vec<Uuid> = same.iter().map(|m| m.id).collect();
+    let mut before_candidates = Vec::new();
+    let mut recorded_before_change = 0;
+    if let (Stage::After, Some(change)) = (stage, t.change_at) {
+        if !before.enough() {
+            before_candidates = candidates.clone();
+        }
+        candidates = same.iter().filter(|m| recorded(m) >= change).map(|m| m.id).collect();
+        recorded_before_change = same.iter().filter(|m| run_time(m) >= change && recorded(m) < change).count();
+    }
     let other_game: Vec<(Uuid, String)> =
         other.iter().map(|m| (m.id, super::scenario::key(m).unwrap_or_else(|| "no game name".into()))).collect();
 
@@ -208,6 +238,11 @@ pub fn guide(t: &Trial, lib: &[SessionMeta]) -> Guide {
                 " These runs vary by {:.1}% in average FPS, so {} runs are needed to tell a real difference from \
                  noise.",
                 s.cv_pct.unwrap_or(0.0),
+                s.needed
+            )
+        } else if s.needed > MIN_RUNS {
+            format!(
+                " Your runs vary by more than {HIGH_CV_PCT}% in average FPS or 1% low, so each side needs {} runs.",
                 s.needed
             )
         } else {
@@ -238,29 +273,41 @@ pub fn guide(t: &Trial, lib: &[SessionMeta]) -> Guide {
         Stage::After if !after.enough() => (
             3,
             format!(
-                "Run the same test again and add each capture as an \"after\" run. {} of {} runs so far.{}",
+                "Run the same test again and add each capture as an \"after\" run. {} of {} runs so far.{}{}",
                 after.runs,
                 after.needed,
-                noisy_note(&after)
+                noisy_note(&after),
+                if before.enough() { "" } else { " The before side needs more runs too: record those last." }
             ),
             false,
         ),
-        Stage::After => (
-            4,
-            if before.enough() {
-                "Enough runs on both sides. Get the verdict.".to_string()
-            } else {
-                format!(
-                    "Enough after runs, but only {} of {} before runs remain (some were deleted). The verdict will \
-                     say it can't decide.",
-                    before.runs, before.needed
-                )
-            },
+        Stage::After if !before.enough() => (
+            1,
+            format!(
+                "Enough after runs, but only {} of {} before runs{}.{} To record more, undo the change first (and \
+                 restart if it needs that). Then run the same test and add each capture as a \"before\" run.",
+                before.runs,
+                before.needed,
+                if before.missing > 0 { " remain (some were deleted)" } else { "" },
+                noisy_note(&before)
+            ),
             true,
         ),
+        Stage::After => (4, "Enough runs on both sides. Get the verdict.".into(), true),
         Stage::Finished => (4, "Finished. The result is kept below.".into(), false),
     };
-    Guide { stage, before, after, step, next, can_advance, candidates, other_game }
+    Guide {
+        stage,
+        before,
+        after,
+        step,
+        next,
+        can_advance,
+        candidates,
+        before_candidates,
+        recorded_before_change,
+        other_game,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -297,14 +344,23 @@ fn parse(text: &str) -> Result<(u32, Vec<Trial>), String> {
 
 pub fn load(bench_dir: &Path) -> Trials {
     let p = path(bench_dir);
-    let text = match std::fs::read_to_string(&p) {
-        Ok(t) => t,
+    let parsed = match std::fs::read(&p) {
+        // Bytes that aren't text are damage, like text that isn't a test list.
+        Ok(b) => String::from_utf8(b)
+            .map_err(|_| "The test list couldn't be read (it isn't text).".to_string())
+            .and_then(|t| parse(&t)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Trials::default(),
+        // Never saved over: the tests in it may be fine.
         Err(e) => {
-            return Trials { notes: vec![format!("The test list couldn't be read ({e}).")], ..Default::default() }
+            return Trials {
+                read_only: Some(format!(
+                    "The test list couldn't be read ({e}). It's left untouched; restart Warden to try again."
+                )),
+                ..Default::default()
+            }
         }
     };
-    match parse(&text) {
+    match parsed {
         Ok((v, _)) if v > TRIALS_VERSION => Trials {
             list: Vec::new(),
             read_only: Some(
@@ -318,15 +374,20 @@ pub fn load(bench_dir: &Path) -> Trials {
         }
         Err(e) => {
             // Keep the unreadable file for inspection; start a fresh list.
-            let bad = p.with_extension(format!("bad-{}.json", now_secs()));
-            let note = match std::fs::rename(&p, &bad) {
-                Ok(()) => format!(
-                    "{e} It was renamed to {} and a new list was started.",
-                    bad.file_name().and_then(|n| n.to_str()).unwrap_or("a .bad file")
-                ),
-                Err(r) => format!("{e} It couldn't be set aside either ({r}); changes won't be saved."),
-            };
-            Trials { notes: vec![note], ..Default::default() }
+            let bad = p.with_extension(format!("bad-{}.json", crate::util::now()));
+            match std::fs::rename(&p, &bad) {
+                Ok(()) => Trials {
+                    notes: vec![format!(
+                        "{e} It was renamed to {} and a new list was started.",
+                        bad.file_name().and_then(|n| n.to_str()).unwrap_or("a .bad file")
+                    )],
+                    ..Default::default()
+                },
+                Err(r) => Trials {
+                    read_only: Some(format!("{e} It couldn't be set aside either ({r}); changes won't be saved.")),
+                    ..Default::default()
+                },
+            }
         }
     }
 }
@@ -342,43 +403,10 @@ pub fn save(bench_dir: &Path, trials: &Trials) -> Result<(), String> {
     crate::safe_fs::replace_file(&p, json.as_bytes()).map_err(|e| format!("Couldn't save the test list ({e})."))
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bench::model::{InvalidCounts, MeasurementKind, SeriesInfo, SourceFormat};
-
-    fn meta(n: u8, at: u64, fps: f64) -> SessionMeta {
-        let mut id = [0u8; 16];
-        id[0] = n;
-        SessionMeta {
-            version: 1,
-            id: Uuid::from_random_bytes(id),
-            title: format!("run {n}"),
-            game: String::new(),
-            notes: String::new(),
-            application: None,
-            format: SourceFormat::PresentMon2,
-            tool_version: None,
-            file_name: String::new(),
-            file_size: 0,
-            file_sha256: String::new(),
-            imported_at: at,
-            captured_at: None,
-            dropped: Default::default(),
-            series: vec![SeriesInfo {
-                kind: Some(MeasurementKind::PresentInterval),
-                frames: (fps * 60.0) as u64,
-                invalid: InvalidCounts::default(),
-                unavailable: 0,
-                duration_s: 60.0,
-            }],
-            context: None,
-        }
-    }
+    use crate::bench::store::tests::run_meta as meta;
 
     fn trial() -> Trial {
         let mut t = Trial::new("Game Mode off", "CS2 benchmark map, 1080p low", 1_000).unwrap();
@@ -407,25 +435,25 @@ mod tests {
             meta(7, 2_300, 209.0),
         ];
         let mut t = trial();
-        let g = guide(&t, &lib);
+        let g = guide(&t, &lib, None);
         assert_eq!((g.step, g.can_advance), (1, false));
         assert_eq!(g.candidates.len(), 6, "only runs imported after the trial started");
         assert!(!g.candidates.contains(&lib[0].id));
         t.before = vec![lib[1].id, lib[2].id, lib[3].id];
-        let g = guide(&t, &lib);
+        let g = guide(&t, &lib, None);
         assert_eq!((g.step, g.can_advance), (2, true));
         assert!(g.next.contains("make the change"));
         t.change_at = Some(2_000);
-        let g = guide(&t, &lib);
+        let g = guide(&t, &lib, None);
         assert_eq!(g.step, 3);
         assert_eq!(g.candidates, vec![lib[4].id, lib[5].id, lib[6].id], "only runs after the change");
         assert!(g.other_game.is_empty());
         t.after = vec![lib[4].id, lib[5].id, lib[6].id];
-        let g = guide(&t, &lib);
+        let g = guide(&t, &lib, None);
         assert_eq!((g.step, g.can_advance), (4, true));
         assert!(g.next.contains("verdict"));
         t.finished_at = Some(3_000);
-        let g = guide(&t, &lib);
+        let g = guide(&t, &lib, None);
         assert_eq!(g.stage, Stage::Finished);
         assert!(g.candidates.is_empty());
     }
@@ -441,11 +469,11 @@ mod tests {
         let lib = vec![a, b, c];
         let mut t = trial();
         t.before = vec![lib[0].id];
-        let g = guide(&t, &lib);
+        let g = guide(&t, &lib, None);
         assert_eq!(g.candidates, vec![lib[2].id]);
         assert_eq!(g.other_game, vec![(lib[1].id, "valorant".to_string())]);
         // No runs yet: everything is offered.
-        let g = guide(&trial(), &lib);
+        let g = guide(&trial(), &lib, None);
         assert_eq!(g.candidates.len(), 3);
     }
 
@@ -454,7 +482,7 @@ mod tests {
         let lib = vec![meta(2, 1_100, 150.0), meta(3, 1_200, 200.0), meta(4, 1_300, 250.0)];
         let mut t = trial();
         t.before = vec![lib[0].id, lib[1].id, lib[2].id, Uuid::from_random_bytes([77; 16])];
-        let g = guide(&t, &lib);
+        let g = guide(&t, &lib, None);
         assert!(g.before.noisy);
         assert_eq!(g.before.needed, MIN_RUNS_NOISY);
         assert_eq!((g.before.runs, g.before.missing), (3, 1));
@@ -469,8 +497,68 @@ mod tests {
         t.before = vec![Uuid::from_random_bytes([70; 16])];
         t.change_at = Some(2_000);
         t.after = lib.iter().map(|m| m.id).collect();
-        let g = guide(&t, &lib);
-        assert!(g.next.contains("deleted"), "{}", g.next);
+        let g = guide(&t, &lib, None);
+        assert!(g.next.contains("deleted") && g.next.contains("undo the change first"), "{}", g.next);
+    }
+
+    /// Steady average FPS on both sides, but the verdict asked for 5 runs on
+    /// each because the 1% lows vary: the before side can be filled up.
+    #[test]
+    fn more_before_runs_can_be_added_when_the_verdict_asks_for_them() {
+        let mut lib: Vec<SessionMeta> = (0..3).map(|i| meta(i, 1_100 + i as u64, 200.0 + i as f64)).collect();
+        lib.extend((0..3).map(|i| meta(10 + i, 2_100 + i as u64, 210.0 + i as f64)));
+        let ids = |m: &[SessionMeta]| m.iter().map(|m| m.id).collect::<Vec<_>>();
+        let mut t = trial();
+        t.before = ids(&lib[..3]);
+        t.after = ids(&lib[3..]);
+        t.change_at = Some(2_000);
+        let g = guide(&t, &lib, None);
+        assert_eq!((g.step, g.can_advance, g.before.needed), (4, true, 3));
+
+        // Two more runs with the change still made: after runs, or before runs if it was undone.
+        lib.extend((0..2).map(|i| meta(20 + i, 2_200 + i as u64, 211.0)));
+        let g = guide(&t, &lib, Some(5));
+        assert_eq!((g.step, g.before.needed, g.after.needed), (3, 5, 5));
+        assert!(g.next.contains("3 of 5") && g.next.contains("before side needs more runs too"), "{}", g.next);
+        assert_eq!(g.candidates, ids(&lib[6..]));
+        assert_eq!(g.before_candidates, ids(&lib[6..]));
+        t.after.extend(ids(&lib[6..]));
+        lib.extend((0..2).map(|i| meta(30 + i, 2_300 + i as u64, 200.0)));
+        let g = guide(&t, &lib, Some(5));
+        assert_eq!(g.step, 1);
+        assert!(g.next.contains("only 3 of 5 before runs. Your runs vary by more than 5%"), "{}", g.next);
+        assert!(g.next.contains("undo the change first"), "{}", g.next);
+        assert_eq!(g.before_candidates, ids(&lib[8..]));
+        t.before.extend(ids(&lib[8..]));
+        let g = guide(&t, &lib, Some(5));
+        assert_eq!((g.step, g.can_advance), (4, true));
+        assert!(g.before_candidates.is_empty());
+
+        // After runs that vary in average FPS need 5 before runs as well, asked or not.
+        let noisy = vec![meta(40, 2_100, 150.0), meta(41, 2_101, 200.0), meta(42, 2_102, 250.0)];
+        t.before.truncate(3);
+        t.after = ids(&noisy);
+        lib.extend(noisy);
+        assert_eq!(guide(&t, &lib, None).before.needed, MIN_RUNS_NOISY);
+    }
+
+    #[test]
+    fn a_run_recorded_before_the_change_is_not_offered_as_an_after_run() {
+        let mut lib: Vec<SessionMeta> = (0..3).map(|i| meta(i, 1_100 + i as u64, 200.0)).collect();
+        let mut late = meta(10, 2_100, 200.0); // recorded before the change, imported after it
+        late.captured_at = Some(1_900);
+        let mut after = meta(11, 2_200, 210.0);
+        after.captured_at = Some(2_050);
+        lib.extend([late, after, meta(12, 2_300, 210.0)]); // the last without a capture time
+        let mut t = trial();
+        t.before = lib[..3].iter().map(|m| m.id).collect();
+        t.change_at = Some(2_000);
+        let g = guide(&t, &lib, None);
+        assert_eq!(g.candidates, vec![lib[4].id, lib[5].id]);
+        assert_eq!(g.recorded_before_change, 1);
+        // It is a before run, and is offered as one when that side needs more.
+        t.before.pop();
+        assert!(guide(&t, &lib, None).before_candidates.contains(&lib[3].id));
     }
 
     #[test]
@@ -493,6 +581,11 @@ mod tests {
         assert!(newer.read_only.is_some());
         assert!(save(&dir, &newer).is_err());
         assert!(std::fs::read_to_string(path(&dir)).unwrap().contains("99"));
+        // Can't be read (a folder in its place): read-only, never saved over.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(path(&blocked)).unwrap();
+        let unread = load(&blocked);
+        assert!(unread.read_only.is_some() && save(&blocked, &unread).is_err());
         // Older/partial entries still load (missing fields default).
         std::fs::write(
             path(&dir),

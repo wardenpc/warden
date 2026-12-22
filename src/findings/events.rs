@@ -8,6 +8,7 @@
 //! never stated as the cause.
 
 use super::{Area, Confidence, Finding, Severity};
+use crate::hw::GpuFacts;
 use crate::probe::events::{Event, DAYS};
 use crate::probe::storage::WriteCache;
 use crate::sysinfo::MemoryModule;
@@ -64,8 +65,12 @@ pub(super) fn is(e: &Event, provider: &str, ids: &[u32]) -> bool {
 /// commonly ships at without a profile: a hint that EXPO or XMP is on.
 pub(super) fn memory_profile_hint(mods: &[MemoryModule]) -> Option<u32> {
     let mts = mods.iter().filter_map(|m| m.configured_mts).max()?;
-    let ddr5 = mods.iter().any(|m| m.mem_type == Some(34));
-    let standard = if ddr5 { 5600 } else { 3200 };
+    let standard = match mods.iter().find_map(|m| m.mem_type) {
+        Some(34) => 5600,
+        Some(26) | None => 3200,
+        // Laptop memory (LPDDR) runs above these speeds without a profile.
+        Some(_) => return None,
+    };
     (mts > standard).then_some(mts)
 }
 
@@ -81,7 +86,9 @@ fn unexpected_restarts(events: &[Event], mods: &[MemoryModule]) -> Option<Findin
     let mut hard = 0;
     for e in &restarts {
         let code = num(e.field("BugcheckCode")).unwrap_or(0);
-        let button = num(e.field("PowerButtonTimestamp")).unwrap_or(0) != 0
+        // A 64-bit time, so not read with `num`; 0 when the button wasn't used.
+        let pressed = |s: &str| !matches!(s.trim(), "" | "0" | "0x0");
+        let button = e.field("PowerButtonTimestamp").is_some_and(pressed)
             || e.field("LongPowerButtonPressDetected") == Some("true");
         let line = if code != 0 {
             stops += 1;
@@ -162,7 +169,7 @@ fn unexpected_restarts(events: &[Event], mods: &[MemoryModule]) -> Option<Findin
     Some(f)
 }
 
-fn driver_resets(events: &[Event], gpu: Option<(&str, Option<&str>)>) -> Option<Finding> {
+fn driver_resets(events: &[Event], gpus: &[GpuFacts]) -> Option<Finding> {
     let tdr: Vec<&Event> = events.iter().filter(|e| is(e, "Display", &[4101])).collect();
     if tdr.is_empty() {
         return None;
@@ -175,15 +182,23 @@ fn driver_resets(events: &[Event], gpu: Option<(&str, Option<&str>)>) -> Option<
     );
     f.area = Area::Drivers;
     f.confidence = Some((Confidence::Confirmed, LOGGED));
-    f.found = format!("The display driver stopped responding and recovered {n} time(s) in the last {DAYS} days.");
+    let times = crate::util::count(n, "time", "times");
+    f.found = format!("The display driver stopped responding and recovered {times} in the last {DAYS} days.");
     f.why = "Each time, the screen goes black for a moment and games usually crash. Common causes: the driver \
              version, a graphics card overclock or undervolt, power delivery to the card, or overheating."
         .into();
     let mut d: Vec<String> = tdr.iter().map(|e| e.date()).collect();
     d.dedup();
     f.evidence = vec![format!("Dates: {}.", d.join(", "))];
-    if let Some((name, ver)) = gpu {
-        f.evidence.push(format!("Graphics: {name}{}.", ver.map(|v| format!(", driver {v}")).unwrap_or_default()));
+    // Every adapter: the check doesn't know which one's driver was reset.
+    if !gpus.is_empty() {
+        let list: Vec<String> = gpus
+            .iter()
+            .map(|g| {
+                format!("{}{}", g.name, g.driver_raw.as_ref().map(|v| format!(", driver {v}")).unwrap_or_default())
+            })
+            .collect();
+        f.evidence.push(format!("Graphics: {}.", list.join("; ")));
     }
     f.todo = Some(
         "Undo any graphics card overclock or undervolt, install the current driver from the card maker (a clean \
@@ -224,8 +239,12 @@ fn storage_errors(events: &[Event], caches: &[WriteCache]) -> Vec<Finding> {
         f.area = Area::Storage;
         f.confidence = Some((Confidence::Confirmed, LOGGED));
         f.found = format!(
-            "Windows logged {} bad-block or file system corruption error(s) in the last {DAYS} days.",
-            bad.len()
+            "Windows logged {} in the last {DAYS} days.",
+            crate::util::count(
+                bad.len(),
+                "bad-block or file system corruption error",
+                "bad-block or file system corruption errors"
+            )
         );
         f.why = "Bad blocks and file system corruption can lose data, and they often get worse. They can also \
                  cause stutter and crashes when a game reads affected files."
@@ -248,7 +267,8 @@ fn storage_errors(events: &[Event], caches: &[WriteCache]) -> Vec<Finding> {
         );
         f.area = Area::Storage;
         f.confidence = Some((Confidence::Confirmed, LOGGED));
-        f.found = format!("Storage requests had to be retried or reset {n} time(s) in the last {DAYS} days.");
+        let times = crate::util::count(n, "time", "times");
+        f.found = format!("Storage requests had to be retried or reset {times} in the last {DAYS} days.");
         f.why = "Retries stall the program waiting for the drive, which shows up as hitches. Causes: a loose or \
                  faulty cable (SATA), a drive overheating, power-saving issues, or a failing drive."
             .into();
@@ -266,13 +286,13 @@ pub(super) fn evaluate(
     events: &[Event],
     mods: &[MemoryModule],
     caches: &[WriteCache],
-    gpu: Option<(&str, Option<&str>)>,
+    gpus: &[GpuFacts],
     now: u64,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     out.extend(unexpected_restarts(events, mods));
     out.push(super::stability::evaluate(events, mods, now));
-    out.extend(driver_resets(events, gpu));
+    out.extend(driver_resets(events, gpus));
     out.extend(storage_errors(events, caches));
     let problems = ["ev:tdr", "ev:disk_bad", "ev:disk_io"];
     if !out.iter().any(|f| problems.contains(&f.key.as_str())) {
@@ -309,6 +329,22 @@ mod tests {
     }
 
     #[test]
+    fn a_held_power_button_isnt_a_power_loss() {
+        // The field is a 64-bit file time.
+        let e = |stamp: &str| {
+            ev(
+                "Microsoft-Windows-Kernel-Power",
+                41,
+                "2026-12-04",
+                &[("BugcheckCode", "0"), ("PowerButtonTimestamp", stamp)],
+            )
+        };
+        let line = |stamp: &str| unexpected_restarts(&[e(stamp)], &[]).unwrap().evidence.join(" ");
+        assert!(line("133781234567890123").contains("power button was held"));
+        assert!(line("0").contains("lost power"));
+    }
+
+    #[test]
     fn the_dev_pcs_restarts() {
         // Real events from the dev PC: one 0x1A stop error, four restarts without a code, one failed dump.
         let events = vec![
@@ -319,7 +355,7 @@ mod tests {
             kp41("2026-11-24", "0"),
             kp41("2026-11-13", "0"),
         ];
-        let out = evaluate(&events, &ddr5(6000), &[], None, NOW);
+        let out = evaluate(&events, &ddr5(6000), &[], &[], NOW);
         let f = out.iter().find(|f| f.key == "ev:restarts").unwrap();
         assert_eq!(f.severity, Severity::NeedsAttention);
         assert_eq!(f.confidence.unwrap().0, Confidence::Confirmed);
@@ -334,28 +370,43 @@ mod tests {
 
     #[test]
     fn single_restart_is_information_and_cause_wording_follows_evidence() {
-        let one = evaluate(&[kp41("2026-12-01", "0")], &ddr5(4800), &[], None, NOW);
+        let one = evaluate(&[kp41("2026-12-01", "0")], &ddr5(4800), &[], &[], NOW);
         let f = one.iter().find(|f| f.key == "ev:restarts").unwrap();
         assert_eq!(f.severity, Severity::Informational);
         assert!(!f.why.contains("unstable memory"), "no memory code, no memory claim");
         assert!(!f.why.contains("MT/s"), "standard speed: no profile hint");
-        assert!(evaluate(&[], &[], &[], None, NOW).iter().all(|f| f.severity == Severity::Healthy));
+        assert!(evaluate(&[], &[], &[], &[], NOW).iter().all(|f| f.severity == Severity::Healthy));
+    }
+
+    fn gpu(name: &str, driver: &str) -> GpuFacts {
+        GpuFacts {
+            vendor: crate::hw::gpu_vendor(name),
+            name: name.into(),
+            driver_raw: Some(driver.into()),
+            driver_vendor_version: None,
+            driver_date: None,
+        }
     }
 
     #[test]
     fn hardware_errors_tdr_and_disk() {
         // Hardware errors are the stability check's (tested in `super::stability`); they never mark this part.
         let w = ev("Microsoft-Windows-WHEA-Logger", 18, "2026-12-10", &[]);
-        let out = evaluate(&[w], &[], &[], None, NOW);
+        let out = evaluate(&[w], &[], &[], &[], NOW);
         // One fatal hardware error alone is a lead, not proof: it needs attention, never Critical.
         assert_eq!(out.iter().find(|f| f.key == "ev:stability").unwrap().severity, Severity::NeedsAttention);
         assert_eq!(out.iter().find(|f| f.key == "ev:errors").unwrap().severity, Severity::Healthy);
 
         let t = vec![ev("Display", 4101, "2026-12-01", &[]), ev("Display", 4101, "2026-12-02", &[])];
-        let out = evaluate(&t, &[], &[], Some(("AMD Radeon RX 9070 XT", Some("32.0.21025.1003"))), NOW);
+        let out = evaluate(&t, &[], &[], &[gpu("AMD Radeon RX 9070 XT", "32.0.21025.1003")], NOW);
         let f = out.iter().find(|f| f.key == "ev:tdr").unwrap();
         assert_eq!(f.severity, Severity::NeedsAttention);
         assert!(f.evidence.iter().any(|e| e.contains("RX 9070 XT, driver 32.0")));
+        // Two adapters: both are named, never just the first.
+        let two = [gpu("AMD Radeon(TM) Graphics", "31.0.1.2"), gpu("NVIDIA GeForce RTX 4070", "32.0.15.6094")];
+        let f = driver_resets(&t, &two).unwrap();
+        let want = "Graphics: AMD Radeon(TM) Graphics, driver 31.0.1.2; NVIDIA GeForce RTX 4070, driver 32.0.15.6094.";
+        assert_eq!(f.evidence.last().map(String::as_str), Some(want));
 
         let wc = WriteCache {
             drive: 1,
@@ -368,7 +419,7 @@ mod tests {
             &[ev("disk", 7, "2026-12-01", &[("DeviceName", "\\Device\\Harddisk1\\DR1")])],
             &[],
             &[wc],
-            None,
+            &[],
             NOW,
         );
         let f = d.iter().find(|f| f.key == "ev:disk_bad").unwrap();

@@ -22,12 +22,19 @@ or [SUPPORT.md](../SUPPORT.md).
   the PC itself with the screen on.
 - **Only tested on Windows 11.** Warden is built for Windows 10 1607 or later,
   but it has only been tested on Windows 11.
+- **Warden can't save if its own folder was moved with a junction.** If
+  `%LOCALAPPDATA%\Warden` is a junction or symbolic link to another place,
+  Warden refuses to save there and says the folder "is a link or junction to
+  another location", so nothing can redirect what it writes. Settings, History
+  and changes that need a saved backup don't work until it's a normal folder
+  again: close Warden, delete the link, and move the real folder back.
 
 ## After you apply changes
 
 - **A Windows or driver update undid a change.** Updates sometimes put
-  settings back. From 0.9.0, Diagnostics lists every change Warden applied
-  that is no longer in place, with Re-apply or Forget.
+  settings back. From 0.9.0, Diagnostics lists tweaks and Debloat settings
+  that are no longer in place, with Re-apply or Forget. It doesn't check DNS,
+  startup apps, game priorities or graphics preferences.
 - **No restore point was made.** Windows makes at most one restore point in 24
   hours this way and skips the new one without an error. See
   [Use a System Restore point](recovery.md#use-a-system-restore-point).

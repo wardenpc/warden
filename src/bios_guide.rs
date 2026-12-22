@@ -68,10 +68,16 @@ pub struct Input<'a> {
     pub bios_date: Option<&'a str>,
     /// Memory: running and rated speed (MT/s), as the memory finding sees it.
     pub memory: Option<(u32, Option<u32>)>,
+    /// Four DDR5 modules at a speed processors support for four
+    /// (`findings::hardware::four_ddr5_at_supported_speed`).
+    pub four_ddr5: bool,
     pub gpu: Option<(&'a str, Option<Chip>)>,
     pub firmware: Option<FirmwareType>,
     pub secure_boot: Option<bool>,
     pub laptop: Option<bool>,
+    /// The processor's microcode, when it is older than Intel's fix for the
+    /// 13th and 14th Gen desktop instability (`findings::hardware::vmin_outdated`).
+    pub vmin_outdated: Option<u32>,
     /// What changed since the last start (`hw_profile::startup_check`).
     pub changes: Option<&'a ChangeReport>,
 }
@@ -90,11 +96,12 @@ pub fn input(s: &crate::snapshot::SystemSnapshot) -> Input<'_> {
         bios_version: inv.bios_version.as_deref(),
         bios_date: inv.bios_date.as_deref(),
         memory: crate::findings::hardware::running_and_rated(&inv.memory_modules),
+        four_ddr5: crate::findings::hardware::four_ddr5_at_supported_speed(&inv.memory_modules),
         gpu: gpu.map(|g| (g.name.as_str(), g.chip)),
         firmware: s.firmware,
         secure_boot: s.secure_boot.clone().ok().flatten(),
-        // Windows' own "mobile" system type counts as well as a battery.
-        laptop: if inv.pc_system_type == Some(2) { Some(true) } else { s.facts.is_laptop() },
+        laptop: s.facts.is_laptop(),
+        vmin_outdated: crate::findings::hardware::vmin_outdated(s.facts.cpu.as_ref(), &s.platform.microcode),
         changes: Some(&s.hardware.changes),
     }
 }
@@ -334,15 +341,19 @@ pub fn build<'c>(cat: &'c Catalogue, i: &Input) -> Guide<'c> {
             continue;
         }
         let (class, status) = match &setting.status {
-            StatusRule::Computed(Computed::BiosUpdate) => (setting.class, bios_update_status(i)),
+            StatusRule::Computed(Computed::BiosUpdate) => match i.vmin_outdated {
+                Some(r) => (Class::Recommended, vmin_update_status(i, r)),
+                None => (setting.class, bios_update_status(i)),
+            },
             // Handhelds have their memory on board (ASUS and Lenovo spec pages):
             // there is no memory profile to turn on.
             StatusRule::Computed(Computed::MemoryProfile) if handheld.is_some() => continue,
             StatusRule::Computed(Computed::MemoryProfile) => match memory_profile_status(i, chipset) {
+                Some(s @ Status::Keep(_)) => (Class::LeaveAsIs, s),
                 Some(s) => (setting.class, s),
                 None => continue,
             },
-            StatusRule::Computed(Computed::Rebar) => match rebar_status(i, setting.class) {
+            StatusRule::Computed(Computed::Rebar) => match rebar_status(i, setting.class, &f) {
                 Some(cs) => cs,
                 None => continue,
             },
@@ -409,12 +420,27 @@ fn status_of(kind: Kind, text: &str) -> Status {
     }
 }
 
-fn bios_update_status(i: &Input) -> Status {
-    let ver = match (i.bios_version, i.bios_date) {
+fn bios_version_text(i: &Input) -> String {
+    match (i.bios_version, i.bios_date) {
         (Some(v), Some(d)) => format!("BIOS {v} from {d}."),
         (Some(v), None) => format!("BIOS {v}."),
         _ => "Warden couldn't read the BIOS version.".into(),
-    };
+    }
+}
+
+/// The processor still runs microcode from before Intel's fix: the same advice
+/// as the critical issue on Diagnostics (`findings::hardware`, `intel_vmin`).
+fn vmin_update_status(i: &Input, revision: u32) -> Status {
+    Status::Suggested(format!(
+        "{} This processor runs microcode {revision:#x}. Intel recommends 0x12F or later, which a newer BIOS brings: \
+         it prevents the damage from elevated voltage that affects these processors. If your drive is encrypted, \
+         have the BitLocker recovery key at hand first.",
+        bios_version_text(i)
+    ))
+}
+
+fn bios_update_status(i: &Input) -> Status {
+    let ver = bios_version_text(i);
     Status::Unknown(format!(
         "{ver} Warden can't check online whether a newer one exists; your board maker's support page for this \
          exact model lists versions and what each fixes."
@@ -423,6 +449,15 @@ fn bios_update_status(i: &Input) -> Status {
 
 fn memory_profile_status(i: &Input, chipset: Option<&str>) -> Option<Status> {
     let (running, rated) = i.memory?;
+    // The same judgement as the memory finding on Diagnostics.
+    if let (Some(true), Some(r)) = (i.laptop, rated) {
+        if crate::findings::hardware::below_rated(running, r) {
+            return Some(Status::Keep(format!(
+                "Your memory runs at {running} MT/s; the modules indicate {r} MT/s. {}",
+                crate::findings::hardware::LAPTOP_MEMORY_NOTE
+            )));
+        }
+    }
     // Intel's H610 and H810 don't support memory overclocking (Intel ARK), so
     // their boards may not offer a profile at all.
     let h_series = if matches!(chipset, Some("H610" | "H810")) {
@@ -431,10 +466,17 @@ fn memory_profile_status(i: &Input, chipset: Option<&str>) -> Option<Status> {
         ""
     };
     Some(match rated {
+        Some(r) if crate::findings::hardware::below_rated(running, r) && i.four_ddr5 => Status::Keep(format!(
+            "Your four memory modules run at {running} MT/s; they indicate {r} MT/s. {} Leave it as it is.",
+            crate::findings::hardware::FOUR_DDR5_NOTE
+        )),
         Some(r) if crate::findings::hardware::below_rated(running, r) => Status::Suggested(format!(
             "Your memory runs at {running} MT/s; the modules indicate {r} MT/s. Turning on the profile runs \
              them at the speed they're sold for.{h_series}"
         )),
+        Some(r) if crate::findings::hardware::above_rated(running, r) => {
+            Status::AlreadySet(format!("Your memory runs at {running} MT/s, faster than its rated {r} MT/s."))
+        }
         Some(r) => Status::AlreadySet(format!("Your memory already runs at {running} MT/s, its rated {r} MT/s.")),
         None => Status::Unknown(format!(
             "Your memory runs at {running} MT/s. Warden couldn't tell its rated speed; the box or the part \
@@ -443,9 +485,26 @@ fn memory_profile_status(i: &Input, chipset: Option<&str>) -> Option<Status> {
     })
 }
 
+/// Whether this processor is known to support Resizable BAR with this card:
+/// every AM5, LGA1700 and LGA1851 one; on AM4 Ryzen 5000, and with Radeon and
+/// Arc also Ryzen 3000 except the older 3200G and 3400G (NVIDIA lists Ryzen
+/// 5000 only). False is "not known", not "no".
+fn rebar_processor(f: &Facts, arch: Arch) -> bool {
+    let family = |x: &str| f.cpu_families.iter().any(|c| c == x);
+    match f.platform {
+        Some("am4") => {
+            let nvidia = matches!(arch, Arch::Ampere | Arch::Ada | Arch::Blackwell);
+            let model = f.cpu_model.as_deref().unwrap_or("");
+            let older = ["3200G", "3400G"].iter().any(|m| model.contains(m));
+            family("ryzen_5000") || (family("ryzen_3000") && !nvidia && !older)
+        }
+        p => p.is_some(),
+    }
+}
+
 /// Resizable BAR for this PC. `class` is the catalogue's; Intel Arc needs it
 /// (Recommended) and legacy boot rules it out (Leave as it is).
-fn rebar_status(i: &Input, class: Class) -> Option<(Class, Status)> {
+fn rebar_status(i: &Input, class: Class, f: &Facts) -> Option<(Class, Status)> {
     let (_, chip) = i.gpu?;
     let arch = chip?.arch;
     if i.firmware == Some(FirmwareType::Bios) {
@@ -460,16 +519,27 @@ fn rebar_status(i: &Input, class: Class) -> Option<(Class, Status)> {
     }
     let check = "Warden can't read whether it's on: AMD Software (Performance > Tuning or System) or the NVIDIA \
                  Control Panel (System Information) shows it.";
+    let known = rebar_processor(f, arch);
+    let needs = "It also needs a processor and BIOS that support it, and Warden can't tell whether yours do.";
     Some(match arch {
+        Arch::Alchemist | Arch::Battlemage if !known => (
+            Class::Recommended,
+            Status::Unknown(format!(
+                "Intel Arc graphics need Resizable BAR for their normal performance. {needs} {check}"
+            )),
+        ),
         Arch::Alchemist | Arch::Battlemage => (
             Class::Recommended,
             Status::Suggested(format!("Intel Arc graphics need Resizable BAR for their normal performance. {check}")),
         ),
+        Arch::Rdna2 | Arch::Rdna3 | Arch::Rdna4 | Arch::Ampere | Arch::Ada | Arch::Blackwell if !known => {
+            (class, Status::Unknown(format!("Your graphics card supports it. {needs} {check}")))
+        }
         Arch::Rdna2 | Arch::Rdna3 | Arch::Rdna4 | Arch::Ampere | Arch::Ada | Arch::Blackwell => (
             class,
             Status::Suggested(format!(
-                "Your graphics card supports it. The effect depends on the game: from a small loss to about \
-                 6% more in tests of earlier cards. {check}"
+                "Your graphics card supports it. The effect depends on the game: usually a few percent, from about \
+                 4% less to 17.5% more in one 2026 test of ten games. {check}"
             )),
         ),
         // Older generations (Polaris to RDNA 1, Maxwell to Turing): Warden has
@@ -487,11 +557,11 @@ fn keep_security_status(i: &Input) -> Status {
         Some(false) if i.firmware == Some(FirmwareType::Bios) => Status::Keep(
             "Secure Boot is off, and Windows started in legacy (CSM) mode, which can't use it. Switching to \
              UEFI needs the system disk converted first (Microsoft's MBR2GPT tool), so it isn't a BIOS-only \
-             change. Some anti-cheat systems (Riot Vanguard, FACEIT) require Secure Boot."
+             change. Some games and anti-cheats (Call of Duty, Battlefield 6, Riot Vanguard, FACEIT) require Secure Boot."
                 .into(),
         ),
         Some(false) => Status::Suggested(
-            "Secure Boot is off. Some anti-cheat systems (Riot Vanguard, FACEIT) require it. Turning it on \
+            "Secure Boot is off. Some games and anti-cheats (Call of Duty, Battlefield 6, Riot Vanguard, FACEIT) require it. Turning it on \
              changes what BitLocker measures, so have your recovery key first if your drive is encrypted. If \
              Windows doesn't start afterwards, turn it off again."
                 .into(),

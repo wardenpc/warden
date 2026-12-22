@@ -8,9 +8,8 @@
 //! threads that report through `Arc<Mutex<..>>` slots (the same pattern as the
 //! Benchmarks page); the frame only reads short snapshots.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Color32, RichText, Ui};
 
@@ -18,7 +17,9 @@ use super::super::table::{self, Col};
 use super::super::theme::{semibold, Theme};
 use super::super::widgets::{self, card, card_title, column_header, header_row, primary_button, secondary_button};
 use super::super::WardenApp;
+use super::bench::spawn;
 use super::display::{list_block, list_header};
+use super::export::{self, ExportSlot};
 use crate::bench::compare::{
     self, Comparison, DiffOutcome, GroupSpec, HistoryItem, RunInput, Variation, Verdict, CHANGES_CAVEAT,
     CHANGES_HEADING, CHANGES_HISTORY_LIMITS, METRICS,
@@ -27,6 +28,7 @@ use crate::bench::model::SessionMeta;
 use crate::bench::report::{self, ReportContext};
 use crate::bench::store;
 use crate::ident::Uuid;
+use crate::util::lock;
 
 #[derive(Default)]
 struct ListSlot {
@@ -47,12 +49,6 @@ struct ResultSlot {
     data: Option<Result<Arc<Comparison>, String>>,
 }
 
-#[derive(Default)]
-struct ExportSlot {
-    running: bool,
-    done: Option<Result<PathBuf, String>>,
-}
-
 /// Page-owned state, stored on WardenApp (`app.comparep`).
 #[derive(Default)]
 pub(in crate::ui) struct CompareState {
@@ -67,41 +63,6 @@ pub(in crate::ui) struct CompareState {
     after: Vec<Uuid>,
     result: Arc<Mutex<ResultSlot>>,
     export: Arc<Mutex<ExportSlot>>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
-    std::thread::Builder::new().name(name.into()).spawn(f).is_ok()
-}
-
-/// Current local offset from UTC (s), rounded to 15 minutes. Local and UTC
-/// clock readings differ by less than a day, so only the date order matters.
-fn local_offset_secs() -> i64 {
-    use windows_sys::Win32::Foundation::SYSTEMTIME;
-    use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
-    // SAFETY: plain out-structs filled by the OS.
-    let (l, u) = unsafe {
-        let mut l: SYSTEMTIME = std::mem::zeroed();
-        let mut u: SYSTEMTIME = std::mem::zeroed();
-        GetLocalTime(&mut l);
-        GetSystemTime(&mut u);
-        (l, u)
-    };
-    let date = |s: &SYSTEMTIME| (s.wYear, s.wMonth, s.wDay);
-    let day: i64 = match date(&l).cmp(&date(&u)) {
-        std::cmp::Ordering::Greater => 86_400,
-        std::cmp::Ordering::Less => -86_400,
-        std::cmp::Ordering::Equal => 0,
-    };
-    let secs = |s: &SYSTEMTIME| s.wHour as i64 * 3600 + s.wMinute as i64 * 60 + s.wSecond as i64;
-    ((day + secs(&l) - secs(&u)) as f64 / 900.0).round() as i64 * 900
 }
 
 /// The request built from the current selection: session ids (oldest first),
@@ -199,16 +160,23 @@ pub(super) fn run_comparison(base: &std::path::Path, req: &Request, cancel: &Ato
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED.into());
         }
-        let (session, _) = store::load_session(base, id)?;
+        let (session, extras) = store::load_session(base, id)?;
         let mut run = RunInput::from_session(&session);
         run.label = label.clone();
         run.warmup = tags.iter().find(|(i, _)| i == id).map(|(_, w)| w.clone());
+        run.no_frame_types = extras.frame_types.is_empty();
         runs.push(run);
     }
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
-    let mut history: Vec<HistoryItem> = crate::history::list().iter().map(HistoryItem::from_entry).collect();
+    compare::compare(&runs, &req.groups, req.baseline, &recorded_changes())
+}
+
+/// Worker: every change Warden knows of (its own, drivers, Windows updates).
+pub(super) fn recorded_changes() -> Vec<HistoryItem> {
+    let mut history: Vec<HistoryItem> =
+        crate::history::list().iter().filter(|e| !e.is_note()).map(HistoryItem::from_entry).collect();
     history.extend(
         crate::driver_history::recorded_changes(&crate::driver_history::load()).iter().map(HistoryItem::from_driver),
     );
@@ -216,7 +184,7 @@ pub(super) fn run_comparison(base: &std::path::Path, req: &Request, cancel: &Ato
     if let Ok(u) = crate::probe::winhealth::installed_updates(365) {
         history.extend(u.iter().filter_map(HistoryItem::from_update));
     }
-    compare::compare(&runs, &req.groups, req.baseline, &history)
+    history
 }
 
 /// Result colour. Always paired with the result words; a difference within
@@ -313,16 +281,7 @@ impl WardenApp {
     /// Save dialog and write on a worker thread (the dialog blocks). Only the
     /// file the user chose is written.
     fn compare_export(&mut self, c: &Comparison, csv: bool) {
-        let slot = Arc::clone(&self.comparep.export);
-        {
-            let mut s = lock(&slot);
-            if s.running {
-                return;
-            }
-            s.running = true;
-            s.done = None;
-        }
-        let rc = ReportContext { generated_at: now_secs(), utc_offset_secs: local_offset_secs() };
+        let rc = ReportContext { generated_at: crate::util::now(), utc_offset_secs: crate::civil::local_offset() };
         let stamp = report::format_time(rc.generated_at, rc.utc_offset_secs);
         let stamp = stamp.split(" (").next().unwrap_or("").replace(':', "");
         let name = format!("Warden comparison {stamp}");
@@ -334,34 +293,17 @@ impl WardenApp {
         } else {
             report::markdown(c, &rc).into_bytes()
         };
-        let ctx = self.ctx.clone();
-        let worker_slot = Arc::clone(&slot);
-        let ok = spawn("warden-compare-export", move || {
-            let r = std::panic::catch_unwind(move || {
-                let path = if csv {
-                    crate::util::pick_save_file(
-                        "Export comparison (CSV)",
-                        &name,
-                        &[("CSV files (*.csv)", "*.csv")],
-                        "csv",
-                    )
-                } else {
-                    crate::util::pick_save_file("Export comparison report", &name, &[("Markdown (*.md)", "*.md")], "md")
-                }?;
-                Some(std::fs::write(&path, &bytes).map(|_| path).map_err(|e| format!("Could not save the export: {e}")))
-            })
-            .unwrap_or_else(|_| Some(Err("The export failed unexpectedly".into())));
-            {
-                let mut s = lock(&worker_slot);
-                s.running = false;
-                s.done = r;
+        let pick = move || {
+            if csv {
+                let filter = [("CSV files (*.csv)", "*.csv")];
+                crate::util::pick_save_file("Export comparison (CSV)", &name, &filter, "csv")
+            } else {
+                crate::util::pick_save_file("Export comparison report", &name, &[("Markdown (*.md)", "*.md")], "md")
             }
-            ctx.request_repaint();
-        });
-        if !ok {
-            let mut s = lock(&slot);
-            s.running = false;
-            s.done = Some(Err("Could not open the save dialog.".into()));
+        };
+        let slot = &self.comparep.export;
+        if export::start(slot, &self.ctx, "warden-compare-export", "export", bytes, pick).is_err() {
+            lock(slot).done = Some(Err("Could not open the save dialog.".into()));
         }
     }
 
@@ -446,7 +388,7 @@ impl WardenApp {
                 changed = true;
             }
             let labels = list_labels(sessions);
-            let offset = local_offset_secs();
+            let offset = crate::civil::local_offset();
             // The picker scrolls, so it sits in an inset well; the header stays
             // put above the scrolling rows. Source, Imported, then Application
             // give way on narrow windows.
@@ -471,71 +413,75 @@ impl WardenApp {
                             ("Role", ""),
                         ],
                     );
-                    egui::ScrollArea::vertical().max_height(260.0).id_salt("compare_pick_scroll").show(ui, |ui| {
-                        for (n, (m, label)) in sessions.iter().zip(&labels).enumerate() {
-                            if n > 0 {
-                                widgets::divider(ui, &t);
-                            }
-                            let mut on = st.picked.contains(&m.id);
-                            let app = m.application.as_deref().unwrap_or("n/a");
-                            let imported = report::format_time(m.imported_at, offset);
-                            table::row(ui, &w, 30.0, |c, ui| match c {
-                                0 => {
-                                    if ui.checkbox(&mut on, "").changed() {
-                                        if on {
-                                            st.picked.push(m.id);
-                                            if st.baseline.is_none() {
-                                                st.baseline = Some(m.id);
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .auto_shrink([false, true])
+                        .id_salt("compare_pick_scroll")
+                        .show(ui, |ui| {
+                            for (n, (m, label)) in sessions.iter().zip(&labels).enumerate() {
+                                if n > 0 {
+                                    widgets::divider(ui, &t);
+                                }
+                                let mut on = st.picked.contains(&m.id);
+                                let app = m.application.as_deref().unwrap_or("n/a");
+                                let imported = report::format_time(m.imported_at, offset);
+                                table::row(ui, &w, 30.0, |c, ui| match c {
+                                    0 => {
+                                        if ui.checkbox(&mut on, "").changed() {
+                                            if on {
+                                                st.picked.push(m.id);
+                                                if st.baseline.is_none() {
+                                                    st.baseline = Some(m.id);
+                                                }
+                                            } else {
+                                                st.picked.retain(|x| *x != m.id);
+                                                st.after.retain(|x| *x != m.id);
+                                                if st.baseline == Some(m.id) {
+                                                    st.baseline = None;
+                                                }
+                                            }
+                                            changed = true;
+                                        }
+                                    }
+                                    1 => {
+                                        table::text(ui, RichText::new(label).color(t.text), label);
+                                    }
+                                    2 => {
+                                        table::text(ui, RichText::new(app).color(t.text_muted), app);
+                                    }
+                                    3 => {
+                                        table::text(ui, RichText::new(m.format.label()).color(t.text_muted), "");
+                                    }
+                                    4 => {
+                                        table::text(ui, RichText::new(&imported).color(t.text_muted), "");
+                                    }
+                                    _ => {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if !on {
+                                            return;
+                                        }
+                                        if st.grouped {
+                                            let is_after = st.after.contains(&m.id);
+                                            if ui.add(widgets::chip(&t, "Before", !is_after)).clicked() && is_after {
+                                                st.after.retain(|x| *x != m.id);
+                                                changed = true;
+                                            }
+                                            if ui.add(widgets::chip(&t, "After", is_after)).clicked() && !is_after {
+                                                st.after.push(m.id);
+                                                changed = true;
                                             }
                                         } else {
-                                            st.picked.retain(|x| *x != m.id);
-                                            st.after.retain(|x| *x != m.id);
-                                            if st.baseline == Some(m.id) {
-                                                st.baseline = None;
+                                            let is_base = st.baseline == Some(m.id);
+                                            let text = if is_base { "Baseline" } else { "Set as baseline" };
+                                            if ui.add(widgets::chip(&t, text, is_base)).clicked() && !is_base {
+                                                st.baseline = Some(m.id);
+                                                changed = true;
                                             }
                                         }
-                                        changed = true;
                                     }
-                                }
-                                1 => {
-                                    table::text(ui, RichText::new(label).color(t.text), label);
-                                }
-                                2 => {
-                                    table::text(ui, RichText::new(app).color(t.text_muted), app);
-                                }
-                                3 => {
-                                    table::text(ui, RichText::new(m.format.label()).color(t.text_muted), "");
-                                }
-                                4 => {
-                                    table::text(ui, RichText::new(&imported).color(t.text_muted), "");
-                                }
-                                _ => {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    if !on {
-                                        return;
-                                    }
-                                    if st.grouped {
-                                        let is_after = st.after.contains(&m.id);
-                                        if ui.add(widgets::chip(&t, "Before", !is_after)).clicked() && is_after {
-                                            st.after.retain(|x| *x != m.id);
-                                            changed = true;
-                                        }
-                                        if ui.add(widgets::chip(&t, "After", is_after)).clicked() && !is_after {
-                                            st.after.push(m.id);
-                                            changed = true;
-                                        }
-                                    } else {
-                                        let is_base = st.baseline == Some(m.id);
-                                        let text = if is_base { "Baseline" } else { "Set as baseline" };
-                                        if ui.add(widgets::chip(&t, text, is_base)).clicked() && !is_base {
-                                            st.baseline = Some(m.id);
-                                            changed = true;
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                    });
+                                });
+                            }
+                        });
                 });
             });
             let problem = selection_problem(st, sessions);
@@ -572,7 +518,7 @@ impl WardenApp {
                 }
                 None => {}
                 Some(Err(e)) => widgets::error_line(ui, &t, e, "Press Refresh, then Compare again."),
-                Some(Ok(c)) => comparison_view(ui, &t, c),
+                Some(Ok(c)) => comparison_view(ui, &t, c, None),
             }
         });
 
@@ -628,8 +574,10 @@ fn sub_heading(ui: &mut Ui, t: &Theme, text: impl Into<String>) {
     ui.label(RichText::new(text.into()).font(semibold(14.0)).color(t.text));
 }
 
-pub(super) fn comparison_view(ui: &mut Ui, t: &Theme, c: &Comparison) {
-    let offset = local_offset_secs();
+/// `stated`: the change the user says they made ("Test a change"), so the
+/// verdict here is the one that screen shows.
+pub(super) fn comparison_view(ui: &mut Ui, t: &Theme, c: &Comparison, stated: Option<&str>) {
+    let offset = crate::civil::local_offset();
     ui.add_space(4.0);
     sub_heading(ui, t, format!("Baseline: {}", c.groups[c.baseline].label));
     list_block(ui, t, |ui| {
@@ -769,7 +717,7 @@ pub(super) fn comparison_view(ui: &mut Ui, t: &Theme, c: &Comparison) {
     // Verdict (Before/After comparisons only).
     if c.groups.len() == 2 {
         for (i, p) in c.changes.iter().enumerate() {
-            let v = crate::bench::verdict::judge(c, i);
+            let v = crate::bench::verdict::judge_stated(c, i, stated);
             ui.add_space(4.0);
             sub_heading(ui, t, format!("Verdict: {}", c.groups[p.group].label));
             let tone = match v.outcome {
@@ -916,6 +864,63 @@ mod tests {
         assert!(!missing.exists());
     }
 
+    /// "Test a change" shows its verdict above this view: both must agree
+    /// when the user named the setting that differs.
+    #[test]
+    fn the_full_comparison_judges_the_change_the_user_named() {
+        use crate::bench::compare::tests::run;
+        use crate::bench::model::{MeasurementKind::PresentInterval, SourceFormat};
+        let runs: Vec<RunInput> = (0..6u64)
+            .map(|i| {
+                let fps = if i < 3 { 100.0 } else { 120.0 } + i as f64 / 10.0;
+                let mut r = run(
+                    "r",
+                    "g.exe",
+                    SourceFormat::PresentMon2,
+                    &[(PresentInterval, 1000.0 / fps, (fps * 20.0) as usize)],
+                );
+                r.captured_at = Some(10_000 + i * 100);
+                r.context = Some(crate::bench::context::RunContext {
+                    recorded_at: 10_000 + i * 100,
+                    power_plan: Some(if i < 3 { "Balanced" } else { "Ultimate Performance" }.into()),
+                    ..Default::default()
+                });
+                r
+            })
+            .collect();
+        let g = |label: &str, runs: Vec<usize>| GroupSpec { label: label.into(), runs };
+        let c = compare::compare(&runs, &[g("Before", vec![0, 1, 2]), g("After", vec![3, 4, 5])], 0, &[]).unwrap();
+        fn texts(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let shown = |stated: Option<&str>| {
+            let ctx = egui::Context::default();
+            super::super::super::theme::install_fonts(&ctx);
+            let t = Theme::build(super::super::super::theme::ThemeId::default(), None);
+            let input = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 6000.0))),
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            for _ in 0..2 {
+                out.clear();
+                let full = ctx.run(input(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| comparison_view(ui, &t, &c, stated));
+                });
+                full.shapes.iter().for_each(|s| texts(&s.shape, &mut out));
+            }
+            out
+        };
+        let label = |o: crate::bench::verdict::Outcome| o.label().to_string();
+        use crate::bench::verdict::Outcome;
+        assert!(shown(Some("Ultimate Performance power plan")).contains(&label(Outcome::Benefit)));
+        assert!(shown(None).contains(&label(Outcome::Inconclusive)));
+    }
+
     #[test]
     fn within_variation_is_muted() {
         let t = Theme::build(super::super::super::theme::ThemeId::default(), None);
@@ -929,7 +934,7 @@ mod tests {
 
     #[test]
     fn local_offset_is_whole_quarter_hours() {
-        let o = local_offset_secs();
+        let o = crate::civil::local_offset();
         assert_eq!(o % 900, 0);
         assert!(o.abs() <= 14 * 3600);
     }

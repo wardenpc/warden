@@ -8,6 +8,7 @@
 
 use super::{Area, Confidence, Finding, Fix, Origin, Severity};
 use crate::mouse_rate::{Band, Measurement};
+use crate::util::lower_first;
 
 const MEASURED_MOUSE: &str = "Measured from the mouse reports Warden's own window received while you moved the \
     mouse. Slow movement reads low, so only a band is given.";
@@ -24,7 +25,7 @@ pub(crate) fn polling_rate(m: &Measurement) -> Finding {
     f.confidence = Some((Confidence::Likely, MEASURED_MOUSE));
     f.evidence = vec![format!(
         "Measured on {} from {:.1} seconds of movement.",
-        crate::history::format_local_unix(m.taken_at),
+        crate::civil::local_stamp(m.taken_at),
         m.moving_s
     )];
     f.fix = Some(Fix::Open("gaming_setup"));
@@ -32,7 +33,7 @@ pub(crate) fn polling_rate(m: &Measurement) -> Finding {
         Band::Low => {
             f.found = "The mouse you moved reports about 125-500 times a second.".into();
             f.why = "Each report waits for the next poll, so a slower rate adds delay: NVIDIA's latency guidance \
-                     puts 125-500 Hz at up to a few milliseconds more than 1000 Hz. Many mice, and most \
+                     puts 125 Hz at up to 3 ms more than 1000 Hz. At 500 Hz it's well under that. Many mice, and most \
                      touchpads, are fine for everyday use at this rate."
                 .into();
             f.todo = Some(
@@ -62,11 +63,6 @@ pub(crate) fn polling_rate(m: &Measurement) -> Finding {
     f
 }
 
-fn lower_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_lowercase().chain(c).collect()).unwrap_or_default()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,7 +76,7 @@ mod tests {
         let low = polling_rate(&m(Band::Low));
         assert_eq!(low.severity, Severity::Informational);
         assert_eq!(low.title, "Mouse polling rate: 125-500 Hz");
-        assert!(low.why.contains("up to a few milliseconds"));
+        assert!(low.why.contains("125 Hz at up to 3 ms more"));
         assert!(low.todo.as_deref().unwrap().starts_with("Optional"));
 
         let std = polling_rate(&m(Band::Standard));

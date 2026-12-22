@@ -139,9 +139,14 @@ pub struct State {
     pub policies: Vec<(String, String, Option<u32>)>,
     /// `EditionID` from the registry: Core (Home), Professional, Enterprise...
     pub edition: Option<String>,
+    /// The Windows build number.
+    pub windows_build: Option<u32>,
     /// Service and policy items Warden changed (it holds their originals).
     pub changed_by_warden: Vec<String>,
 }
+
+/// First build Microsoft documents the Widgets policy for (Windows 11 21H2).
+const WIDGETS_POLICY_BUILD: u32 = 22000;
 
 /// Is this item worth offering here?
 pub fn assess(item: &Item, s: &State) -> Offer {
@@ -173,6 +178,9 @@ pub fn assess(item: &Item, s: &State) -> Offer {
                      Widgets off in Settings > Personalization > Taskbar."
                         .into(),
                 );
+            }
+            if s.windows_build.is_none_or(|b| b < WIDGETS_POLICY_BUILD) {
+                return Offer::NotApplicable("Microsoft documents this policy for Windows 11 only.".into());
             }
             let current = s.policies.iter().find(|(p, n, _)| p == path && n == name).and_then(|(_, _, v)| *v);
             if current == Some(*value) {
@@ -441,13 +449,13 @@ pub static CATALOGUE: &[Item] = &[
     ),
     app(
         "app_teams",
-        "Microsoft Teams (personal)",
+        "Microsoft Teams",
         "MSTeams",
         "MSTeams_8wekyb3d8bbwe",
         Some("XP8BT8DW290MPQ"),
         Class::Situational,
-        "Teams chat and calls.",
-        "Teams chat and calls on this PC.",
+        "Teams chat and calls, for personal, work and school accounts.",
+        "Teams chat, calls and meetings on this PC, also with a work or school account.",
         &[MS_REMOVABLE],
     ),
     app(
@@ -581,7 +589,7 @@ pub static CATALOGUE: &[Item] = &[
                 until you restore it.",
         benefit: "One fewer running service, and less attack surface (past PrintNightmare-type flaws). No \
                   performance measurement exists.",
-        restore: "Exact: Warden puts back the start type it recorded and starts it again.",
+        restore: "Exact: Warden puts back the start type it recorded. Printing works again after a restart.",
         needs_admin: true,
         sources: &[MS_SERVICES],
     },
@@ -871,6 +879,26 @@ pub fn reg_values(id: &str) -> Option<Result<Vec<RegDword>, String>> {
     })
 }
 
+/// Is this the start type of one of `id`'s services? Unlike [`reg_values`]
+/// it doesn't look at this PC, so the record of a service that has been
+/// removed since can still be recognised.
+pub fn is_service_value(id: &str, path: &str, name: &str) -> bool {
+    let Some(Item { kind: Kind::Service { names, .. }, .. }) = changeable(id) else {
+        return false;
+    };
+    name.eq_ignore_ascii_case("Start") && names.iter().any(|n| path.eq_ignore_ascii_case(&format!(r"{SERVICES}\{n}")))
+}
+
+/// Is `id` a service or policy item? They only ever write machine-wide values.
+pub fn is_machine_item(id: &str) -> bool {
+    changeable(id).is_some()
+}
+
+/// Every service and policy item (what the tweak engine changes).
+pub fn machine_ids() -> impl Iterator<Item = &'static str> {
+    CATALOGUE.iter().map(|i| i.id).filter(|id| is_machine_item(id))
+}
+
 /// The tweak engine's description of a service or policy item.
 pub fn tweak_info(id: &str) -> Option<crate::tweaks::TweakInfo> {
     use crate::tweaks::{Category, Tier, TweakClass, TweakInfo};
@@ -902,6 +930,15 @@ pub fn tweak_info(id: &str) -> Option<crate::tweaks::TweakInfo> {
 /// Is `id` a catalogue app? (History: its removal is one-way for Warden.)
 pub fn is_app_id(id: &str) -> bool {
     CATALOGUE.iter().any(|i| i.id == id && matches!(i.kind, Kind::App { .. }))
+}
+
+/// How to get a removed app back, if there is a way (History's note).
+pub fn app_back(id: &str) -> &'static str {
+    if CATALOGUE.iter().any(|i| i.id == id && reinstallable(i)) {
+        "Reinstall it from the Microsoft Store to get it back."
+    } else {
+        "Microsoft has retired this app, so it can't be reinstalled."
+    }
 }
 
 /// Remove a catalogue app for the signed-in user. Runs in the window's own

@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use eframe::egui::{self, Frame, RichText, Stroke};
+use eframe::egui::{self, RichText};
 
 use super::theme;
 use super::widgets::{self, primary_button, secondary_button, TwoStep};
@@ -96,14 +96,7 @@ impl WardenApp {
         let mut chosen: Option<(Choice, bool)> = None;
         let modal = egui::Modal::new(egui::Id::new("older_choices_modal"))
             .backdrop_color(t.backdrop())
-            .frame(
-                Frame::new()
-                    .fill(t.floating_glass())
-                    .stroke(Stroke::new(1.0_f32, t.border))
-                    .corner_radius(10)
-                    .inner_margin(20)
-                    .shadow(t.shadow(8, 28)),
-            )
+            .frame(t.dialog_frame(20))
             .show(ctx, |ui| {
                 ui.set_width(480.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -123,7 +116,7 @@ impl WardenApp {
                         widgets::muted(ui, &t, "Nothing is waiting.");
                     }
                     Some(list) => {
-                        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
                             for (i, c) in list.iter().enumerate() {
                                 if i > 0 {
                                     widgets::divider(ui, &t);

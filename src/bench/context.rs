@@ -26,6 +26,8 @@ pub struct RunContext {
     pub graphics_drivers: Vec<String>,
     /// Each active display's mode ("AW2524HF 1920 × 1080 @ 500 Hz"), primary first.
     pub displays: Vec<String>,
+    /// "Plugged in" or "Battery": laptops run slower on battery.
+    pub power_source: Option<String>,
 }
 
 /// One setting that differs between two groups of runs.
@@ -37,7 +39,7 @@ pub struct SetupDiff {
 }
 
 impl RunContext {
-    fn fields(&self) -> [(&'static str, Option<String>); 8] {
+    fn fields(&self) -> [(&'static str, Option<String>); 9] {
         let drivers = (!self.graphics_drivers.is_empty()).then(|| self.graphics_drivers.join("; "));
         let displays = (!self.displays.is_empty()).then(|| self.displays.join("; "));
         [
@@ -49,6 +51,7 @@ impl RunContext {
             ("Game Bar background recording", self.game_capture.clone()),
             ("Memory integrity", self.memory_integrity.clone()),
             ("Display mode", displays),
+            ("Power source", self.power_source.clone()),
         ]
     }
 
@@ -111,7 +114,7 @@ pub fn capture() -> RunContext {
             })
         });
     let h = crate::driver_history::load();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = crate::util::now();
     RunContext {
         recorded_at: now,
         windows_build: build,
@@ -126,6 +129,7 @@ pub fn capture() -> RunContext {
             None => Some("Not configured".into()),
         },
         graphics_drivers: crate::driver_history::latest(&h, "Gpu"),
+        power_source: crate::hw::on_ac_now().map(|ac| if ac { "Plugged in" } else { "Battery" }.into()),
         displays: crate::display::collect()
             .monitors
             .iter()
@@ -162,6 +166,9 @@ mod tests {
             d,
             vec![SetupDiff { setting: "Power plan", baseline: "Balanced".into(), compared: "High performance".into() }]
         );
+        // Before on battery, after with the charger: not the change's doing.
+        let on = |s: &str| RunContext { power_source: Some(s.into()), ..a.clone() };
+        assert_eq!(differences(&[&on("Battery")], &[&on("Plugged in")])[0].setting, "Power source");
         // Mixed group: both values listed.
         let d = differences(&[&a, &b], &[&c]);
         assert_eq!(d[0].baseline, "Balanced / High performance");

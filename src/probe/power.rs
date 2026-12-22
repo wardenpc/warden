@@ -25,6 +25,18 @@ pub struct CpuPower {
     /// (what a correction would restore).
     pub boost_default: Option<u32>,
     pub epp_default: Option<u32>,
+    /// The same two settings for the performance cores of a hybrid processor,
+    /// where the ones above apply to the efficiency cores. None on others.
+    pub fast_max_state: Option<u32>,
+    pub fast_epp: Option<u32>,
+}
+
+impl CpuPower {
+    /// The limit that matters in games: the performance cores' own on a hybrid
+    /// processor.
+    pub fn game_max_state(&self) -> Option<u32> {
+        self.fast_max_state.or(self.max_state)
+    }
 }
 
 const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> GUID {
@@ -35,19 +47,24 @@ const fn guid(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> GUID {
 const SUB_PROCESSOR: GUID = guid(0x54533251, 0x82be, 0x4824, [0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00]);
 /// PROCTHROTTLEMAX.
 const MAX_STATE: GUID = guid(0xbc5038f7, 0x23e0, 0x4960, [0x96, 0xda, 0x33, 0xab, 0xaf, 0x59, 0x35, 0xec]);
+/// PROCTHROTTLEMAX1: as above for efficiency class 1, the faster cores of a hybrid processor.
+const FAST_MAX_STATE: GUID = guid(0xbc5038f7, 0x23e0, 0x4960, [0x96, 0xda, 0x33, 0xab, 0xaf, 0x59, 0x35, 0xed]);
 /// PROCTHROTTLEMIN.
 const MIN_STATE: GUID = guid(0x893dee8e, 0x2bef, 0x41e0, [0x89, 0xc6, 0xb5, 0x5d, 0x09, 0x29, 0x96, 0x4c]);
 /// PERFBOOSTMODE.
 const BOOST_MODE: GUID = guid(0xbe337238, 0x0d82, 0x4146, [0xa9, 0x60, 0x4f, 0x37, 0x49, 0xd4, 0x70, 0xc7]);
 /// PERFEPP.
 const EPP: GUID = guid(0x36687f9e, 0xe3a5, 0x4dbf, [0xb1, 0xdc, 0x15, 0xeb, 0x38, 0x1c, 0x68, 0x63]);
+/// PERFEPP1.
+const FAST_EPP: GUID = guid(0x36687f9e, 0xe3a5, 0x4dbf, [0xb1, 0xdc, 0x15, 0xeb, 0x38, 0x1c, 0x68, 0x64]);
 /// SUB_PCIEXPRESS.
 const SUB_PCIEXPRESS: GUID = guid(0x501a4d13, 0x42af, 0x4429, [0x9f, 0xd1, 0xa8, 0x21, 0x8c, 0x26, 0x8e, 0x20]);
 /// ASPM.
 const ASPM: GUID = guid(0xee12f906, 0xd277, 0x404b, [0xb6, 0xda, 0xe5, 0xfa, 0x1a, 0x57, 0x6d, 0xf5]);
 
 /// Read the active plan's processor settings. Fast, no admin rights needed.
-pub fn read() -> Result<CpuPower, String> {
+/// `hybrid`: also read the performance cores' own values.
+pub fn read(hybrid: bool) -> Result<CpuPower, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::System::Power::{PowerGetActiveScheme, PowerReadACValueIndex};
     let mut scheme: *mut GUID = std::ptr::null_mut();
@@ -70,6 +87,8 @@ pub fn read() -> Result<CpuPower, String> {
         aspm: value(&SUB_PCIEXPRESS, &ASPM),
         boost_default: crate::corrections::default_for_active(crate::corrections::BOOST),
         epp_default: crate::corrections::default_for_active(crate::corrections::EPP),
+        fast_max_state: hybrid.then(|| value(&SUB_PROCESSOR, &FAST_MAX_STATE)).flatten(),
+        fast_epp: hybrid.then(|| value(&SUB_PROCESSOR, &FAST_EPP)).flatten(),
     };
     // SAFETY: allocated by PowerGetActiveScheme.
     unsafe { LocalFree(scheme as _) };
@@ -106,9 +125,10 @@ mod tests {
     #[test]
     fn reads_this_pc_without_changing_anything() {
         // Read-only: the active plan's values. Every plan has a max state.
-        let p = read().expect("power settings");
+        let p = read(true).expect("power settings");
         println!("{p:?}");
         assert!(p.max_state.is_some_and(|v| v <= 100), "{p:?}");
+        assert!(p.fast_max_state.is_none_or(|v| v <= 100), "{p:?}");
     }
 
     #[test]
@@ -117,5 +137,9 @@ mod tests {
         assert_eq!(boost_label(2), "Aggressive");
         assert_eq!(boost_label(42), "Unknown value");
         assert_eq!(aspm_label(2), "Maximum power savings");
+        let mut p = CpuPower { max_state: Some(99), ..Default::default() };
+        assert_eq!(p.game_max_state(), Some(99));
+        p.fast_max_state = Some(100);
+        assert_eq!(p.game_max_state(), Some(100), "hybrid: the performance cores'");
     }
 }

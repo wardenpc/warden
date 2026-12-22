@@ -290,6 +290,32 @@ fn unelevated_callers_never_change_anything() {
 }
 
 #[test]
+fn only_one_warden_changes_the_store_at_a_time() {
+    use std::time::Duration;
+    let s = scratch("lock");
+    let dir = s.0.join("Warden");
+    set_test_dir(Some(dir.clone()));
+    let none = Duration::ZERO;
+    assert!(lock_changes(none).unwrap().is_none(), "no store yet: nothing to lock, and no folder made");
+    assert!(!dir.exists());
+    initialize(&[("a.json", b"x".to_vec())]).unwrap();
+    let held = lock_changes(none).unwrap().unwrap();
+    assert_eq!(lock_changes(none).unwrap_err(), OTHER_CHANGING);
+    write("a.json", b"y").unwrap();
+    // The second one gets it as soon as the first is done.
+    let free = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(held);
+    });
+    drop(lock_changes(Duration::from_secs(20)).unwrap().unwrap());
+    free.join().unwrap();
+    let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("a.json")], "the lock file is gone");
+    set_test_elevated(Some(false));
+    assert_eq!(lock_changes(none).unwrap_err(), NEEDS_ADMIN);
+}
+
+#[test]
 fn uninstall_deletes_only_warden_files_and_fails_closed() {
     let s = scratch("delete");
     let dir = s.0.join("Warden");
@@ -299,6 +325,15 @@ fn uninstall_deletes_only_warden_files_and_fails_closed() {
     initialize(&files).unwrap();
     assert_eq!(delete_store().unwrap(), Vec::<String>::new());
     assert!(!dir.exists(), "empty folder removed");
+
+    // Another account's Warden is making a change: its record stays.
+    initialize(&files).unwrap();
+    let changing = lock_changes(std::time::Duration::ZERO).unwrap();
+    assert_eq!(delete_store().unwrap_err(), STORE_IN_USE);
+    assert!(OWN_FILES.iter().all(|n| dir.join(n).exists()), "nothing was deleted");
+    drop(changing);
+    assert_eq!(delete_store().unwrap(), Vec::<String>::new());
+    assert!(!dir.exists(), "the lock's own file doesn't keep the folder");
 
     // Another file in it: Warden's files go, the folder and that file stay.
     initialize(&files).unwrap();

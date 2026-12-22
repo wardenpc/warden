@@ -78,12 +78,26 @@ impl Drop for H {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
+/// Read right after the failed call.
+fn last_error(what: &str) -> String {
+    let code = std::io::Error::last_os_error();
+    match code.raw_os_error().and_then(connection_problem) {
+        Some(text) => text.into(),
+        None => format!("{what} failed ({code})"),
+    }
 }
 
-fn last_error(what: &str) -> String {
-    format!("{what} failed ({})", std::io::Error::last_os_error())
+/// WinHTTP's own codes for the usual connection problems, which Windows has
+/// no text for.
+fn connection_problem(code: i32) -> Option<&'static str> {
+    Some(match code {
+        12007 => "the server couldn't be found; check your internet connection",
+        12029 => "the server couldn't be reached; check your internet connection",
+        12002 => "the server didn't answer in time",
+        12030 => "the connection was cut off",
+        12175 => "a secure connection couldn't be made",
+        _ => return None,
+    })
 }
 
 fn set_u32(h: &H, option: u32, value: u32) -> bool {
@@ -139,7 +153,7 @@ impl Transport for WinHttp {
     fn get(&self, url: &str, max: usize) -> Result<Vec<u8>, String> {
         let mut u = parse_url(url, self.allow_loopback_http)?;
         let started = Instant::now();
-        let ua = wide(&self.user_agent);
+        let ua = crate::util::wide(&self.user_agent);
         // SAFETY: valid NUL-terminated strings; the handle is closed by `H`.
         let session = unsafe {
             H(WinHttpOpen(ua.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0))
@@ -177,13 +191,13 @@ impl WinHttp {
         // SAFETY: every call gets live handles and NUL-terminated strings that
         // outlive it; handles are closed by `H` in reverse order of opening.
         unsafe {
-            let host = wide(&u.host);
+            let host = crate::util::wide(&u.host);
             let connect = H(WinHttpConnect(session.0, host.as_ptr(), u.port, 0));
             if connect.0.is_null() {
                 return Err(last_error("WinHttpConnect"));
             }
-            let verb = wide("GET");
-            let path = wide(&u.path);
+            let verb = crate::util::wide("GET");
+            let path = crate::util::wide(&u.path);
             let flags = WINHTTP_FLAG_REFRESH | if u.secure { WINHTTP_FLAG_SECURE } else { 0 };
             let req = H(WinHttpOpenRequest(
                 connect.0,

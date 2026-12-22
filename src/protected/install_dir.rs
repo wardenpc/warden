@@ -88,7 +88,7 @@ fn on_local_fixed_drive(dir: &Path) -> Result<(), String> {
         Prefix::Disk(l) | Prefix::VerbatimDisk(l) => l as char,
         _ => return Err(refused()),
     };
-    let root: Vec<u16> = format!("{letter}:\\").encode_utf16().chain(std::iter::once(0)).collect();
+    let root = crate::util::wide(&format!("{letter}:\\"));
     // SAFETY: NUL-terminated string.
     let t = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) };
     if t != 3 {
@@ -108,7 +108,7 @@ fn on_local_fixed_drive(dir: &Path) -> Result<(), String> {
 /// What a drive letter stands for, e.g. "\Device\HarddiskVolume3", or
 /// "\??\C:\Games" for a subst letter. None if it can't be read.
 fn dos_device(letter: char) -> Option<String> {
-    let name: Vec<u16> = format!("{letter}:").encode_utf16().chain(std::iter::once(0)).collect();
+    let name = crate::util::wide(&format!("{letter}:"));
     let mut buf = vec![0u16; 1024];
     // SAFETY: NUL-terminated name; the buffer length is passed.
     let n = unsafe {

@@ -681,8 +681,8 @@ impl LegacyFile {
         if self.set_aside.iter().any(|s| s.key == key) {
             return;
         }
-        let (_, _, name, original) = describe(item);
-        self.set_aside.push(SetAside { key, name, original, at: now_unix() });
+        let (_, _, name, original) = describe_in(self, item);
+        self.set_aside.push(SetAside { key, name, original, at: crate::util::now() });
     }
 
     /// Nothing left in the file: no record to deal with and none kept for
@@ -727,10 +727,6 @@ fn legacy_path(user_path: &Path) -> PathBuf {
 
 fn old_dns_path(user_path: &Path) -> PathBuf {
     user_path.with_file_name(OLD_DNS_FILE)
-}
-
-fn now_unix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn load_legacy(path: &Path) -> Result<Option<LegacyFile>, String> {
@@ -917,7 +913,7 @@ pub(crate) fn quarantine(user_path: &Path) -> Result<(), String> {
     file.absorb(&take, dns.clone().unwrap_or_default());
     file.version = LEGACY_VERSION;
     if file.set_aside_at == 0 {
-        file.set_aside_at = now_unix();
+        file.set_aside_at = crate::util::now();
     }
     save_legacy(&lpath, &file)?;
     if remove_user_file {
@@ -942,6 +938,29 @@ pub fn pending() -> bool {
     }
     let b = Backup::load_from(&p);
     b.older_records || (matches!(crate::protected::store_state(), Ok(false)) && !part_is_empty(&b.split().1))
+}
+
+/// Does another account's Warden folder hold records of changes? For an
+/// uninstaller running as a different administrator, which can't undo that
+/// account's changes. Read-only: nothing is written there. A file that can't
+/// be read or understood counts.
+pub fn folder_has_records(dir: &Path) -> bool {
+    // Held while it is read, so the folder can't be swapped for a link.
+    let _held = match crate::safe_fs::lock_chain(dir) {
+        Ok(h) => h,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    let p = dir.join("backup.json");
+    let own = match crate::safe_fs::read_user_file(&p) {
+        Ok(b) if b.is_empty() => false,
+        Ok(b) => String::from_utf8(b)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Backup>(&crate::backup::strip_bom(t)).ok())
+            .is_none_or(|b| !part_is_empty(&b)),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    };
+    // Never through a link: any entry of that name counts.
+    own || std::fs::symlink_metadata(old_dns_path(&p)).is_ok() || legacy_has_records(&legacy_path(&p))
 }
 
 /// `legacy-backup.json` holds records still to deal with. Read-only (no copy
@@ -1151,13 +1170,58 @@ fn tweak_label(id: &str) -> String {
     crate::tweaks::display_name(id).map(str::to_string).unwrap_or_else(|| shown(id))
 }
 
-/// (History kind, target id, name, the record's original as text).
+/// Which network adapter (or power plan) a registry value belongs to, when
+/// the same setting is kept once for each. Part of the item's name: without
+/// it, two adapters' records had the same name, and once one was done the
+/// other counted as done too and was dropped.
+fn device_tag(path: &str) -> Option<String> {
+    let last = path.rsplit('\\').next().unwrap_or("");
+    if last.len() == 4 && last.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(format!("adapter {last}"));
+    }
+    path.split('\\').find(|p| crate::tweaks::is_braced_guid(p)).map(str::to_ascii_uppercase)
+}
+
+/// The adapter's name for the user to recognise it by (reads only).
+fn device_name(path: &str) -> Option<String> {
+    let tag = device_tag(path)?;
+    let (key, value) = if tag.starts_with('{') {
+        let net = r"SYSTEM\CurrentControlSet\Control\Network\{4d36e972-e325-11ce-bfc1-08002be10318}";
+        (format!(r"{net}\{tag}\Connection"), "Name")
+    } else {
+        (path.to_string(), "DriverDesc")
+    };
+    match crate::backup::read_value_exact("HKLM", &key, value) {
+        Ok(Some(RegValue::Sz(s))) if !s.trim().is_empty() => Some(shown(s.trim())),
+        _ => None,
+    }
+}
+
+/// [`describe`], with a name no other record in the file has: two older DNS
+/// records can both be called "Ethernet".
+fn describe_in(f: &LegacyFile, item: &Item) -> (ChangeKind, String, String, String) {
+    let mut d = describe(item);
+    if let Item::Dns(this) = item {
+        let same = |x: &&LegacyDns| describe(&Item::Dns((*x).clone())).2 == d.2;
+        if f.dns.iter().filter(same).count() > 1 {
+            d.2 = format!("{} {}", d.2, shown(&this.guid));
+        }
+    }
+    d
+}
+
+/// (History kind, target id, name, the record's original as text). The name
+/// identifies the record in History (see [`process`]), so it must differ
+/// between two records of the same setting.
 fn describe(item: &Item) -> (ChangeKind, String, String, String) {
     match item {
         Item::Registry { id, entry } => (
             ChangeKind::Tweak,
             id.clone(),
-            format!("{} ({})", tweak_label(id), shown(&entry.name)),
+            match device_tag(&entry.path) {
+                Some(tag) => format!("{} ({}, {tag})", tweak_label(id), shown(&entry.name)),
+                None => format!("{} ({})", tweak_label(id), shown(&entry.name)),
+            },
             format!("Older record: {}", describe_value(entry.original.as_ref())),
         ),
         Item::Startup { id, .. } => {
@@ -1227,6 +1291,7 @@ fn op_item(op: &LegacyOp) -> Option<Item> {
         LegacyOp::Registry { id, root, path, name, original } => Item::Registry {
             id: id.clone(),
             entry: RegEntry {
+                device: None,
                 root: root.clone(),
                 path: path.clone(),
                 name: name.clone(),
@@ -1529,7 +1594,8 @@ pub(crate) enum Pick<'a> {
     /// per-user record of the account it runs as; machine-wide ones keep
     /// waiting, as before.
     PerUser,
-    /// Overview's "Revert everything": every record.
+    /// Overview's "Revert everything": every record, except game priorities
+    /// Warden can't tell from the user's own.
     All,
 }
 
@@ -1538,7 +1604,11 @@ impl Pick<'_> {
     fn acts_on(self, item: &Item) -> bool {
         match self {
             Pick::Nothing => false,
-            Pick::One(_) | Pick::All => true,
+            Pick::One(_) => true,
+            // The record doesn't say what Warden set, so the priority there
+            // now may be the user's own: only their own choice of this one
+            // game removes it.
+            Pick::All => !matches!(item, Item::GamePriority { wrote: None, pending: None, .. }),
             Pick::PerUser => !machine_wide(item),
         }
     }
@@ -1571,7 +1641,7 @@ pub(crate) fn process(
         if matches!(pick, Pick::One(k) if k != key) {
             continue;
         }
-        let (kind, target, name, original) = describe(&item);
+        let (kind, target, name, original) = describe_in(file, &item);
         if fx.already_recorded(kind, &target, &name, since) {
             if fx.held_now(&item) {
                 file.keep_for_reference(&item);
@@ -1777,7 +1847,20 @@ pub fn choices() -> Vec<Choice> {
         return Vec::new();
     };
     let (b, dns) = (Backup::load(), crate::net_dns::backup_guids());
-    items(&f).into_iter().map(|item| preview(&item, &b, &dns)).collect()
+    items(&f)
+        .into_iter()
+        .map(|item| {
+            let mut c = preview(&item, &b, &dns);
+            c.name = describe_in(&f, &item).2;
+            // Which adapter this is, by the name Windows shows.
+            if let Item::Registry { entry, .. } = &item {
+                if let Some(n) = device_name(&entry.path) {
+                    c.note = if c.note.is_empty() { format!("On {n}") } else { format!("On {n}. {}", c.note) };
+                }
+            }
+            c
+        })
+        .collect()
 }
 
 /// A per-user registry value can't be restored: Warden runs as another
@@ -1922,7 +2005,7 @@ pub(crate) fn choose_with(user_path: &Path, fx: &mut impl Effects, key: &str, re
             (!n.retry, text)
         }
     } else {
-        let (kind, target, name, original) = describe(&item);
+        let (kind, target, name, original) = describe_in(&file, &item);
         let o = Outcome::Kept("left as it is, as you chose. Warden won't change it".into());
         fx.record(kind, &target, &name, &original, &o, file.set_aside_at);
         remove_item(&mut file, &item);
@@ -1946,6 +2029,9 @@ pub(crate) fn choose_with(user_path: &Path, fx: &mut impl Effects, key: &str, re
 /// record's claimed original as text. Kept for reference only: nothing ever
 /// restores from it (no restore path reads `extras` keys with this prefix).
 pub(crate) const UNCHECKED_PREFIX: &str = "older_record_unchecked:";
+
+/// In the result of an undo that set such a record aside.
+pub(crate) const SET_ASIDE: &str = "Warden set this record aside and won't restore it";
 
 /// Before a Revert (or a new Apply) of `id`: machine-wide registry entries of
 /// [`Origin::Older`] (saved by Warden 0.7 or earlier without a record of what
@@ -1985,7 +2071,7 @@ pub(crate) fn screen_moved_records(
         let shown_target = shown(&format!("{}\\{}\\{}", e.root, e.path, e.name));
         let mut aside = |why: &str| {
             notes.push(format!(
-                "{shown_target} ({why}; Warden set this record aside and won't restore it, so the setting stays \
+                "{shown_target} ({why}; {SET_ASIDE}, so the setting stays \
                  as it is now. The record lists {} as the value before Warden's change. Check the setting yourself \
                  if you want to change it)",
                 shown(&describe_value(e.original.as_ref()))

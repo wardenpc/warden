@@ -17,6 +17,7 @@ pub use devtools::dev_viewport;
 mod glass;
 mod intel;
 mod lifecycle;
+pub(crate) use lifecycle::window_opened;
 mod older;
 mod onboarding;
 mod pages;
@@ -30,6 +31,7 @@ pub mod theme;
 mod widgets;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -54,6 +56,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TAGLINE: &str = "A better way to optimize.";
 
 const TOAST_SECS: f32 = 4.0;
+const TOAST_MAX_SECS: f32 = 18.0;
 /// Hard cap for the splash: a hung startup read must never block the UI.
 const SPLASH_MAX_SECS: f32 = 4.0;
 const SPLASH_FADE_SECS: f32 = 0.22;
@@ -112,6 +115,7 @@ enum ReadKind {
     Priorities,
     ExePicker,
     Drift,
+    HistoryExport,
 }
 
 impl ReadKind {
@@ -122,6 +126,7 @@ impl ReadKind {
             ReadKind::Priorities => "game priorities",
             ReadKind::ExePicker => "file chooser result",
             ReadKind::Drift => "check of changes Warden applied",
+            ReadKind::HistoryExport => "history export",
         }
     }
 }
@@ -134,22 +139,25 @@ enum Msg {
         text: String,
         after: After,
     },
-    /// Tweak statuses + whether Warden holds a backup for each. `gen` is the
+    /// Tweak statuses + whether Warden holds a backup for each, and where a
+    /// change still holds when that isn't what is in use. `gen` is the
     /// tweak generation the read started in; stale reads are discarded.
     Statuses {
         gen: u64,
-        list: Vec<(&'static str, Status, bool)>,
+        list: Vec<(&'static str, Status, bool, Option<tweaks::Elsewhere>)>,
     },
     /// Status (and backup presence) re-read right after a tweak apply/revert
     /// (sent before ActionDone).
     TweakVerified(&'static str, Status, bool),
     Dns {
-        current: Vec<String>,
+        adapters: Vec<net_dns::DnsAdapter>,
         backup: bool,
     },
-    Priorities(Vec<priority::Listed>),
+    Priorities(Result<Vec<priority::Listed>, String>),
     /// File name chosen in the "Browse…" dialog (None = cancelled).
     PickedExe(Option<PickedExe>),
+    /// The history export ended: where it was saved, or None if cancelled.
+    HistoryExported(Option<Result<std::path::PathBuf, String>>),
     /// The start-up check of changes Warden applied.
     Drift(crate::drift::Report),
     /// A read-only query panicked; clears its loading flag.
@@ -180,6 +188,19 @@ struct Toast {
     ok: bool,
     text: String,
     born: Instant,
+}
+
+impl Toast {
+    /// Seconds this message still shows.
+    fn left(&self) -> f32 {
+        toast_secs(&self.text) - self.born.elapsed().as_secs_f32()
+    }
+}
+
+/// How long a message shows: longer ones (a restart note, an error) stay long
+/// enough to read.
+fn toast_secs(text: &str) -> f32 {
+    (TOAST_SECS + (text.chars().count() as f32 - 60.0) / 15.0).clamp(TOAST_SECS, TOAST_MAX_SECS)
 }
 
 /// Snapshot of the benchmark progress taken once per frame (lock held briefly).
@@ -229,6 +250,7 @@ pub struct WardenApp {
     theme: Theme,
     settings: Settings,
     settings_dirty: Option<Instant>,
+    settings_saves: SettingsSaves,
     accent_edit: AccentEditor,
 
     // Static data
@@ -239,14 +261,20 @@ pub struct WardenApp {
     statuses: HashMap<&'static str, Status>,
     /// Tweaks Warden can revert (it holds a backup for them).
     tweak_backups: std::collections::HashSet<&'static str>,
+    /// Changes that still hold, but not on the adapter or power plan in use.
+    tweak_elsewhere: HashMap<&'static str, tweaks::Elsewhere>,
     /// Bumped whenever an action starts or finishes; status reads started in an
     /// older generation are discarded so they never overwrite verified state.
     tweak_gen: u64,
     loading_tweaks: bool,
     current_dns: Vec<String>,
+    /// The active adapters with their DNS servers (`current_dns` lists these).
+    dns_adapters: Vec<net_dns::DnsAdapter>,
     dns_backup: bool,
     loading_dns: bool,
     priorities: Vec<priority::Listed>,
+    /// Why Warden's records of them can't be read, if so.
+    priorities_error: Option<String>,
     loading_priorities: bool,
     /// The "Browse…" file dialog is open.
     picking_exe: bool,
@@ -307,8 +335,12 @@ pub struct WardenApp {
     benchp: pages::BenchState,
     comparep: pages::CompareState,
     optp: pages::OptimizeState,
+    /// "Check for updates": what the last press found.
+    update_check: pages::UpdateCheck,
     // v0.5 shared hardware facts / inventory / driver health (read once, Refresh to re-read)
     intel: intel::IntelState,
+    /// Warden changed something since the hardware and findings were read.
+    intel_stale: bool,
     inv: pages::investigate::InvestigateState,
     gpu: pages::games::GpuPrefState,
 
@@ -378,16 +410,20 @@ impl WardenApp {
             accent_edit: AccentEditor { rgb, hex: theme::to_hex(theme.accent), hex_error: None },
             settings,
             settings_dirty: None,
+            settings_saves: Default::default(),
             tweaks,
             resolver_names,
             statuses: HashMap::new(),
             tweak_backups: Default::default(),
+            tweak_elsewhere: Default::default(),
             tweak_gen: 0,
             loading_tweaks: false,
             current_dns: Vec::new(),
+            dns_adapters: Vec::new(),
             dns_backup: false,
             loading_dns: false,
             priorities: Vec::new(),
+            priorities_error: None,
             loading_priorities: false,
             picking_exe: false,
             drift: None,
@@ -431,7 +467,9 @@ impl WardenApp {
             benchp: Default::default(),
             comparep: Default::default(),
             optp: Default::default(),
+            update_check: Default::default(),
             intel: Default::default(),
+            intel_stale: false,
             inv: Default::default(),
             gpu: Default::default(),
             life: Default::default(),
@@ -449,6 +487,17 @@ impl WardenApp {
         } else if self.settings.read_only {
             self.toast(false, "Settings were saved by a newer version of Warden. Changes made here won't be saved.");
         }
+        let restarted: Vec<&str> = [
+            (self.settings.restarted, "settings"),
+            (crate::history::restarted(), "History"),
+            (crate::profiles::ProfileStore::load().restarted, "profiles"),
+        ]
+        .iter()
+        .filter_map(|(yes, what)| yes.then_some(*what))
+        .collect();
+        if !restarted.is_empty() {
+            self.toast(false, crate::settings::restarted_message(&restarted));
+        }
         self.older_notice = crate::legacy::take_notice();
         self.older.waiting = crate::legacy::waiting_count();
         if let Some((ok, text)) = priority::take_startup_note() {
@@ -457,6 +506,7 @@ impl WardenApp {
         // The live ping is opt-in (0.9.0): it runs only if the user started it before.
         self.ping.set_user_stopped(!self.settings.live_ping);
         self.ping_app_started();
+        self.resolution_start();
         // Read-only startup queries (background threads). The splash waits for these.
         self.refresh_tweaks();
         self.refresh_dns();
@@ -522,12 +572,16 @@ impl WardenApp {
         }
         self.settings_dirty = None;
         let s = self.settings.clone();
+        let saved = self.settings_saves.start();
         if force {
-            let _ = s.save();
+            if s.save().is_ok() {
+                saved();
+            }
         } else {
             let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                if let Err(e) = s.save() {
+            std::thread::spawn(move || match s.save() {
+                Ok(()) => saved(),
+                Err(e) => {
                     let _ = tx.send(Msg::Notice { ok: false, text: e });
                 }
             });
@@ -573,10 +627,20 @@ impl WardenApp {
             std::thread::spawn(move || {
                 let (ok, text) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
                     .unwrap_or_else(|_| (false, "Internal error: the operation panicked".into()));
+                let (ok, text) = crate::link_speed::with_warnings((ok, text));
                 let _ = tx.send(Msg::ActionDone { ok, text, after });
                 ctx.request_repaint();
             });
         }
+    }
+
+    /// What a status read covers. Retired tweaks too: their Revert is shown
+    /// while a backup exists. Debloat's services and policies for the drift
+    /// notice, which ends when one is restored (`drift_now`).
+    fn status_ids(&self) -> Vec<&'static str> {
+        let retired = tweaks::retired();
+        let tweaks = self.tweaks.iter().map(|t| t.id).chain(retired.iter().map(|t| t.id));
+        tweaks.chain(crate::debloat::machine_ids()).collect()
     }
 
     fn refresh_tweaks(&mut self) {
@@ -584,9 +648,7 @@ impl WardenApp {
             return;
         }
         self.loading_tweaks = true;
-        // Retired tweaks too: their Revert is shown while a backup exists.
-        let ids: Vec<&'static str> =
-            self.tweaks.iter().map(|t| t.id).chain(tweaks::retired().iter().map(|t| t.id)).collect();
+        let ids = self.status_ids();
         let gen = self.tweak_gen;
         self.spawn_read(ReadKind::Tweaks, move || Msg::Statuses {
             gen,
@@ -602,10 +664,17 @@ impl WardenApp {
                     if id == "game_dvr_off" && devtools::demo("bgrec") {
                         status = tweaks::background_recording_status(Some(1));
                     }
-                    (id, status, tweaks::has_backup(id))
+                    let backed = tweaks::has_backup(id);
+                    let elsewhere = if backed { tweaks::recorded_status(id, status).1 } else { None };
+                    (id, status, backed, elsewhere)
                 })
                 .collect(),
         });
+    }
+
+    fn set_dns_adapters(&mut self, adapters: Vec<net_dns::DnsAdapter>) {
+        self.current_dns = net_dns::servers_of(&adapters);
+        self.dns_adapters = adapters;
     }
 
     fn refresh_dns(&mut self) {
@@ -614,7 +683,7 @@ impl WardenApp {
         }
         self.loading_dns = true;
         self.spawn_read(ReadKind::Dns, || Msg::Dns {
-            current: net_dns::current_dns(),
+            adapters: net_dns::dns_adapters().unwrap_or_default(),
             backup: net_dns::has_dns_backup(),
         });
     }
@@ -624,7 +693,7 @@ impl WardenApp {
             return;
         }
         self.loading_priorities = true;
-        self.spawn_read(ReadKind::Priorities, || Msg::Priorities(priority::list_entries()));
+        self.spawn_read(ReadKind::Priorities, || Msg::Priorities(priority::list_checked()));
     }
 
     /// Open the standard Windows file dialog (on a worker thread) to choose a
@@ -651,7 +720,7 @@ impl WardenApp {
                 self.refresh_tweaks();
                 self.refresh_dns();
                 self.readiness_enter();
-                self.intel_enter(force);
+                self.intel_enter_current(force);
             }
             Page::Recommendations | Page::Profiles => {
                 self.refresh_tweaks();
@@ -662,11 +731,11 @@ impl WardenApp {
             Page::Diagnostics => {
                 self.refresh_tweaks();
                 self.readiness_enter();
-                self.intel_enter(force);
+                self.intel_enter_current(force);
             }
             Page::Investigate => {
                 // The hardware read gives the report its context (power plan limit, video memory).
-                self.intel_enter(false);
+                self.intel_enter_current(false);
                 if force {
                     self.inv.saved = None;
                 }
@@ -682,8 +751,14 @@ impl WardenApp {
             Page::GamingSetup => {
                 self.refresh_tweaks();
                 self.audit_enter();
+                // Which graphics card this is, for the driver settings guide.
+                self.intel_enter(false);
             }
-            Page::Games => self.refresh_priorities(),
+            Page::Games => {
+                self.refresh_priorities();
+                // A preference may have been changed in Windows since.
+                self.gpu.owned = None;
+            }
             Page::Display => self.display_enter(),
             Page::Resolution => self.resolution_enter(),
             Page::Hardware | Page::Drivers | Page::Windows | Page::BiosGuide => self.intel_enter(force),
@@ -699,6 +774,16 @@ impl WardenApp {
             let ctx = self.ctx.clone();
             self.intel.request(&ctx);
         }
+    }
+
+    /// [`Self::intel_enter`] for the pages that show findings: also reads
+    /// again after Warden changed something since the last read.
+    fn intel_enter_current(&mut self, force: bool) {
+        let again = force || (self.intel_stale && self.intel.data.is_some());
+        if !self.intel.loading {
+            self.intel_stale = false;
+        }
+        self.intel_enter(again);
     }
 
     /// Open a sidebar category (navigation into it). Other categories close,
@@ -744,6 +829,7 @@ impl WardenApp {
         match old {
             Page::Monitoring => self.monitoring_leave(),
             Page::Benchmarks => self.bench_leave(),
+            Page::Connection => self.netdiag_leave(),
             _ => {}
         }
     }
@@ -785,6 +871,8 @@ impl WardenApp {
                 Msg::Notice { ok, text } => self.toast(ok, text),
                 Msg::ActionDone { ok, text, after } => {
                     self.busy = None;
+                    self.changed_something();
+                    self.close_after_change(ok);
                     self.pending_tweak = None;
                     if after.quick {
                         self.quick_result = Some((ok, text.clone()));
@@ -795,6 +883,7 @@ impl WardenApp {
                         self.tweak_gen += 1;
                         self.loading_tweaks = false;
                         self.refresh_tweaks();
+                        self.readiness_tweaks_changed();
                     }
                     if after.dns {
                         self.refresh_dns();
@@ -810,26 +899,31 @@ impl WardenApp {
                     self.read_finished(ReadKind::Tweaks);
                     self.loading_tweaks = false;
                     if gen == self.tweak_gen {
-                        self.tweak_backups = list.iter().filter(|(_, _, b)| *b).map(|(id, _, _)| *id).collect();
-                        self.statuses = list.into_iter().map(|(id, s, _)| (id, s)).collect();
+                        self.tweak_backups = list.iter().filter(|(_, _, b, _)| *b).map(|(id, ..)| *id).collect();
+                        self.tweak_elsewhere = list.iter().filter_map(|(id, _, _, e)| Some((*id, (*e)?))).collect();
+                        self.statuses = list.into_iter().map(|(id, s, ..)| (id, s)).collect();
                         self.drift_end_forgets();
                     } else if self.busy.is_none() {
                         // Stale (an action ran meanwhile): read again for current state.
                         self.refresh_tweaks();
                     }
                 }
-                Msg::Dns { current, backup } => {
+                Msg::Dns { adapters, backup } => {
                     self.loading_dns = false;
-                    self.current_dns = current;
+                    self.set_dns_adapters(adapters);
                     self.dns_backup = backup;
                     self.read_finished(ReadKind::Dns);
                 }
                 Msg::Priorities(list) => {
                     self.loading_priorities = false;
-                    self.priorities = list;
+                    (self.priorities, self.priorities_error) = match list {
+                        Ok(l) => (l, None),
+                        Err(e) => (Vec::new(), Some(e)),
+                    };
                 }
                 Msg::TweakVerified(id, status, backup) => {
                     self.statuses.insert(id, status);
+                    self.tweak_elsewhere.remove(id);
                     self.drift_end_forgets();
                     if backup {
                         self.tweak_backups.insert(id);
@@ -849,6 +943,7 @@ impl WardenApp {
                         self.picked_exe = picked;
                     }
                 }
+                Msg::HistoryExported(r) => self.history_exported(r),
                 Msg::ReadFailed(kind) => {
                     match kind {
                         ReadKind::Tweaks => self.loading_tweaks = false,
@@ -856,11 +951,35 @@ impl WardenApp {
                         ReadKind::Priorities => self.loading_priorities = false,
                         ReadKind::ExePicker => self.picking_exe = false,
                         ReadKind::Drift => {}
+                        ReadKind::HistoryExport => self.history_exported(None),
                     }
                     self.read_finished(kind);
                     self.toast(false, format!("Could not read the {}", kind.label()));
                 }
             }
+        }
+    }
+
+    /// A change finished: what the pages read before it may be out of date.
+    /// They read again the next time they are opened (now, if one is open).
+    fn changed_something(&mut self) {
+        self.intel_stale = true;
+        self.debloat.stale = true;
+        self.gpu.owned = None;
+        if self.page == Page::Diagnostics {
+            self.intel_enter_current(false);
+        }
+    }
+
+    /// Started with "Run as administrator", Warden would open the browser with
+    /// administrator rights too: a clicked link is copied instead.
+    fn keep_links_unelevated(&mut self, ctx: &egui::Context) {
+        if crate::util::is_admin() && links_to_copies(ctx) {
+            self.toast(
+                true,
+                "Link copied. Warden is running as administrator, so it doesn't open your browser with those rights: \
+                 paste the link there yourself.",
+            );
         }
     }
 
@@ -922,17 +1041,29 @@ impl WardenApp {
             return;
         }
         let name = self.tweak_name(id);
-        let reboot = self.tweaks.iter().any(|t| t.id == id && t.needs_reboot);
         let label = if apply { format!("Applying {name}") } else { format!("Reverting {name}") };
         let tx = self.tx.clone();
         self.pending_tweak = Some((id, apply));
         self.spawn_action(&label, After { tweaks: true, ..Default::default() }, move || {
             // Reverting a game_dvr_off change from Warden 0.7 or earlier.
             let earlier_dvr = !apply && id == "game_dvr_off" && tweaks::has_earlier_game_dvr_backup();
-            let r = if apply { crate::elevated::apply_tweak(id) } else { crate::elevated::revert_tweak(id) };
+            // Asked before the revert, which clears the record.
+            let power = !apply && crate::corrections::is_power_value(id);
+            let plan_gone =
+                power && tweaks::recorded_status(id, tweaks::status(id)).1 == Some(tweaks::Elsewhere::PlanGone);
+            let change = if apply { crate::elevated::apply_tweak } else { crate::elevated::revert_tweak };
+            let (r, reboot) = with_restart(|| change(id));
             let now = tweaks::status(id);
             let backed = tweaks::has_backup(id);
             let _ = tx.send(Msg::TweakVerified(id, now, backed));
+            if plan_gone && r.is_ok() && !backed {
+                return (
+                    true,
+                    format!(
+                        "{name}: the power plan it was changed in no longer exists, so there was nothing to put back."
+                    ),
+                );
+            }
             if earlier_dvr {
                 if let Some(done) = earlier_dvr_revert_message(name, &r, now, backed) {
                     return done;
@@ -945,13 +1076,21 @@ impl WardenApp {
                     return done;
                 }
             }
-            // Adapter settings reverted while no adapter is connected: the
-            // backup is gone, and there is nothing connected to read back.
+            // Adapter settings whose restored adapters can't be read back, or
+            // where another adapter has the same value by itself.
             if tweaks::is_adapter_setting(id) {
-                if let Some(done) = offline_revert_message(name, apply, &r, now, backed) {
+                if let Some(done) = adapter_revert_message(id, name, apply, &r, now, backed) {
                     return done;
                 }
             }
+            if power {
+                if let Some(done) = other_plan_revert_message(name, &r, now, backed) {
+                    return done;
+                }
+            }
+            // Undone on a PC that doesn't have the setting (an earlier Warden
+            // offered it there): nothing is left to undo.
+            let now = if !apply && !backed && now == Status::Unsupported { Status::NotApplied } else { now };
             verify_message(name, apply, reboot, r, now)
         });
     }
@@ -964,10 +1103,10 @@ impl WardenApp {
             return;
         }
         let Some(rt) = tweaks::retired().into_iter().find(|t| t.id == id) else { return };
-        let (name, reboot) = (rt.name, rt.needs_reboot);
+        let name = rt.name;
         let tx = self.tx.clone();
         self.spawn_action(&format!("Reverting {name}"), After { tweaks: true, ..Default::default() }, move || {
-            let r = crate::elevated::revert_tweak(id);
+            let (r, reboot) = with_restart(|| crate::elevated::revert_tweak(id));
             let backed = tweaks::has_backup(id);
             let _ = tx.send(Msg::TweakVerified(id, tweaks::status(id), backed));
             match r {
@@ -1006,6 +1145,7 @@ impl WardenApp {
             facts: self.intel.facts(),
             statuses: &self.statuses,
             warden_owned: &self.tweak_backups,
+            elsewhere: &self.tweak_elsewhere,
         };
         crate::recommend::recommend_all(&self.tweaks, &input)
     }
@@ -1051,7 +1191,7 @@ impl WardenApp {
                     &format!("Switching DNS to {name}"),
                     After { dns: true, ..Default::default() },
                     move || match crate::elevated::set_dns_preset(&name_for_dns) {
-                        Ok(()) => (true, format!("DNS set to {name}")),
+                        Ok(()) => net_dns::check_switch(&name),
                         Err(e) => (false, format!("Could not set DNS: {e}")),
                     },
                 );
@@ -1240,12 +1380,7 @@ impl WardenApp {
         let modal = egui::Modal::new(egui::Id::new("confirm_modal"))
             .backdrop_color(t.backdrop())
             .frame(
-                Frame::new()
-                    .fill(t.floating_glass())
-                    .stroke(Stroke::new(1.0_f32, t.border))
-                    .corner_radius(theme::tokens::R_DIALOG)
-                    .inner_margin(20)
-                    .shadow(t.shadow(8, 28)),
+                t.dialog_frame(20),
             )
             .show(ctx, |ui| {
                 ui.set_width(440.0);
@@ -1256,11 +1391,13 @@ impl WardenApp {
                     }
                     ui.label(RichText::new(title).font(theme::semibold(theme::tokens::DIALOG_TITLE)).color(t.text));
                 });
-                match confirm {
+                // A long list scrolls, so the buttons below stay on screen.
+                let body = (ctx.screen_rect().height() - 190.0).max(120.0);
+                egui::ScrollArea::vertical().max_height(body).auto_shrink([false, true]).show(ui, |ui| match confirm {
                     Confirm::RevertAll => {
                         widgets::muted(ui, &t, "This will:");
                         for line in [
-                            "Restore every tweak Warden changed to its backed-up original value",
+                            "Restore every setting and service Warden changed to its original value",
                             "Restore your original DNS servers (if Warden changed them)",
                             "Remove per-game CPU priority entries that still hold Warden's value (others are listed, not changed)",
                             "Re-enable startup apps Warden disabled",
@@ -1268,25 +1405,37 @@ impl WardenApp {
                         ] {
                             widgets::bullet(ui, &t, line, t.text_muted);
                         }
+                        widgets::muted(ui, &t, "Display modes you kept stay: change them on Gaming & Display > Resolution.");
                         widgets::muted(ui, &t, crate::elevated::ASKS_ONCE);
                     }
                     Confirm::UseDns { name, v4, v6 } => {
-                        widgets::muted(ui, &t, format!("Set DNS on all active adapters to {name}:"));
+                        let on = net_dns::names(self.dns_adapters.iter().filter(|a| !a.tunnel));
+                        let on = if on.is_empty() { on } else { format!(" on {on}") };
+                        widgets::muted(ui, &t, format!("Set DNS{on} to {name}:"));
                         ui.label(RichText::new(format!("IPv4: {}", v4.join(", "))).color(t.text));
                         if !v6.is_empty() {
                             ui.label(RichText::new(format!("IPv6: {}", v6.join(", "))).color(t.text));
                         }
+                        if let Some(b) = crate::net_dns::blocks(name) {
+                            widgets::muted(ui, &t, format!("This server blocks {b}. Sites it blocks won't load."));
+                        }
+                        if let Some(note) = net_dns::replaced_note(&self.dns_adapters) {
+                            widgets::muted(ui, &t, note);
+                        }
+                        if let Some(note) = net_dns::tunnel_note(&self.dns_adapters) {
+                            widgets::muted(ui, &t, note);
+                        }
                         widgets::note(
                             ui,
                             &t,
-                            "Your current settings are backed up first. “Restore original DNS” undoes it. The DNS cache is flushed afterwards.",
+                            "Your current settings are backed up first. “Restore original DNS” undoes it. The DNS cache is flushed afterwards. DNS over HTTPS is set per server: if you turned it on in Windows Settings, check it there afterwards.",
                         );
                     }
                     Confirm::RestoreDns => {
                         widgets::muted(
                             ui,
                             &t,
-                            "Adapters go back exactly to the DNS settings saved before Warden changed them (automatic/DHCP where applicable).",
+                            "Adapters go back exactly to the DNS settings saved before Warden changed them. One that was on automatic goes back to automatic, with any DNS you set for a single network in Windows Settings.",
                         );
                     }
                     Confirm::OptIn(id, _) => {
@@ -1302,7 +1451,7 @@ impl WardenApp {
                             widgets::note(ui, &t, note);
                         }
                     }
-                }
+                });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let btn = if danger { danger_button(&t, confirm_label) } else { primary_button(&t, confirm_label) };
@@ -1340,14 +1489,7 @@ impl WardenApp {
         let mut review = false;
         let modal = egui::Modal::new(egui::Id::new("older_notice_modal"))
             .backdrop_color(t.backdrop())
-            .frame(
-                Frame::new()
-                    .fill(t.floating_glass())
-                    .stroke(Stroke::new(1.0_f32, t.border))
-                    .corner_radius(theme::tokens::R_DIALOG)
-                    .inner_margin(22)
-                    .shadow(t.shadow(8, 28)),
-            )
+            .frame(t.dialog_frame(22))
             .show(ctx, |ui| {
                 ui.set_width(500.0);
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -1359,7 +1501,7 @@ impl WardenApp {
                 widgets::muted(ui, &t, n.intro());
                 // One group per outcome: a count badge in the overline, the
                 // items on a raised surface.
-                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (title, lines, tone) in [
                         ("Undone", &n.undone, widgets::Tone::Success),
                         ("Left as they are", &n.left, widgets::Tone::Neutral),
@@ -1430,7 +1572,11 @@ impl WardenApp {
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
-        self.toasts.retain(|t| t.born.elapsed().as_secs_f32() < TOAST_SECS);
+        // Minimised or in the tray: messages wait until they can be seen.
+        if !self.window_visible() {
+            return;
+        }
+        self.toasts.retain(|t| t.left() > 0.0);
         if self.toasts.is_empty() {
             return;
         }
@@ -1444,8 +1590,7 @@ impl WardenApp {
                 ui.set_max_width(360.0);
                 for toast in &self.toasts {
                     let color = if toast.ok { t.success } else { t.danger };
-                    let age = toast.born.elapsed().as_secs_f32();
-                    let opacity = if motion { ((TOAST_SECS - age) / 0.4).clamp(0.0, 1.0) } else { 1.0 };
+                    let opacity = if motion { (toast.left() / 0.4).clamp(0.0, 1.0) } else { 1.0 };
                     let shown = Frame::new()
                         .fill(t.floating_glass())
                         .stroke(Stroke::new(1.0_f32, t.border))
@@ -1470,8 +1615,7 @@ impl WardenApp {
                     ui.painter().rect_filled(edge, 1, color.gamma_multiply(opacity));
                 }
             });
-        let soonest =
-            self.toasts.iter().map(|t| TOAST_SECS - t.born.elapsed().as_secs_f32()).fold(TOAST_SECS, f32::min);
+        let soonest = self.toasts.iter().map(Toast::left).fold(TOAST_MAX_SECS, f32::min);
         // Repaint frequently while fading, otherwise wake at expiry.
         // Without motion there is no fade: wake only when the next one expires.
         let wait = if !motion {
@@ -1495,6 +1639,10 @@ impl eframe::App for WardenApp {
         self.lifecycle_frame(ctx, frame);
         self.poll_messages();
         self.poll_intel();
+        // Saved as soon as it ends, whichever page is open.
+        self.investigation_poll();
+        self.gpu_pref_poll();
+        self.sync_tray_exit();
         if self.life.hidden {
             // Hidden to the tray (cloaked): draw nothing and schedule no
             // repaint, so page timers (netdiag, bench, readiness) don't keep
@@ -1548,7 +1696,9 @@ impl eframe::App for WardenApp {
                 splash::overlay(self, ctx, 1.0 - reveal);
             }
         }
+        self.keep_links_unelevated(ctx);
         self.toasts(ctx);
+        self.sync_tray_exit();
         #[cfg(feature = "test-instance")]
         self.devtools_frame(ctx, self.splash.dismissed && reveal >= 1.0);
         // After every popup has been shown: blur what lies under them.
@@ -1568,7 +1718,34 @@ impl eframe::App for WardenApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        lifecycle::unmark_instance_window();
+        // The last save failed or is still running: once more, now or never.
+        if self.settings_saves.unsaved() {
+            self.settings_dirty.get_or_insert_with(Instant::now);
+        }
         self.flush_settings(true);
+    }
+}
+
+/// Which settings save was the last one started, and the last one that reached
+/// the file. A failed save isn't retried until the next change or exit.
+#[derive(Default)]
+struct SettingsSaves {
+    started: u64,
+    done: Arc<AtomicU64>,
+}
+
+impl SettingsSaves {
+    /// A save starts; call the result once it is in the file.
+    fn start(&mut self) -> impl FnOnce() + Send + 'static {
+        self.started += 1;
+        let (n, done) = (self.started, Arc::clone(&self.done));
+        move || {
+            done.fetch_max(n, Ordering::SeqCst);
+        }
+    }
+    fn unsaved(&self) -> bool {
+        self.done.load(Ordering::SeqCst) < self.started
     }
 }
 
@@ -1579,6 +1756,9 @@ impl Drop for WardenApp {
         self.system_shutdown();
         self.netdiag_shutdown();
         self.bench_shutdown();
+        self.investigation_shutdown();
+        // A display mode nobody confirmed goes back (waits a moment at most).
+        self.resolution_shutdown(Duration::from_secs(3));
         // A running storage speed test stops and removes its folder (waits a moment at most).
         crate::probe::diskbench::stop_for_exit(std::time::Duration::from_millis(1500));
     }
@@ -1587,6 +1767,20 @@ impl Drop for WardenApp {
 // ---------------------------------------------------------------------------
 // Formatting helpers
 // ---------------------------------------------------------------------------
+
+/// Turns this frame's requests to open a link into copying it. Were there any?
+fn links_to_copies(ctx: &egui::Context) -> bool {
+    let mut any = false;
+    ctx.output_mut(|o| {
+        for c in &mut o.commands {
+            if let egui::OutputCommand::OpenUrl(u) = c {
+                *c = egui::OutputCommand::CopyText(std::mem::take(&mut u.url));
+                any = true;
+            }
+        }
+    });
+    any
+}
 
 /// The theme the settings ask for: theme, accent, Performance Mode, then glass
 /// (which Performance Mode overrides).
@@ -1667,29 +1861,58 @@ fn game_mode_default_revert_message(
     })
 }
 
+/// Result of undoing a power setting that was changed in another power plan
+/// than the one in use: it is put back there, while the reading (of the plan
+/// in use) stays as it was. None: judge it like any other revert.
+fn other_plan_revert_message(
+    name: &str,
+    result: &Result<(), String>,
+    now: Status,
+    backed: bool,
+) -> Option<(bool, String)> {
+    (result.is_ok() && !backed && now == Status::Applied).then(|| {
+        (
+            true,
+            format!(
+                "Reverted: {name}. Your original value is back in the power plan it was changed in. The plan in use \
+                 now has its own value, which stays as it is."
+            ),
+        )
+    })
+}
+
 /// Result message for a tweak change, judged against the state Windows reports
 /// afterwards (`now`). A change only counts as successful when verified.
 /// A revert that succeeded and left no backup, where the setting now reads as
 /// Unknown or Unsupported: for the adapter settings that means no adapter is
 /// connected to read back, not a failure. Every changed adapter was restored
 /// from the backup regardless of its link state.
-fn offline_revert_message(
+fn adapter_revert_message(
+    id: &str,
     name: &str,
     apply: bool,
     result: &Result<(), String>,
     now: Status,
     backed: bool,
 ) -> Option<(bool, String)> {
-    if apply || backed || result.is_err() || !matches!(now, Status::Unknown | Status::Unsupported) {
+    let keyword = tweaks::is_driver_keyword(id);
+    let expected = matches!(now, Status::Unknown | Status::Unsupported) || (keyword && now == Status::Applied);
+    if apply || backed || result.is_err() || !expected {
         return None;
     }
+    let restart = if keyword { " Takes full effect after a restart." } else { "" };
+    let other = if now == Status::Applied { " Another adapter still has this setting by itself." } else { "" };
     Some((
         true,
-        format!(
-            "Reverted: {name}. The original values were restored; no connected adapter was \
-             available to read them back."
-        ),
+        format!("Reverted: {name}. The original values were restored on every adapter Warden changed.{other}{restart}"),
     ))
+}
+
+/// Run a change. Also: does it wait for a restart? (Not when it cancels out an
+/// earlier one in the same Windows session, as the row's badge shows.)
+fn with_restart<T>(change: impl FnOnce() -> T) -> (T, bool) {
+    let (r, waiting) = crate::restart_pending::collect(change);
+    (r, !waiting.is_empty())
 }
 
 fn verify_message(name: &str, apply: bool, reboot: bool, result: Result<(), String>, now: Status) -> (bool, String) {
@@ -1717,13 +1940,13 @@ fn verify_message(name: &str, apply: bool, reboot: bool, result: Result<(), Stri
                 Status::Partial => "partially applied",
                 Status::Unknown => "unreadable",
                 Status::WindowsDefault => "left to Windows",
-                Status::Unsupported => "not supported by this hardware",
+                Status::Unsupported => "not supported on this PC",
             };
             (
                 false,
                 format!(
                     "{name}: Windows reports the setting as {seen} after the change. \
-                     Check History, then try again or use Revert."
+                     Try again, or use Revert everything on Overview to undo it."
                 ),
             )
         }
@@ -1734,19 +1957,52 @@ fn verify_message(name: &str, apply: bool, reboot: bool, result: Result<(), Stri
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_link_can_be_copied_instead_of_opened() {
+        let ctx = egui::Context::default();
+        assert!(!links_to_copies(&ctx));
+        ctx.open_url(egui::OpenUrl::new_tab("https://example.com/a"));
+        assert!(links_to_copies(&ctx));
+        let left = ctx.output(|o| o.commands.clone());
+        assert!(matches!(&left[..], [egui::OutputCommand::CopyText(t)] if t == "https://example.com/a"));
+    }
+
+    /// A restart is named only when the change itself waits for one, not because
+    /// the setting usually needs one.
+    #[test]
+    fn a_change_that_waits_for_nothing_names_no_restart() {
+        let (r, reboot) = with_restart(|| Ok(()));
+        let (ok, text) = verify_message("HAGS", false, reboot, r, Status::NotApplied);
+        assert!(ok && !text.contains("restart"), "{text}");
+        let (r, reboot) = with_restart(|| {
+            crate::restart_pending::collected("hags");
+            Ok(())
+        });
+        assert!(verify_message("HAGS", true, reboot, r, Status::Applied).1.contains("restart"));
+    }
+
     // Reverting an adapter setting with nothing connected: the backup is gone
     // and the status can't be read, which is success, not a failure.
     #[test]
     fn an_offline_adapter_revert_is_not_reported_as_failed() {
         let ok: Result<(), String> = Ok(());
-        let (good, msg) = offline_revert_message("Nagle", false, &ok, Status::Unknown, false).unwrap();
-        assert!(good && msg.starts_with("Reverted"), "{msg}");
-        assert!(offline_revert_message("RSS", false, &ok, Status::Unsupported, false).unwrap().0);
+        let msg = |id: &str, apply: bool, r: &Result<(), String>, now: Status, backed: bool| {
+            adapter_revert_message(id, "X", apply, r, now, backed)
+        };
+        let (good, text) = msg("nagle_off", false, &ok, Status::Unknown, false).unwrap();
+        assert!(good && text.starts_with("Reverted") && !text.contains("restart"), "{text}");
+        let (good, text) = msg("nic_rss_on", false, &ok, Status::Unsupported, false).unwrap();
+        assert!(good && text.contains("after a restart"), "{text}");
+        // Another adapter has the setting by itself (a wired one, say).
+        let (good, text) = msg("nic_rss_on", false, &ok, Status::Applied, false).unwrap();
+        assert!(good && text.contains("Another adapter"), "{text}");
         // Not when the backup is still there, on Apply, on an error, or when readable.
-        assert!(offline_revert_message("X", false, &ok, Status::Unknown, true).is_none());
-        assert!(offline_revert_message("X", true, &ok, Status::Unknown, false).is_none());
-        assert!(offline_revert_message("X", false, &Err("e".into()), Status::Unknown, false).is_none());
-        assert!(offline_revert_message("X", false, &ok, Status::Applied, false).is_none());
+        for id in ["nagle_off", "nic_rss_on"] {
+            assert!(msg(id, false, &ok, Status::Unknown, true).is_none());
+            assert!(msg(id, true, &ok, Status::Unknown, false).is_none());
+            assert!(msg(id, false, &Err("e".into()), Status::Unknown, false).is_none());
+        }
+        assert!(msg("nagle_off", false, &ok, Status::Applied, false).is_none());
         assert!(tweaks::is_adapter_setting("nagle_off"));
         assert!(!tweaks::is_adapter_setting("game_mode"));
     }
@@ -1784,6 +2040,12 @@ mod tests {
         assert!(game_mode_default_revert_message("X", &Ok(()), Status::Applied, true).is_none(), "backup left");
         assert!(game_mode_default_revert_message("X", &Err("denied".into()), Status::Applied, false).is_none());
         assert!(game_mode_default_revert_message("X", &Ok(()), Status::NotApplied, false).is_none());
+        // A power setting put back in a plan that isn't in use any more.
+        let (ok, msg) = other_plan_revert_message("X", &Ok(()), Status::Applied, false).unwrap();
+        assert!(ok && msg.contains("in the power plan it was changed in"), "{msg}");
+        assert!(other_plan_revert_message("X", &Ok(()), Status::Applied, true).is_none(), "backup left");
+        assert!(other_plan_revert_message("X", &Err("denied".into()), Status::Applied, false).is_none());
+        assert!(other_plan_revert_message("X", &Ok(()), Status::NotApplied, false).is_none());
     }
 
     #[test]

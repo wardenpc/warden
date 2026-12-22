@@ -12,7 +12,7 @@
 use crate::helper::{self, HistoryEvent, Request};
 use crate::history;
 use crate::priority::GamePriority;
-use crate::repair::{Finished, Job};
+use crate::repair::{Finished, Job, Saved};
 
 /// What the window says about administrator permission.
 pub const ASKS_ONCE: &str = "Changes that affect the whole PC need administrator permission: Windows asks the first \
@@ -24,6 +24,13 @@ pub const ASKS_HOVER: &str = "Needs administrator permission: Windows asks when 
 /// Run in this process? (Elevated, or inside the helper itself.)
 fn here() -> bool {
     crate::util::is_admin() || helper::sealed()
+}
+
+/// A machine-wide change in this process, elevated: one at a time with
+/// another account's Warden (the helper's own requests already hold the lock).
+fn alone<T>(change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _lock = if helper::sealed() { None } else { crate::protected::lock_changes(helper::LOCK_WAIT)? };
+    change()
 }
 
 #[cfg(not(test))]
@@ -66,16 +73,50 @@ fn replay(events: Vec<HistoryEvent>) {
     }
 }
 
+thread_local! {
+    /// Inside [`batch`]: why the helper couldn't be used, once it couldn't.
+    static BATCH: std::cell::RefCell<Option<Option<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run several changes as one: once the helper can't be used (Windows' prompt
+/// was refused, for one), the rest fail at once with the same reason instead
+/// of asking again for each.
+pub fn batch<T>(f: impl FnOnce() -> T) -> T {
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            BATCH.with(|b| *b.borrow_mut() = None);
+        }
+    }
+    BATCH.with(|b| *b.borrow_mut() = Some(None));
+    let _end = End;
+    f()
+}
+
+/// Inside [`batch`]: can no more changes be sent to the helper?
+pub fn unreachable() -> bool {
+    BATCH.with(|b| matches!(&*b.borrow(), Some(Some(_))))
+}
+
 fn call(req: Request) -> Result<String, String> {
-    let reply = send(req)?;
+    if let Some(Some(why)) = BATCH.with(|b| b.borrow().clone()) {
+        return Err(why);
+    }
+    let reply = send(req).inspect_err(|e| {
+        BATCH.with(|b| {
+            if let Some(stopped) = b.borrow_mut().as_mut() {
+                *stopped = Some(e.clone());
+            }
+        })
+    })?;
     replay(reply.history);
     reply.result
 }
 
 /// C9: refuse a change that writes per-user settings while Warden runs as
 /// another account than the one signed in.
-fn other_account_guard(id: &str) -> Result<(), String> {
-    if crate::tweaks::touches_user_hive(id) && crate::util::runs_as_other_account() {
+fn other_account_guard(touches_user_hive: bool) -> Result<(), String> {
+    if touches_user_hive && crate::util::runs_as_other_account() {
         return Err(crate::util::OTHER_ACCOUNT.into());
     }
     Ok(())
@@ -83,22 +124,32 @@ fn other_account_guard(id: &str) -> Result<(), String> {
 
 /// Changes that need a restart are recorded as pending (C11).
 pub fn apply_tweak(id: &str) -> Result<(), String> {
-    other_account_guard(id)?;
-    crate::restart_pending::track(id, || {
-        if here() || crate::tweaks::per_user(id) {
-            return crate::tweaks::apply(id);
-        }
-        call(Request::ApplyTweak { id: id.into() }).map(drop)
+    other_account_guard(crate::tweaks::touches_user_hive(id))?;
+    crate::link_speed::watch(id, false, || {
+        crate::restart_pending::track(id, || {
+            if crate::tweaks::per_user(id) {
+                return crate::tweaks::apply(id);
+            }
+            if here() {
+                return alone(|| crate::tweaks::apply(id));
+            }
+            call(Request::ApplyTweak { id: id.into() }).map(drop)
+        })
     })
 }
 
 pub fn revert_tweak(id: &str) -> Result<(), String> {
-    other_account_guard(id)?;
-    crate::restart_pending::track(id, || {
-        if here() || crate::tweaks::per_user(id) {
-            return crate::tweaks::revert(id);
-        }
-        call(Request::RevertTweak { id: id.into() }).map(drop)
+    other_account_guard(crate::tweaks::revert_touches_user_hive(id))?;
+    crate::link_speed::watch(id, true, || {
+        crate::restart_pending::track(id, || {
+            if crate::tweaks::per_user(id) {
+                return crate::tweaks::revert(id);
+            }
+            if here() {
+                return alone(|| crate::tweaks::revert(id));
+            }
+            call(Request::RevertTweak { id: id.into() }).map(drop)
+        })
     })
 }
 
@@ -110,14 +161,14 @@ pub fn set_dns_preset(name: &str) -> Result<(), String> {
             .find(|r| r.name == name)
             .ok_or_else(|| format!("'{name}' isn't one of Warden's DNS choices."))?;
         let list = |a: [&str; 2]| a.iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>();
-        return crate::net_dns::apply_dns(&list(r.v4), &list(r.v6));
+        return alone(|| crate::net_dns::apply_dns(&list(r.v4), &list(r.v6)));
     }
     call(Request::SetDnsPreset { preset: name.into() }).map(drop)
 }
 
 pub fn restore_dns() -> Result<(), String> {
     if here() {
-        return crate::net_dns::restore_dns();
+        return alone(crate::net_dns::restore_dns);
     }
     call(Request::RestoreDns).map(drop)
 }
@@ -126,7 +177,7 @@ pub fn restore_dns() -> Result<(), String> {
 /// path); the helper gets only its file name.
 pub fn set_game_priority_for_file(path: &std::path::Path, prio: GamePriority) -> Result<(), String> {
     if here() {
-        return crate::priority::set_game_priority_for_file(path, prio);
+        return alone(|| crate::priority::set_game_priority_for_file(path, prio));
     }
     let exe = crate::priority::check_file(path)?;
     let r = call(Request::SetGamePriority { exe, high: prio == GamePriority::High }).map(drop);
@@ -136,7 +187,7 @@ pub fn set_game_priority_for_file(path: &std::path::Path, prio: GamePriority) ->
 
 pub fn remove_game_priority(exe: &str) -> Result<(), String> {
     if here() {
-        return crate::priority::remove_game_priority(exe);
+        return alone(|| crate::priority::remove_game_priority(exe));
     }
     let r = call(Request::RemoveGamePriority { exe: exe.into() }).map(drop);
     crate::priority::refresh_ledger();
@@ -145,7 +196,7 @@ pub fn remove_game_priority(exe: &str) -> Result<(), String> {
 
 pub fn forget_game_priority(exe: &str, cleanup: bool) -> Result<(), String> {
     if here() {
-        return crate::priority::forget_game_priority(exe, cleanup);
+        return alone(|| crate::priority::forget_game_priority(exe, cleanup));
     }
     let r = call(Request::ForgetGamePriority { exe: exe.into(), cleanup }).map(drop);
     crate::priority::refresh_ledger();
@@ -153,35 +204,53 @@ pub fn forget_game_priority(exe: &str, cleanup: bool) -> Result<(), String> {
 }
 
 pub fn set_startup(id: &str, enabled: bool) -> Result<(), String> {
-    if here() || !crate::startup::is_machine_id(id) {
+    if !crate::startup::is_machine_id(id) {
         return crate::startup::set_enabled(id, enabled);
+    }
+    if here() {
+        return alone(|| crate::startup::set_enabled(id, enabled));
     }
     call(Request::SetStartup { id: id.into(), enabled }).map(drop)
 }
 
 pub fn restore_startup(id: &str) -> Result<(), String> {
-    if here() || !crate::startup::is_machine_id(id) {
+    if !crate::startup::is_machine_id(id) {
         return crate::startup::restore_original(id);
     }
+    if here() {
+        return alone(|| crate::startup::restore_original(id));
+    }
     call(Request::RestoreStartup { id: id.into() }).map(drop)
+}
+
+/// The checks that can unlock a repair: run by this process, or by the helper
+/// with this number (`client::session`). The saved results file can't: it is
+/// in the user's folder, where any program can edit it.
+static OWN_CHECKS: std::sync::Mutex<(u64, Option<Saved>)> = std::sync::Mutex::new((0, None));
+
+/// Would `job` be accepted now? False once the helper that found the damage
+/// has ended: a new one has to check again first. Never blocks.
+pub fn can_repair(job: Job) -> bool {
+    // Held while a check or repair runs; nothing can be started then anyway.
+    let Ok(own) = OWN_CHECKS.try_lock() else { return true };
+    let current = here() || (helper_active() && own.0 == helper::client::session());
+    current && own.1.as_ref().and_then(crate::repair::offer) == Some(job)
 }
 
 /// A Windows check or repair. In the helper, a repair needs a check the
 /// helper itself ran; the results are also saved here for the page.
 pub fn run_repair(job: Job, now: u64) -> Result<Finished, String> {
     if here() {
-        // Only checks this process ran itself unlock a repair: the saved
-        // results file is in the user's folder, where any program can edit it.
-        static OWN_CHECKS: std::sync::Mutex<Option<crate::repair::Saved>> = std::sync::Mutex::new(None);
         let approval = job.changes_windows().then(|| crate::repair::Approval::confirmed_by_user(job));
         let mut own = OWN_CHECKS.lock().unwrap_or_else(|e| e.into_inner());
-        let saved = own.get_or_insert_with(crate::repair::Saved::default);
+        let saved = own.1.get_or_insert_with(Saved::default);
         return crate::repair::run(&mut crate::repair::WinRunner, job, approval, true, saved, now);
     }
     let reply = send(Request::Repair { job })?;
     replay(reply.history);
     if let Some((_, saved)) = &reply.repair {
         let _ = saved.save_for_page();
+        *OWN_CHECKS.lock().unwrap_or_else(|e| e.into_inner()) = (helper::client::session(), Some(saved.clone()));
     }
     match (reply.result, reply.repair) {
         (Ok(_), Some((Some(f), _))) => Ok(f),
@@ -211,7 +280,7 @@ pub fn legacy_restore(op: crate::legacy::LegacyOp) -> Result<crate::legacy::Outc
         return Ok(crate::legacy::exec(&op));
     }
     if here() {
-        return Ok(crate::legacy::exec(&op));
+        return alone(|| Ok(crate::legacy::exec(&op)));
     }
     let json = call(Request::LegacyRestore { op })?;
     serde_json::from_str(&json).map_err(|_| "The administrator helper sent an unreadable answer.".to_string())
@@ -230,6 +299,24 @@ mod tests {
         SENT.with(|s| std::mem::take(&mut *s.borrow_mut()))
     }
 
+    /// Refusing Windows' prompt once is enough for a whole batch.
+    #[test]
+    fn a_batch_asks_only_once() {
+        let ask = || call(Request::RestoreDns).unwrap_err();
+        batch(|| {
+            assert!(!unreachable());
+            let first = ask();
+            assert!(unreachable());
+            assert_eq!(ask(), first);
+        });
+        assert_eq!(sent().len(), 1);
+        // Outside one, each change asks.
+        assert!(!unreachable());
+        ask();
+        ask();
+        assert_eq!(sent().len(), 2);
+    }
+
     /// C9 for real, in Windows Sandbox: run once as the signed-in account
     /// (WARDEN_E2E_OTHER=0) and once as a second administrator started with
     /// its credentials (WARDEN_E2E_OTHER=1). Per-user changes are refused only
@@ -239,9 +326,10 @@ mod tests {
     fn e2e_other_account_refuses_per_user_changes() {
         let other = std::env::var("WARDEN_E2E_OTHER").expect("set WARDEN_E2E_OTHER") == "1";
         assert_eq!(crate::util::runs_as_other_account(), other, "detected as expected");
-        let r = other_account_guard("game_mode");
+        let r = other_account_guard(crate::tweaks::touches_user_hive("game_mode"));
         assert_eq!(r.is_err(), other, "{r:?}");
-        assert!(other_account_guard("hags").is_ok(), "HKLM changes are not about the account");
+        let hags = crate::tweaks::touches_user_hive("hags");
+        assert!(other_account_guard(hags).is_ok(), "HKLM changes are not about the account");
         let s = crate::startup::require_rights_for_test("RunUser|X");
         assert_eq!(s.is_err(), other, "{s:?}");
     }

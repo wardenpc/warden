@@ -289,8 +289,7 @@ pub fn begin(
     // Written before the change, so a crash leaves a record to recover from.
     marker.set(Some(&p));
     if let Err(e) = io.apply(device, &target) {
-        let back = put_back(io, &p);
-        marker.set(None);
+        let back = revert(io, marker, &p);
         return Err(match back {
             Ok(()) => format!("The change failed ({e}); the display is as it was."),
             Err(b) => format!("The change failed ({e}), and putting the old mode back also failed ({b})."),
@@ -299,7 +298,19 @@ pub fn begin(
     Ok(p)
 }
 
+/// The device name now belongs to another monitor (one was connected,
+/// disconnected or renumbered since). A name with no monitor behind it isn't
+/// one: the display may only be off after a mode it can't show.
+fn other_monitor(io: &dyn DisplayIo, p: &Pending) -> Result<(), String> {
+    let now = io.monitor_path(&p.device);
+    if p.monitor_path.is_some() && now.is_some() && now != p.monitor_path {
+        return Err("the connected monitors changed meanwhile".into());
+    }
+    Ok(())
+}
+
 fn put_back(io: &mut dyn DisplayIo, p: &Pending) -> Result<(), String> {
+    other_monitor(io, p)?;
     match io.apply(&p.device, &p.previous) {
         Ok(()) => Ok(()),
         Err(e) => io.restore_saved(&p.device).map_err(|f| format!("{e}; returning to the saved mode: {f}")),
@@ -313,16 +324,18 @@ pub fn confirm(io: &mut dyn DisplayIo, marker: &mut dyn Marker, p: &Pending, sav
     if !save {
         return None;
     }
-    io.persist(&p.device, &p.new)
+    other_monitor(io, p)
+        .and_then(|()| io.persist(&p.device, &p.new))
         .err()
         .map(|e| format!("The new mode is in use, but Windows couldn't save it ({e}), so it lasts until restart."))
 }
 
 /// Put the previous mode back (countdown ran out, or the user chose Revert).
+/// The marker stays when that failed, so the old mode is still offered.
 pub fn revert(io: &mut dyn DisplayIo, marker: &mut dyn Marker, p: &Pending) -> Result<(), String> {
-    let r = put_back(io, p);
+    put_back(io, p)?;
     marker.set(None);
-    r
+    Ok(())
 }
 
 /// What the user chose while the new mode showed.
@@ -411,8 +424,9 @@ impl Marker for FileMarker {
     }
 }
 
-/// A change left unconfirmed by a previous run (Warden closed or crashed during
-/// the countdown). Only offered to the user, never acted on automatically.
+/// A change that was never confirmed or put back (Warden crashed during the
+/// countdown, or going back failed). Only offered to the user, never acted on
+/// automatically.
 pub fn leftover() -> Option<Pending> {
     let t = crate::safe_fs::read_data_text(&data_file("display-pending.json"))?;
     serde_json::from_str(&t).ok()
@@ -420,6 +434,15 @@ pub fn leftover() -> Option<Pending> {
 
 pub fn forget_leftover() {
     FileMarker.set(None);
+}
+
+/// Pure: the display is already back in the mode from before the unconfirmed
+/// change (a restart does that), so there is nothing to put back.
+pub fn already_back(p: &Pending, now: &Current) -> bool {
+    let same = |a: Mode, b: Mode| a.res() == b.res() && a.hz == b.hz;
+    same(now.mode, p.previous.mode)
+        // Only the scaling was changed: the mode alone doesn't tell.
+        && (!same(p.new.mode, p.previous.mode) || now.scaling == Some(p.previous.scaling))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -459,15 +482,45 @@ pub fn save_profiles(p: &[Profile]) -> Result<(), String> {
     crate::safe_fs::replace_file(&path, json.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Pure: profiles that belong to a monitor (same device path, or the same
-/// name when the path wasn't known).
-pub fn profiles_for<'a>(all: &'a [Profile], path: Option<&str>, monitor: &str) -> Vec<&'a Profile> {
+/// A connected monitor: its device path and name.
+pub type Connected = (Option<String>, String);
+
+/// "DELA238" from "\\\\?\\DISPLAY#DELA238#7&26919d76&0&UID256#{...}". The part
+/// after it changes with the port and the graphics card.
+fn model_of(path: &str) -> Option<&str> {
+    path.split('#').nth(1).filter(|m| !m.is_empty())
+}
+
+/// Pure: whether `monitor` is the one saved as `path` and `name`, now on another
+/// port (its path is a new one then): the same model and name, and no other
+/// connected monitor could be meant.
+pub fn moved_here(path: &str, name: &str, monitor: &Connected, connected: &[Connected]) -> bool {
+    let fits =
+        |c: &&Connected| c.1 == name && model_of(path).is_some() && c.0.as_deref().and_then(model_of) == model_of(path);
+    fits(&monitor)
+        && connected.iter().filter(fits).count() == 1
+        && !connected.iter().any(|c| c.0.as_deref() == Some(path))
+}
+
+/// Pure: profiles that belong to a monitor: the same device path (or
+/// [`moved_here`]), or the same name when the path wasn't known.
+pub fn profiles_for<'a>(all: &'a [Profile], monitor: &Connected, connected: &[Connected]) -> Vec<&'a Profile> {
+    let (path, name) = monitor;
     all.iter()
         .filter(|p| match (&p.monitor_path, path) {
-            (Some(a), Some(b)) => a == b,
-            _ => p.monitor == monitor,
+            (Some(a), Some(b)) => a == b || moved_here(a, &p.monitor, monitor, connected),
+            _ => p.monitor == *name,
         })
         .collect()
+}
+
+/// Pure: the list after saving `new`. It replaces only a mode of that name saved
+/// for exactly this monitor: one from another port could be an identical
+/// monitor's that is off now.
+pub fn with_profile(mut list: Vec<Profile>, new: Profile) -> Vec<Profile> {
+    list.retain(|p| !(p.name == new.name && p.monitor_path == new.monitor_path));
+    list.push(new);
+    list
 }
 
 pub const HISTORY_PREFIX: &str = "display:";
@@ -501,7 +554,6 @@ pub fn record(p: &Pending, saved: bool) {
 
 pub struct WinDisplay;
 
-#[cfg(windows)]
 mod win {
     use super::*;
     use std::mem::{size_of, zeroed};
@@ -511,12 +563,8 @@ mod win {
         DM_DISPLAYFIXEDOUTPUT, DM_DISPLAYFREQUENCY, DM_INTERLACED, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS,
     };
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain([0]).collect()
-    }
-
     fn read(device: &str, index: u32) -> Option<DEVMODEW> {
-        let w = wide(device);
+        let w = crate::util::wide(device);
         // SAFETY: zeroed DEVMODEW with dmSize set, as documented; read-only query.
         let mut dm: DEVMODEW = unsafe { zeroed() };
         dm.dmSize = size_of::<DEVMODEW>() as u16;
@@ -554,7 +602,7 @@ mod win {
     }
 
     fn change(device: &str, dm: Option<&DEVMODEW>, flags: CDS_TYPE) -> Result<(), String> {
-        let w = wide(device);
+        let w = crate::util::wide(device);
         let ptr = dm.map_or(std::ptr::null(), |d| d as *const DEVMODEW);
         // SAFETY: valid device name and DEVMODEW (or NULL, documented); hwnd and lparam NULL.
         let r = unsafe { ChangeDisplaySettingsExW(w.as_ptr(), ptr, std::ptr::null_mut(), flags, std::ptr::null()) };
@@ -712,6 +760,7 @@ mod tests {
         fail_test: bool,
         fail_apply_of: Option<Mode>,
         fail_persist: bool,
+        fail_restore: bool,
         calls: Vec<String>,
     }
 
@@ -751,6 +800,9 @@ mod tests {
         }
         fn restore_saved(&mut self, d: &str) -> Result<(), String> {
             self.calls.push(format!("restore_saved {d}"));
+            if self.fail_restore {
+                return Err("the display driver refused it".into());
+            }
             Ok(())
         }
     }
@@ -811,6 +863,37 @@ mod tests {
         io.fail_apply_of = Some(m(1920, 1080, 500));
         assert_eq!(revert(&mut io, &mut mk, &p), Ok(()));
         assert_eq!(io.calls.last().unwrap(), &format!("restore_saved {DEV}"));
+    }
+
+    #[test]
+    fn the_marker_stays_only_when_going_back_failed() {
+        let (mut io, mut mk) = (fake(), Mem::default());
+        let target = t(m(1280, 960, 360), Scaling::Keep);
+        let p = begin(&mut io, &mut mk, DEV, PATH, "AW2524HF", target, 1).unwrap();
+        io.fail_apply_of = Some(m(1920, 1080, 500));
+        io.fail_restore = true;
+        assert!(revert(&mut io, &mut mk, &p).is_err());
+        assert_eq!(mk.log, vec![true], "still offered");
+        io.fail_apply_of = None;
+        assert_eq!(revert(&mut io, &mut mk, &p), Ok(()));
+        assert_eq!(mk.log, vec![true, false]);
+    }
+
+    #[test]
+    fn a_monitor_swapped_during_the_countdown_is_left_alone() {
+        let (mut io, mut mk) = (fake(), Mem::default());
+        let target = t(m(1280, 960, 360), Scaling::Keep);
+        let p = begin(&mut io, &mut mk, DEV, PATH, "AW2524HF", target, 1).unwrap();
+        let before = io.calls.len();
+        io.path = Some("\\\\?\\OTHER".into());
+        assert!(revert(&mut io, &mut mk, &p).unwrap_err().contains("monitors changed"));
+        assert_eq!(mk.log, vec![true], "still offered");
+        assert!(confirm(&mut io, &mut mk, &p, true).unwrap().contains("monitors changed"));
+        assert_eq!(io.calls.len(), before, "nothing sent to the other monitor: {:?}", io.calls);
+        // No monitor listed (off after a mode it can't show): the old mode is still tried.
+        io.path = None;
+        assert_eq!(revert(&mut io, &mut mk, &p), Ok(()));
+        assert_eq!(io.current.unwrap().mode, m(1920, 1080, 500));
     }
 
     #[test]
@@ -911,10 +994,58 @@ mod tests {
             target: t(m(1280, 960, 360), Scaling::Stretch),
         };
         let all = vec![p("CS2", Some("A"), "AW"), p("Old", None, "AW"), p("Other", Some("B"), "AW")];
-        let mine: Vec<&str> = profiles_for(&all, Some("A"), "AW").iter().map(|p| p.name.as_str()).collect();
+        let a: Connected = (Some("A".into()), "AW".into());
+        let mine: Vec<&str> =
+            profiles_for(&all, &a, std::slice::from_ref(&a)).iter().map(|p| p.name.as_str()).collect();
         assert_eq!(mine, vec!["CS2", "Old"]);
         let json = serde_json::to_string(&all[0]).unwrap();
         assert_eq!(serde_json::from_str::<Profile>(&json).unwrap(), all[0]);
+    }
+
+    #[test]
+    fn profiles_follow_a_monitor_to_another_port() {
+        let on = |model: &str, port: u32, name: &str| -> Connected {
+            (Some(format!(r"\\?\DISPLAY#{model}#7&2691&0&UID{port}#{{e6f07b5f}}")), name.into())
+        };
+        let (saved, moved) = (on("DELA238", 256, "AW"), on("DELA238", 260, "AW"));
+        let all = vec![Profile { monitor_path: saved.0.clone(), ..preset("CS2") }];
+        let found = |m: &Connected, connected: &[Connected]| profiles_for(&all, m, connected).len();
+        let side = on("GSM5B7F", 257, "Side");
+        assert_eq!(found(&moved, &[moved.clone(), side.clone()]), 1);
+        assert_eq!(found(&side, &[moved.clone(), side.clone()]), 0);
+        // Its own monitor is connected, or two could be meant: not guessed.
+        assert_eq!(found(&moved, &[saved.clone(), moved.clone()]), 0);
+        let twin = on("DELA238", 261, "AW");
+        assert_eq!(found(&moved, &[moved.clone(), twin]), 0);
+        // The same model under another name isn't enough.
+        assert_eq!(found(&on("DELA238", 260, "Other"), &[on("DELA238", 260, "Other")]), 0);
+        // It may be an identical monitor that is off: saving here leaves its modes alone.
+        let new = Profile { monitor_path: moved.0.clone(), ..preset("CS2") };
+        let list = with_profile(all.clone(), new.clone());
+        assert_eq!(list, [all[0].clone(), new.clone()]);
+        assert_eq!(with_profile(list.clone(), new), list, "its own is replaced");
+    }
+
+    #[test]
+    fn a_leftover_is_done_once_the_old_mode_is_back() {
+        let pending = |previous: Target, new: Target| Pending {
+            device: DEV.into(),
+            monitor_path: PATH.map(Into::into),
+            monitor: "AW".into(),
+            previous,
+            new,
+            applied_at: 1,
+        };
+        let now = |mode: Mode, scaling| Current { mode, scaling, orientation: 0, position: (0, 0) };
+        let (a, b) = (m(1920, 1080, 500), m(1280, 960, 360));
+        let p = pending(t(a, Scaling::Keep), t(b, Scaling::Stretch));
+        assert!(already_back(&p, &now(a, None)));
+        assert!(!already_back(&p, &now(b, None)));
+        assert!(!already_back(&p, &now(m(1920, 1080, 60), None)), "another rate");
+        // Only the scaling was changed.
+        let p = pending(t(b, Scaling::Center), t(b, Scaling::Stretch));
+        assert!(!already_back(&p, &now(b, Some(Scaling::Stretch))));
+        assert!(already_back(&p, &now(b, Some(Scaling::Center))));
     }
 
     #[test]

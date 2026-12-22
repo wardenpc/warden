@@ -14,7 +14,7 @@ use super::{Area, Confidence, Finding, Fix, Origin, Severity, READ_DIRECTLY};
 use crate::audit::{self, ConfigState};
 use crate::hw::{CpuFacts, HwFacts};
 use crate::probe::gaming::{
-    CacheDir, DefenderPrefs, GamingReadings, MemCompression, PlanReading, PowerMode, ServiceState, BALANCED_PLAN,
+    CacheDir, DefenderPrefs, GamingReadings, PlanReading, PowerMode, ServiceState, BALANCED_PLAN,
 };
 
 const REGISTRY: &str = "Read directly from the registry.";
@@ -72,9 +72,10 @@ enum Item {
     Problem,
     /// Not AMD's recommended setup, but not a confirmed failure.
     Check,
+    /// Before Note: with something unread, "everything is in place" can't be said.
+    Unknown,
     /// Worth knowing; not judged.
     Note,
-    Unknown,
     Ok,
 }
 
@@ -128,10 +129,7 @@ fn x3d_audit(g: &GamingReadings, cpu: &CpuFacts, build: Option<u32>) -> Finding 
                  pending restart can also cause this)."
                     .into(),
             ));
-            todo.push(
-                "Restart the PC. If the driver still doesn't run, set CPPC Dynamic Preferred Cores to Auto or Driver \
-                 in the BIOS (System > BIOS guide shows where), then reinstall the AMD chipset driver.",
-            );
+            todo.push(crate::readiness::VCACHE_NOT_RUNNING_FIX);
         }
         Ok(ServiceState::NotInstalled) => {
             items.push((Item::Problem, "AMD 3D V-Cache Performance Optimizer driver: not installed.".into()));
@@ -191,10 +189,13 @@ fn x3d_audit(g: &GamingReadings, cpu: &CpuFacts, build: Option<u32>) -> Finding 
                          100%), which stops AMD's driver keeping games on the V-Cache cores."
                             .into(),
                     ));
-                    todo.push(
-                        "Set \"Processor performance core parking min cores\" back to its default, or switch to \
-                         Windows' Balanced plan. Tools that \"unpark\" cores set it to 100%.",
-                    );
+                    // Another plan: choosing Balanced (above) already fixes it.
+                    if p.is_balanced() {
+                        todo.push(
+                            "Set \"Processor performance core parking min cores\" back to its default. Tools that \
+                             \"unpark\" cores set it to 100%.",
+                        );
+                    }
                 }
                 (Some(true), Some(v)) => {
                     items.push((Item::Ok, format!("Core parking: allowed (minimum unparked cores {v}%).")))
@@ -210,8 +211,8 @@ fn x3d_audit(g: &GamingReadings, cpu: &CpuFacts, build: Option<u32>) -> Finding 
         Ok(v) if audit::game_dvr_state(v).0 == ConfigState::Disabled => {
             items.push((
                 Item::Note,
-                "Game Bar capture is turned off. Whether that stops AMD's driver recognising games hasn't been \
-                 verified; if games don't stay on the V-Cache cores, turn capture back on and test again."
+                "A Windows setting for Game Bar capture is turned off. Whether that stops AMD's driver recognising \
+                 games hasn't been verified; if games don't stay on the V-Cache cores, turn capture back on and test again."
                     .into(),
             ));
         }
@@ -244,7 +245,13 @@ fn x3d_audit(g: &GamingReadings, cpu: &CpuFacts, build: Option<u32>) -> Finding 
             if problems == 1 { "is" } else { "are" }
         ),
         Severity::PotentialImprovement => {
-            format!("{name}: AMD's driver is in place, but the setup differs from AMD's recommendation.")
+            if g.ps.vcache_service == Ok(ServiceState::Running) {
+                format!("{name}: AMD's driver is in place, but the setup differs from AMD's recommendation.")
+            } else {
+                format!(
+                    "{name}: the setup differs from AMD's recommendation. Whether AMD's driver runs couldn't be read."
+                )
+            }
         }
         Severity::UnableToVerify => format!("{name}: some of AMD's requirements couldn't be read."),
         _ => format!("{name}: everything AMD's driver needs to keep games on the V-Cache cores is in place."),
@@ -253,7 +260,8 @@ fn x3d_audit(g: &GamingReadings, cpu: &CpuFacts, build: Option<u32>) -> Finding 
     f.why = "Only one of the two CCDs has the extra 3D V-Cache. AMD's 3D V-Cache Performance Optimizer driver parks \
              the other CCD while Game Bar reports a game in front, which needs Game Mode, Xbox Game Bar, the \
              Balanced plan's core parking and the BIOS preferred-cores setting on Auto or Driver. Reviewers measured \
-             cache-sensitive games running much faster on the V-Cache cores (about 20% in one test)."
+             cache-sensitive games running faster on the V-Cache cores (about 20% in one game in one test; far less \
+             in most)."
         .into();
     if !todo.is_empty() {
         f.todo = Some(todo.join(" "));
@@ -410,9 +418,10 @@ fn memory_integrity(r: &Result<bool, String>) -> Option<Finding> {
         "Memory Integrity (core isolation) isn't running.".into()
     };
     f.why = "Memory Integrity uses virtualization to stop malicious or vulnerable drivers from changing Windows' \
-             core. It costs some performance: one controlled test (ComputerBase, 2024, Ryzen 7 9700X) measured \
-             about 4-5% lower average frame rates with it on, more in some processor-bound games and less when \
-             the graphics card is the limit. Microsoft began turning it on by default on eligible PCs from \
+             core. It costs some performance: one controlled test (ComputerBase, 2024, Ryzen 7 9700X at 720p, so \
+             the processor was the limit) measured about 4-5% lower average frame rates with it on, and over 10% \
+             in single games. A smaller 2026 test (XDA, Ryzen 5 7600X, 1080p low) measured about 2%. When the \
+             graphics card is the limit, expect less. Microsoft began turning it on by default on eligible PCs from \
              October 2026; PCs where it was already turned off are left alone. Warden doesn't change it: it's a \
              security choice for you to make in Windows Security > Device security > Core isolation."
         .into();
@@ -488,8 +497,9 @@ fn arrow_lake(cpu: &CpuFacts, build: Option<u32>) -> Option<Finding> {
         "This PC runs Windows build {b}. Intel's power management package for Core Ultra 200S processors arrived \
          through Windows 11 version 24H2 updates."
     );
-    f.why = "Intel traced lower than expected performance on these processors (6 to 30% in its own tests) to the \
-             missing package and to firmware; the fixes came through Windows Update and a BIOS update."
+    f.why = "Intel traced lower than expected performance at launch to the missing package (it estimated 6 to 30%, \
+             depending on the program) and to firmware; the fixes came through Windows Update and a BIOS update. \
+             Tom's Hardware measured little change in games overall after them."
         .into();
     f.todo = Some(
         "Update to Windows 11 version 24H2 or later and install all updates, and install your board maker's \
@@ -785,10 +795,10 @@ fn indexer_backoff(r: &Result<Option<u32>, String>) -> Option<Finding> {
 // C14. Memory compression
 // ---------------------------------------------------------------------------
 
-fn memory_compression(r: &Result<MemCompression, String>) -> Option<Finding> {
+fn memory_compression(r: &Result<bool, String>) -> Option<Finding> {
     const TITLE: &str = "Memory compression";
-    let m = match r {
-        Ok(m) => *m,
+    let on = match r {
+        Ok(on) => *on,
         // Not elevated: nothing went wrong, Windows just doesn't tell a normal
         // program. Say so plainly instead of the generic "couldn't read" card.
         Err(e) if e == crate::probe::gaming::MC_NEEDS_ADMIN => {
@@ -806,7 +816,6 @@ fn memory_compression(r: &Result<MemCompression, String>) -> Option<Finding> {
             return Some(unreadable("memory_compression", Area::Memory, TITLE, "the memory compression state", e));
         }
     };
-    let MemCompression::Reported(on) = m;
     let mut f = base("memory_compression", Area::Memory, TITLE, Severity::Healthy);
     f.confidence = Some((Confidence::Confirmed, "Reported by Windows (Get-MMAgent)."));
     f.why = "Windows compresses memory pages before writing them to the page file, which is faster than reading \

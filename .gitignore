@@ -12,3 +12,4 @@ admin-test-log.txt
 
 # PC test snapshots (machine-specific: adapter IDs, DNS, power plans)
 testing/results/
+target-guard*/

@@ -26,7 +26,7 @@
 //! * `"monitor_max_hz": 144`: Windows offers no refresh above this.
 //! * `"monitor_adapter": "<gpu name>"`: the adapter driving each monitor.
 //! * `"pending_restart": true`, `"failed_update": "<title>"`,
-//!   `"platform_clock": true`.
+//!   `"clock_read_ns": 900`.
 //! * `"memory_integrity": true`, `"background_recording": true`.
 //! * `"network_throttling": 4294967295`, `"updates_paused_until": "2038-01-01"`,
 //!   `"auto_update_policy_off": true`, `"uac": {"enable_lua", "consent_admin",
@@ -76,7 +76,7 @@ pub fn apply(p: &mut Platform, stage: &Value) -> Vec<String> {
             }
             "pending_restart" => v.as_bool().map(|b| pending_restart(p, b)).is_some(),
             "failed_update" => v.as_str().map(|t| failed_update(p, t)).is_some(),
-            "platform_clock" => v.as_bool().map(|b| platform_clock(p, b)).is_some(),
+            "clock_read_ns" => num(v).map(|n| winhealth(p, |w| w.clock_read_ns = Some(n as u32))).is_some(),
             "memory_integrity" => v.as_bool().map(|b| gaming(p, |g| g.ps.memory_integrity = Ok(b))).is_some(),
             "network_throttling" => num(v)
                 .map(|n| {
@@ -296,14 +296,6 @@ fn failed_update(p: &mut Platform, title: &str) {
     });
 }
 
-fn platform_clock(p: &mut Platform, on: bool) {
-    winhealth(p, |w| {
-        let mut b = w.boot_options.clone().unwrap_or_default();
-        b.use_platform_clock = Some(on);
-        w.boot_options = Ok(b);
-    });
-}
-
 fn gaming(p: &mut Platform, f: impl FnOnce(&mut crate::probe::gaming::GamingReadings)) {
     if let Some(g) = p.gaming.as_mut() {
         f(g);
@@ -312,18 +304,8 @@ fn gaming(p: &mut Platform, f: impl FnOnce(&mut crate::probe::gaming::GamingRead
 
 /// Today at midnight UTC, ISO 8601 ("2026-12-18T00:00:00Z").
 fn chrono_like_now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let days = (secs / 86_400) as i64;
-    // Civil from days (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let secs = crate::util::now();
+    let (y, m, d) = crate::civil::from_days((secs / 86_400) as i64);
     format!("{y:04}-{m:02}-{d:02}T00:00:00Z")
 }
 
@@ -346,6 +328,7 @@ mod tests {
         use crate::probe::winhealth::{PendingRestart, WinHealth};
         Platform {
             winhealth: Some(WinHealth {
+                pxhlpa: None,
                 pending_restart: Ok(PendingRestart { component_servicing: true, ..Default::default() }),
                 service_failures: Ok(Vec::new()),
                 updates: Ok(Vec::new()),
@@ -361,10 +344,11 @@ mod tests {
                 restore_points: Err("needs admin".into()),
                 checks: Default::default(),
                 read_at: 0,
-                boot_options: Err("needs admin".into()),
+                clock_read_ns: Some(30),
                 update_hold: Ok(Default::default()),
                 uac: Ok(Default::default()),
                 os_build: None,
+                os_edition: None,
                 ipv6_disabled: Ok(None),
                 system_path: Ok(None),
                 hosts: Ok(Default::default()),

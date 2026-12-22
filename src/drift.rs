@@ -2,7 +2,8 @@
 //! Update drift).
 //!
 //! Once per start, on a background thread and without administrator rights,
-//! every change Warden holds a backup for is read back (`tweaks::status`).
+//! every change Warden holds a backup for is read back (`tweaks::status`), on
+//! the network adapter or power plan it was made on (`tweaks::recorded_status`).
 //! One that is no longer in place is listed with its likely cause, worked out
 //! from what changed since Warden's last start:
 //! - the Windows build or `DisplayVersion` changed: a feature update;
@@ -35,7 +36,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::tweaks::Status;
+use crate::tweaks::{Elsewhere, Status};
 
 /// State file format.
 pub const STATE_VERSION: u32 = 1;
@@ -144,7 +145,7 @@ impl Cause {
             Cause::FeatureUpdate { .. } => "after a Windows feature update".into(),
             Cause::CumulativeUpdate { .. } => "after a cumulative update".into(),
             Cause::NetworkDriver { .. } => "after a network driver update".into(),
-            Cause::GraphicsDriver { .. } => "after a graphics driver update".into(),
+            Cause::GraphicsDriver { .. } => "after a graphics driver install or update".into(),
             Cause::Outside => "changed outside Warden".into(),
             Cause::Unknown => "cause unknown (first check)".into(),
         }
@@ -167,10 +168,10 @@ impl Cause {
                 adapters.join(", ")
             ),
             Cause::GraphicsDriver { adapters } => {
-                format!("Likely reset when the graphics driver was updated or reinstalled ({}).", adapters.join(", "))
+                format!("Likely reset when a graphics driver was installed or updated ({}).", adapters.join(", "))
             }
-            Cause::Outside => "Changed outside Warden: Windows and driver versions are the same as at Warden's last \
-                               start, so likely by another program, by hand, or by a driver reinstall Warden \
+            Cause::Outside => "Changed outside Warden: no Windows or driver update since Warden's last start explains \
+                               it, so likely by another program, by hand, or by a driver reinstall Warden \
                                couldn't see."
                 .into(),
             Cause::Unknown => "Warden can't tell what changed it: this is the first check, so there is no earlier \
@@ -191,7 +192,8 @@ pub enum Relevance {
 }
 
 pub fn relevance(id: &str) -> Relevance {
-    if crate::tweaks::is_adapter_setting(id) {
+    // Wi-Fi power saving is in the power plan: a driver install leaves it alone.
+    if crate::tweaks::is_adapter_setting(id) && !crate::corrections::is_power_value(id) {
         Relevance::Network
     } else if id == "hags" {
         Relevance::Graphics
@@ -226,19 +228,39 @@ pub fn windows_change(old: &Env, new: &Env) -> Option<Cause> {
 
 /// Pure: names of the devices whose driver changed between two readings: a
 /// new version, date or package, a device whose driver moved to another key
-/// (a reinstall), or a device that is new. Removed devices don't count.
-/// Nothing when either side wasn't read.
+/// (a reinstall). New ([`new_devices`]) and removed devices don't count:
+/// nothing was updated. Nothing when either side wasn't read.
 pub fn driver_changes(old: Option<&[Driver]>, new: Option<&[Driver]>) -> Vec<String> {
     let (Some(old), Some(new)) = (old, new) else { return Vec::new() };
     let mut out: Vec<String> = Vec::new();
     for d in new {
-        let same_key = old.iter().find(|o| o.key.eq_ignore_ascii_case(&d.key) && o.name == d.name);
-        let changed = match same_key {
-            Some(o) => o.version != d.version || o.date != d.date || o.inf != d.inf,
-            // Not at its old key: reinstalled there, or a new device.
-            None => true,
+        let changed = match old.iter().find(|o| o.key.eq_ignore_ascii_case(&d.key)) {
+            // A new driver can rename the device.
+            Some(o) => o.name != d.name || o.version != d.version || o.date != d.date || o.inf != d.inf,
+            None => moved_from(d, old, new),
         };
         if changed && !out.contains(&d.name) {
+            out.push(d.name.clone());
+        }
+    }
+    out
+}
+
+/// Did `d`, at a key that wasn't there before, leave another key? A second
+/// device of the same name leaves the first one's key in place.
+fn moved_from(d: &Driver, old: &[Driver], new: &[Driver]) -> bool {
+    let still = |o: &Driver| new.iter().any(|n| n.key.eq_ignore_ascii_case(&o.key) && n.name == o.name);
+    old.iter().any(|o| o.name == d.name && !still(o))
+}
+
+/// Pure: names of the devices that weren't there at the last reading (a dock's
+/// network adapter, a new graphics card). Nothing when either side wasn't read.
+pub fn new_devices(old: Option<&[Driver]>, new: Option<&[Driver]>) -> Vec<String> {
+    let (Some(old), Some(new)) = (old, new) else { return Vec::new() };
+    let known = |d: &Driver| old.iter().any(|o| o.key.eq_ignore_ascii_case(&d.key)) || moved_from(d, old, new);
+    let mut out: Vec<String> = Vec::new();
+    for d in new.iter().filter(|d| !known(d)) {
+        if !out.contains(&d.name) {
             out.push(d.name.clone());
         }
     }
@@ -257,7 +279,10 @@ pub fn cause_for(rel: Relevance, old: Option<&Env>, new: &Env) -> Cause {
             }
         }
         Relevance::Graphics => {
-            let adapters = driver_changes(old.gpus.as_deref(), new.gpus.as_deref());
+            // Graphics scheduling is one setting for every card, so a new
+            // card's driver install can reset it too.
+            let mut adapters = driver_changes(old.gpus.as_deref(), new.gpus.as_deref());
+            adapters.extend(new_devices(old.gpus.as_deref(), new.gpus.as_deref()));
             if !adapters.is_empty() {
                 return Cause::GraphicsDriver { adapters };
             }
@@ -285,9 +310,17 @@ pub fn env_lines(old: &Env, new: &Env) -> Vec<String> {
     if !nics.is_empty() {
         out.push(format!("Network driver changed since Warden's last start: {}.", nics.join(", ")));
     }
+    let nics = new_devices(old.nics.as_deref(), new.nics.as_deref());
+    if !nics.is_empty() {
+        out.push(format!("New network adapter since Warden's last start: {}.", nics.join(", ")));
+    }
     let gpus = driver_changes(old.gpus.as_deref(), new.gpus.as_deref());
     if !gpus.is_empty() {
         out.push(format!("Graphics driver changed since Warden's last start: {}.", gpus.join(", ")));
+    }
+    let gpus = new_devices(old.gpus.as_deref(), new.gpus.as_deref());
+    if !gpus.is_empty() {
+        out.push(format!("New graphics adapter since Warden's last start: {}.", gpus.join(", ")));
     }
     out
 }
@@ -329,6 +362,9 @@ pub struct Report {
     /// Changes that no longer hold but that the user chose to keep as they
     /// are ("Forget"): not reported (ids).
     pub accepted: Vec<String>,
+    /// Changes nobody undid that aren't in effect on the adapter or power
+    /// plan in use now (or whose adapter or plan is gone).
+    pub elsewhere: Vec<(String, Elsewhere)>,
 }
 
 /// What the last start saw.
@@ -351,7 +387,7 @@ struct Stored<'a> {
 }
 
 impl Prev {
-    fn save(&self, path: &Path) -> Result<(), String> {
+    pub(crate) fn save(&self, path: &Path) -> Result<(), String> {
         let stored =
             Stored { version: STATE_VERSION, env: &self.env, drifted: &self.drifted, accepted: &self.accepted };
         let bytes = serde_json::to_vec_pretty(&stored).map_err(|e| e.to_string())?;
@@ -384,9 +420,13 @@ pub fn evaluate(prev: Option<&Prev>, env: &Env, observed: &[(String, Status)], n
                     accepted.insert(id.clone(), at);
                     continue;
                 }
-                let seen = earlier
+                let mut seen = earlier
                     .cloned()
                     .unwrap_or_else(|| Seen { since: now, cause: cause_for(relevance(id), prev_env, env) });
+                // 0.9.0 blamed the network driver for Wi-Fi power saving too.
+                if matches!(seen.cause, Cause::NetworkDriver { .. }) && relevance(id) != Relevance::Network {
+                    seen.cause = cause_for(relevance(id), prev_env, env);
+                }
                 report.items.push(Drifted {
                     id: id.clone(),
                     partial: *status == Status::Partial,
@@ -515,14 +555,25 @@ pub fn unforget(path: &Path, id: &str) -> Result<(), String> {
     p.save(path)
 }
 
+/// The change holds again (Warden re-applied it): the next time it is lost is
+/// a new event with its own cause and date.
+pub fn holds_again(path: &Path, id: &str) -> Result<(), String> {
+    let mut p = load_for_change(path)?;
+    if p.drifted.remove(id).is_none() {
+        return Ok(());
+    }
+    p.save(path)
+}
+
 // ---------------------------------------------------------------------------
 // Reading Windows (read-only, no administrator rights)
 // ---------------------------------------------------------------------------
 
-/// The ids of every change Warden holds a backup for, with its status now.
+/// The ids of every change Warden holds a backup for, with its status where
+/// it was made and, when that isn't what is in use now, a note of it.
 /// Only ids the engine knows (catalogue and debloat); retired ones are left
 /// to their Revert.
-pub fn observe() -> Vec<(String, Status)> {
+pub fn observe() -> Vec<(String, Status, Option<Elsewhere>)> {
     let b = crate::backup::Backup::load();
     let mut ids: Vec<String> = b.tweaks.keys().filter(|id| crate::tweaks::is_known(id)).cloned().collect();
     if !ids.iter().any(|i| i == "power_plan") && crate::tweaks::has_backup("power_plan") {
@@ -531,8 +582,8 @@ pub fn observe() -> Vec<(String, Status)> {
     ids.sort();
     ids.into_iter()
         .map(|id| {
-            let s = crate::tweaks::status(&id);
-            (id, s)
+            let (s, elsewhere) = crate::tweaks::recorded_status(&id, crate::tweaks::status(&id));
+            (id, s, elsewhere)
         })
         .collect()
 }
@@ -582,15 +633,14 @@ fn read_class(class: &str, keep: impl Fn(&winreg::RegKey) -> bool) -> Option<Vec
     Some(out)
 }
 
-pub fn now_unix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 /// The start-up check (blocking: run it on a worker thread).
 pub fn startup_check() -> Report {
     let env = read_env();
-    let observed = observe();
-    check_at(&state_path(), &env, &observed, now_unix())
+    let found = observe();
+    let observed: Vec<(String, Status)> = found.iter().map(|(id, s, _)| (id.clone(), *s)).collect();
+    let mut report = check_at(&state_path(), &env, &observed, crate::util::now());
+    report.elsewhere = found.into_iter().filter_map(|(id, _, e)| Some((id, e?))).collect();
+    report
 }
 
 /// Can the one Re-apply button include this change? Only active catalogue

@@ -12,7 +12,7 @@ installs with a standard setup (no portable version yet). There is no background
 service or startup entry: once you quit Warden, nothing of it runs. It needs 64-bit
 Windows 10 1607 or later and is tested on Windows 11.
 
-**Status: Beta, 0.9.0.** Builds are unsigned; see [Install](#install).
+**Status: Beta, 0.9.1.** Builds are unsigned; see [Install](#install).
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 **Download:** [GitHub Releases](https://github.com/wardenpc/warden/releases)
@@ -85,17 +85,20 @@ at the bottom.
 - **BIOS guide**: advice only. It explains settings worth checking in your
   firmware, with menu paths where vendor documentation gives them. Warden
   never reads or writes BIOS or firmware settings.
-- **History**: every change with its original and new value; restore one or
-  all.
+- **History**: every change with its original and new value; restore one
+  setting or all. Removed apps, Windows repairs and display modes you kept
+  can't be restored there.
 - **Settings**: eight themes, accent colours, glass effects, Performance Mode
-  (no animation or effects), minimize to tray, and Hardware knowledge updates.
+  (no animation or effects), close to tray, Hardware knowledge updates, and a
+  **Check for updates** button.
 
 ## What it doesn't do
 
 - No background service and no drivers.
 - No access to games: it never lists, opens, reads, writes, injects into or
   hooks a game process.
-- No automatic changes. You choose every change and can undo it.
+- No automatic changes. You choose every change, and every setting can be put
+  back. Apps removed in Debloat have to be reinstalled.
 - No telemetry, no account, no ads.
 - Never touches BIOS or firmware.
 - No FPS or ping promises. Tweaks mostly help consistency, if at all. Use the
@@ -104,22 +107,29 @@ at the bottom.
 ## Privacy and network
 
 Warden sends nothing about you or your PC anywhere. It connects to the
-internet only for the live ping once you start it, when you run a network
-tool, and for one optional check:
+internet only for the live ping once you start it, when you use a network
+tool or a button that needs it, and for one optional check:
 
 - **Live ping**: off until you press Start on DNS and latency (0.9.0 and
   later; Warden remembers your choice). While on, and while the Overview or
   DNS and latency page is open, an ICMP ping every half second to a public
   address, Cloudflare `1.1.1.1` by default (Google, Quad9 or your own
-  target). Each ping is an empty 32-byte packet. It pauses when you leave
+  target). Each ping is a fixed 32-byte packet with nothing about you in it. It pauses when you leave
   those pages or minimise Warden, and Stop turns it off again.
-- **Connection check and traceroute**: ICMP pings to the same public address,
-  and to your router for the connection check. The traceroute (alone or inside
-  the connection check) also asks your normal DNS for each router's name (a
-  reverse lookup).
+- **Connection check and traceroute**: ICMP pings to the same public address.
+  The connection check also pings your router and your provider's first router,
+  runs a short traceroute, and sends ten pings to Cloudflare over IPv6. The
+  traceroute (alone or inside the connection check) also asks your normal DNS
+  for each router's name (a reverse lookup).
 - **DNS benchmark**: DNS lookups of common domains against public resolvers
   (Cloudflare, Google, Quad9, OpenDNS, AdGuard and others) and your current
   one.
+- **DNS switch**: up to three lookups of the same domains, sent to the server
+  you chose, to see whether it answers.
+- **Check for updates** in Settings: one request to GitHub when you press the
+  button, to read the newest version number. It downloads nothing.
+- **Repair the component store** on Windows health: Windows itself may
+  download replacement files from Windows Update.
 - **Bufferbloat test** (opt-in): downloads and uploads test data to
   Cloudflare's speed test (`speed.cloudflare.com`) with Windows' own
   `curl.exe`, capped at 500 MB down and 150 MB up per phase.
@@ -143,7 +153,7 @@ click them.
 2. Check the file against the SHA-256 listed on the release:
 
    ```powershell
-   Get-FileHash .\Warden-Setup-0.9.0.exe -Algorithm SHA256
+   Get-FileHash .\Warden-Setup-0.9.1.exe -Algorithm SHA256
    ```
 
 3. The builds aren't code-signed, so Windows SmartScreen warns about them.
@@ -161,12 +171,14 @@ antivirus flags Warden, see the [FAQ](docs/FAQ.md#windows-or-my-antivirus-warns-
 
 The installer asks for administrator approval once. Warden itself always
 runs as you: when a change needs administrator rights, Windows asks, and a
-small Warden helper makes just that change and closes afterwards.
+small Warden helper makes the changes you confirm. It closes with Warden,
+after 5 minutes without work, or after 30 minutes at most (a change or repair
+that is still running finishes first).
 
 ## Undo and uninstall
 
-Original values are saved before anything changes. Use **Revert** on a tweak,
-**Restore** in History, or **Revert everything** on Overview. Apps removed in
+Original values are saved before anything changes. Switch a tweak back on its
+page, use **Restore** in History, or **Revert everything** on Overview. Apps removed in
 Debloat are the exception: Warden records the removal in History, but you
 reinstall the app from the Microsoft Store.
 
@@ -186,7 +198,8 @@ changes: the backups there are what lets a reinstalled Warden undo them.
 A silent uninstall (`unins000.exe /VERYSILENT /SUPPRESSMSGBOXES` or
 `/SILENT`, as deployment tools run it) asks nothing and undoes nothing. Any
 changes still in effect stay in effect, and Warden's data, including the
-backups, is kept. The uninstall log says so, and a file named
+backups, is kept. The uninstall log says so. When Warden knows changes are in
+effect, a file named
 `Warden was uninstalled - changes still in effect.txt` in
 `%LOCALAPPDATA%\Warden` explains how to put them back: install Warden again
 and choose **Revert everything** on Overview. If Warden is open, a silent
@@ -195,9 +208,12 @@ again.
 
 ## Anti-cheat
 
-Warden only changes documented Windows settings (registry values, power
-plans, DNS, startup approval, display modes, per-app options Windows applies
-itself). It doesn't touch game files, game memory or anti-cheat software, and
+Warden only changes Windows' own settings (registry values, power plans, DNS,
+startup approval, display modes, per-app options Windows applies itself). A
+few of the registry values aren't documented by Microsoft; their details say
+what the evidence is. Warden never changes game files (it reads the start of
+the .exe you pick for a CPU priority, to check that it's 64-bit) and doesn't
+touch game memory or anti-cheat software, and
 frame-time data comes only from files you record with other tools. That keeps
 the risk low, but no tool can guarantee that every anti-cheat will be happy
 with every setting. If a game or its anti-cheat objects to something, revert

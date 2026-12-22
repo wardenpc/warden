@@ -8,7 +8,6 @@ use eframe::egui::{self, vec2, Color32, CornerRadius, FontFamily, FontId, Margin
 pub mod tokens {
     // The whole scale is kept even where a step is unused today, so new
     // code picks a step instead of a new number.
-    #![allow(dead_code)]
 
     // Type scale (points).
     /// Page title.
@@ -33,16 +32,12 @@ pub mod tokens {
     pub const METRIC: f32 = 20.0;
     /// Primary numbers on metric cards.
     pub const METRIC_LARGE: f32 = 24.0;
-    /// The readiness score.
-    pub const SCORE: f32 = 32.0;
 
     // Spacing scale (points).
-    pub const SP_XS: f32 = 4.0;
     pub const SP_S: f32 = 8.0;
     pub const SP_M: f32 = 12.0;
     pub const SP_L: f32 = 16.0;
     pub const SP_XL: f32 = 24.0;
-    pub const SP_XXL: f32 = 32.0;
     /// Left page gutter.
     pub const GUTTER_LEFT: f32 = 24.0;
     /// Right page margin; the scroll-bar lane sits inside it.
@@ -64,7 +59,6 @@ pub mod tokens {
 
     // Motion (seconds); one easing: cubic ease-out.
     pub const FAST: f32 = 0.12;
-    pub const BASE: f32 = 0.17;
     pub const SLOW: f32 = 0.22;
 }
 
@@ -526,6 +520,16 @@ impl Theme {
         } else {
             self.floating()
         }
+    }
+
+    /// The frame of a dialog over the dimmed window.
+    pub fn dialog_frame(&self, margin: i8) -> egui::Frame {
+        egui::Frame::new()
+            .fill(self.floating_glass())
+            .stroke(Stroke::new(1.0_f32, self.border))
+            .corner_radius(tokens::R_DIALOG)
+            .inner_margin(margin)
+            .shadow(self.shadow(8, 28))
     }
 
     /// Floating surfaces (dialogs, toasts, menus, tooltips): a step above the

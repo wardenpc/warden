@@ -53,6 +53,17 @@ impl CpuFacts {
     }
 }
 
+/// Is this PC's processor an AMD X3D with the extra cache on one of two CCDs
+/// ([`CpuFacts::dual_ccd_x3d`])? Read once; false when it can't be read.
+pub fn cache_on_one_of_two_ccds() -> bool {
+    static R: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *R.get_or_init(|| {
+        let name = crate::probe::cpu::name();
+        let cores = crate::probe::cpu::read().ok().map(|t| t.cores.len() as u32);
+        name.is_some_and(|n| cpu_facts(&n, cores, None).dual_ccd_x3d())
+    })
+}
+
 /// The words of a processor name ("AMD", "Ryzen", "9950X3D2", ...).
 fn model_tokens(model: &str) -> impl Iterator<Item = &str> {
     model.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty())
@@ -109,6 +120,16 @@ impl GpuFacts {
         };
         let mut words = self.name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
         self.vendor == GpuVendor::Intel && words.any(|w| w.eq_ignore_ascii_case("arc")) && words.any(card_model)
+    }
+
+    /// A GeForce RTX 40 series or newer card, desktop or laptop: the ones with
+    /// DLSS Frame Generation. Workstation cards (RTX 4000, RTX A4000) use the
+    /// same numbers for other generations, so they don't count.
+    pub fn is_rtx_40_or_newer(&self) -> bool {
+        let mut words = model_tokens(&self.name).skip_while(|w| !w.eq_ignore_ascii_case("geforce")).skip(1);
+        self.vendor == GpuVendor::Nvidia
+            && words.next().is_some_and(|w| w.eq_ignore_ascii_case("rtx"))
+            && words.next().is_some_and(|w| w.len() == 4 && w.parse::<u32>().is_ok_and(|n| n >= 4000))
     }
 }
 
@@ -187,16 +208,26 @@ pub struct HwFacts {
     /// Network adapters in use: connected now, with an IPv4 address.
     pub nics: Vec<NicFacts>,
     pub power: PowerFacts,
-    /// AMD's 3D V-Cache Performance Optimizer driver (service `amd3dvcache`) is
-    /// installed. Read only on dual-CCD X3D CPUs, where AMD requires it; None
-    /// elsewhere or when the registry couldn't be read.
-    pub vcache_driver: Option<bool>,
+    /// Win32_ComputerSystem.PCSystemType: 1 desktop, 2 mobile, 3 workstation.
+    pub pc_system_type: Option<u64>,
     pub errors: Vec<String>,
 }
 
 impl HwFacts {
+    /// A laptop or handheld, the one rule every page uses. A battery means yes,
+    /// except that a UPS on USB looks like one too: so not on a PC whose
+    /// firmware says desktop and whose board is a desktop board by maker and
+    /// chipset. With only one of those two signs the battery decides, because
+    /// calling a laptop a desktop would offer it changes to its power limits.
     pub fn is_laptop(&self) -> Option<bool> {
-        self.power.battery_present
+        use crate::knowledge::board;
+        let desktop_board =
+            || self.board.as_deref().is_some_and(|b| board::vendor(b).is_some() && board::chipset(b).is_some());
+        match self.pc_system_type {
+            Some(2) => Some(true),
+            Some(1 | 3) if self.power.battery_present == Some(true) && desktop_board() => Some(false),
+            _ => self.power.battery_present,
+        }
     }
 }
 
@@ -215,9 +246,6 @@ pub fn collect_all() -> (HwFacts, SystemInfo) {
         Err(e) => f.errors.push(format!("Network adapter details: {e}")),
     }
     f.power = read_power();
-    if f.cpu.as_ref().is_some_and(CpuFacts::dual_ccd_x3d) {
-        f.vcache_driver = read_vcache_driver();
-    }
     (f, info)
 }
 
@@ -244,19 +272,8 @@ pub fn from_sysinfo(info: &SystemInfo) -> HwFacts {
         bios: info.bios.clone(),
         nics: Vec::new(),
         power: PowerFacts::default(),
-        vcache_driver: None,
+        pc_system_type: info.pc_system_type,
         errors: info.errors.clone(),
-    }
-}
-
-/// Is AMD's 3D V-Cache Performance Optimizer driver installed (its service key
-/// exists)? Read-only. None if the registry couldn't be read.
-fn read_vcache_driver() -> Option<bool> {
-    let hklm = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE);
-    match hklm.open_subkey_with_flags(r"SYSTEM\CurrentControlSet\Services\amd3dvcache", winreg::enums::KEY_READ) {
-        Ok(_) => Some(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(false),
-        Err(_) => None,
     }
 }
 
@@ -494,6 +511,11 @@ fn read_props(k: &RegKey) -> Vec<NicProp> {
 // Power source
 // ---------------------------------------------------------------------------
 
+/// Is the PC plugged in now? None: Windows doesn't say.
+pub fn on_ac_now() -> Option<bool> {
+    read_power().on_ac
+}
+
 fn read_power() -> PowerFacts {
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
@@ -591,6 +613,36 @@ mod tests {
     #[test]
     fn gpu_vendors() {
         assert_eq!(gpu_vendor("NVIDIA GeForce RTX 4070"), GpuVendor::Nvidia);
+        let new = |name: &str| {
+            let g = GpuFacts {
+                vendor: gpu_vendor(name),
+                name: name.into(),
+                driver_raw: None,
+                driver_vendor_version: None,
+                driver_date: None,
+            };
+            g.is_rtx_40_or_newer()
+        };
+        for yes in [
+            "NVIDIA GeForce RTX 4060",
+            "NVIDIA GeForce RTX 4070 Ti SUPER",
+            "NVIDIA GeForce RTX 4050 Laptop GPU",
+            "NVIDIA GeForce RTX 5090",
+        ] {
+            assert!(new(yes), "{yes}");
+        }
+        for no in [
+            "NVIDIA GeForce RTX 3090 Ti",
+            "NVIDIA GeForce GTX 1660",
+            "NVIDIA GeForce GT 1030",
+            "Quadro RTX 4000",
+            "NVIDIA RTX 4000 SFF Ada Generation",
+            "NVIDIA RTX A4000",
+            "AMD Radeon RX 7900 XTX",
+            "",
+        ] {
+            assert!(!new(no), "{no}");
+        }
         assert_eq!(gpu_vendor("AMD Radeon RX 7800 XT"), GpuVendor::Amd);
         assert_eq!(gpu_vendor("Intel(R) Arc(TM) A770 Graphics"), GpuVendor::Intel);
         assert_eq!(gpu_vendor("Microsoft Basic Display Adapter"), GpuVendor::MicrosoftBasic);

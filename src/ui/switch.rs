@@ -311,7 +311,6 @@ fn windows_animations() -> bool {
     *ENABLED.get_or_init(read_client_area_animation)
 }
 
-#[cfg(windows)]
 fn read_client_area_animation() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION};
     let mut value: windows_sys::Win32::Foundation::BOOL = 1;
@@ -319,11 +318,6 @@ fn read_client_area_animation() -> bool {
     let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut value as *mut i32).cast(), 0) };
     // If the query fails, keep animations (the egui default).
     ok == 0 || value != 0
-}
-
-#[cfg(not(windows))]
-fn read_client_area_animation() -> bool {
-    true
 }
 
 /// Stable id helper for callers that want per-switch state in egui memory.

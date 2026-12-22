@@ -4,7 +4,7 @@
 
 use super::{Area, Confidence, Finding, Fix, Origin, Severity};
 use crate::drift::{Cause, Report};
-use crate::tweaks::TweakInfo;
+use crate::tweaks::{Elsewhere, TweakInfo};
 
 pub(crate) const KEY: &str = "drift:applied";
 const TITLE: &str = "Changes Warden applied";
@@ -50,15 +50,19 @@ pub(super) fn evaluate(r: &Report, catalogue: &[TweakInfo]) -> Option<Finding> {
         evidence.push(format!(
             "{}: {state} (first noticed {}). {}",
             name(&d.id),
-            crate::history::format_local_unix(d.since),
+            crate::civil::local_stamp(d.since),
             d.cause.sentence()
         ));
     }
+    evidence.extend(elsewhere_lines(r));
     evidence.extend(r.since_last.iter().cloned());
     evidence.extend(kept_line(r));
-    let manual: Vec<String> =
-        r.items.iter().filter(|d| !crate::drift::can_reapply(&d.id, catalogue)).map(|d| name(&d.id)).collect();
-    let any_reapply = manual.len() < n;
+    let others = r.items.iter().filter(|d| !crate::drift::can_reapply(&d.id, catalogue));
+    // Debloat offers only Restore while Warden holds the original.
+    let (debloat, manual): (Vec<_>, Vec<_>) = others.partition(|d| crate::debloat::is_machine_item(&d.id));
+    let names_of = |v: Vec<&crate::drift::Drifted>| v.iter().map(|d| name(&d.id)).collect::<Vec<_>>();
+    let (debloat, manual) = (names_of(debloat), names_of(manual));
+    let any_reapply = manual.len() + debloat.len() < n;
 
     let mut todo = String::from(
         "Re-apply shows exactly what it would change before anything is written. If you'd rather keep the settings \
@@ -70,6 +74,15 @@ pub(super) fn evaluate(r: &Report, catalogue: &[TweakInfo]) -> Option<Finding> {
             manual.join(", "),
             if manual.len() == 1 { "it" } else { "them" },
             if manual.len() == 1 { "its" } else { "their" },
+        ));
+    }
+    if !debloat.is_empty() {
+        todo.push_str(&format!(
+            " Not included in Re-apply: {}. To change {} again, press Restore on Optimize > Debloat first, then change \
+             {} there.",
+            debloat.join(", "),
+            if debloat.len() == 1 { "it" } else { "them" },
+            if debloat.len() == 1 { "it" } else { "them" },
         ));
     }
     Some(Finding {
@@ -101,6 +114,11 @@ pub(super) fn evaluate(r: &Report, catalogue: &[TweakInfo]) -> Option<Finding> {
     })
 }
 
+/// The changes nobody undid that aren't in effect on what is in use now.
+fn elsewhere_lines(r: &Report) -> Vec<String> {
+    r.elsewhere.iter().map(|(id, e)| format!("{}: {}", name(id), e.note())).collect()
+}
+
 /// The changes the user chose to keep as they are ("Forget"), if any.
 fn kept_line(r: &Report) -> Option<String> {
     if r.accepted.is_empty() {
@@ -116,13 +134,17 @@ fn kept_line(r: &Report) -> Option<String> {
     ))
 }
 
-/// Nothing changed back: a healthy line, so it's visible this was checked.
+/// Nothing changed back: a healthy line, so it's visible this was checked. A
+/// note when a change went with its network adapter.
 fn healthy(r: &Report) -> Option<Finding> {
-    if r.holding == 0 {
+    let gone = r.elsewhere.iter().any(|(_, e)| *e == Elsewhere::AdapterGone);
+    if r.holding == 0 && !gone {
         return None;
     }
     let n = r.holding;
-    let found = if !r.accepted.is_empty() {
+    let mut found = if n == 0 {
+        String::new()
+    } else if !r.accepted.is_empty() {
         // Not "all": the ones the user kept as they are aren't in place.
         let kept = r.accepted.len();
         format!(
@@ -136,7 +158,17 @@ fn healthy(r: &Report) -> Option<Finding> {
     } else {
         format!("All {n} settings you applied with Warden are still in place.")
     };
-    let mut evidence = r.since_last.clone();
+    if let [(id, e)] = r.elsewhere.as_slice() {
+        found.push_str(&format!(" {}: {}", name(id), e.note()));
+    } else if !r.elsewhere.is_empty() {
+        let who = if n == 0 { "Settings you applied with Warden" } else { "Some" };
+        found.push_str(&format!(
+            " {who} aren't in effect on the network adapter or power plan in use now: see Details."
+        ));
+    }
+    let found = found.trim_start().to_string();
+    let mut evidence = elsewhere_lines(r);
+    evidence.extend(r.since_last.iter().cloned());
     evidence.extend(kept_line(r));
     if !r.unreadable.is_empty() {
         let names: Vec<String> = r.unreadable.iter().map(|i| name(i)).collect();
@@ -147,14 +179,18 @@ fn healthy(r: &Report) -> Option<Finding> {
         origin: Origin::AppliedChanges,
         area: Area::Windows,
         title: TITLE.into(),
-        severity: Severity::Healthy,
+        severity: if gone { Severity::Informational } else { Severity::Healthy },
         confidence: Some((Confidence::Confirmed, super::READ_DIRECTLY)),
         found,
         evidence,
         why: "Windows updates, driver installs and other programs can put settings back. Warden checks once when it \
               starts."
             .into(),
-        todo: None,
+        todo: gone.then(|| {
+            "If you want the setting on the adapter you use now, turn it on again on Optimize > Tweaks. If not, \
+             nothing needs doing."
+                .into()
+        }),
         fix: None,
         link: None,
         tradeoffs: None,
@@ -180,6 +216,35 @@ mod tests {
         assert_eq!(f.severity, Severity::Healthy);
         assert!(f.found.contains("All 3 settings"), "{}", f.found);
         assert!(f.fix.is_none());
+    }
+
+    #[test]
+    fn a_change_that_holds_elsewhere_is_healthy_and_says_where() {
+        let all = crate::tweaks::all();
+        let mut r =
+            Report { holding: 1, elsewhere: vec![("nagle_off".into(), Elsewhere::OtherAdapter)], ..Default::default() };
+        let f = evaluate(&r, &all).unwrap();
+        assert_eq!(f.severity, Severity::Healthy);
+        assert!(f.found.contains("not on the one in use now"), "{}", f.found);
+        assert!(f.fix.is_none() && f.evidence.len() == 1);
+        r.holding = 2;
+        r.elsewhere.push((crate::corrections::BOOST.into(), Elsewhere::OtherPlan));
+        let f = evaluate(&r, &all).unwrap();
+        assert!(f.found.contains("see Details") && f.evidence.len() == 2, "{f:?}");
+        // Its adapter was removed or reinstalled: said, never as healthy.
+        let mut gone = Report { elsewhere: vec![("nagle_off".into(), Elsewhere::AdapterGone)], ..Default::default() };
+        for holding in [0, 1] {
+            gone.holding = holding;
+            let f = evaluate(&gone, &all).unwrap();
+            assert_eq!(f.severity, Severity::Informational);
+            assert!(
+                f.found.contains("removed or reinstalled") && !f.found.starts_with(' ') && f.todo.is_some(),
+                "{f:?}"
+            );
+        }
+        // Only a deleted power plan: nothing to say here.
+        let plan = Report { elsewhere: vec![("nagle_off".into(), Elsewhere::PlanGone)], ..Default::default() };
+        assert!(evaluate(&plan, &all).is_none());
     }
 
     #[test]
@@ -218,6 +283,17 @@ mod tests {
 
         let only_opt_in = Report { items: vec![r.items[0].clone()], ..Default::default() };
         assert_eq!(evaluate(&only_opt_in, &all).unwrap().fix, None, "nothing the button may include");
+    }
+
+    #[test]
+    fn debloat_changes_name_the_steps_that_work() {
+        let all = crate::tweaks::all();
+        let r = Report { items: vec![item("svc_maps", Cause::Outside)], ..Default::default() };
+        let f = evaluate(&r, &all).unwrap();
+        let todo = f.todo.unwrap();
+        assert!(todo.contains("press Restore on Optimize > Debloat first"), "{todo}");
+        assert!(!todo.contains("own page"), "{todo}");
+        assert_eq!(f.fix, None);
     }
 
     #[test]

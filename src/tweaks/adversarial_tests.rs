@@ -83,6 +83,9 @@ impl RegIo for Reg {
         }
         Ok(self.values.get(name).cloned())
     }
+    fn key_exists(&mut self, _: &str, _: &str) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 fn game_mode() -> TweakInfo {

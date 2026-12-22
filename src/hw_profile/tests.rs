@@ -178,6 +178,31 @@ fn a_laptop_is_identified_from_the_pc_system_type_or_the_battery() {
     assert_eq!(p.system.form_factor.certainty, Certainty::Inferred, "from the battery");
 }
 
+/// A UPS on USB looks like a battery to Windows. Only a PC that says desktop
+/// twice (system type and board name) is one; anything less stays a laptop,
+/// because a laptop must never get desktop power-limit advice.
+#[test]
+fn a_ups_doesnt_make_a_desktop_a_laptop_and_a_laptop_never_becomes_a_desktop() {
+    let check = |file: &str, system_type: u64, laptop: bool| {
+        let mut v = raw(file);
+        v["battery"] = true.into();
+        v["cim"]["cs"]["PCSystemType"] = system_type.into();
+        let s = simulate("test", &v.to_string()).unwrap();
+        assert_eq!(s.facts.is_laptop(), Some(laptop), "{file}, type {system_type}");
+        let form = HardwareProfile::identify(&s.info, &s.facts).system.form_factor;
+        assert_eq!(form.get().map(String::as_str), Some(if laptop { "Laptop" } else { "Desktop" }), "{file}");
+    };
+    check(REFERENCE, 1, false);
+    check(REFERENCE, 3, false);
+    check(REFERENCE, 0, true);
+    check(REFERENCE, 2, true);
+    // Laptops and handhelds whose firmware wrongly says desktop, and a PC
+    // maker's own board, whose name shows no chipset: the battery decides.
+    for file in ["laptop-hp-omen-16-7840hs.json", "handheld-rog-ally-x.json", "oem-dell-xps-8960.json"] {
+        check(file, 1, true);
+    }
+}
+
 #[test]
 fn intel_controller_labels_count_as_separate_channels() {
     let p = profile("core-ultra9-285k-gigabyte-z890-aorus-elite.json");

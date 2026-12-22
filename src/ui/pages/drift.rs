@@ -30,7 +30,7 @@ impl WardenApp {
     /// it is). Writes only drift-state.json, then says so in one sentence.
     pub(in crate::ui) fn forget_drift(&mut self, id: &str) {
         let name = tweaks::display_name(id).unwrap_or(id).to_string();
-        match crate::drift::forget(&crate::drift::state_path(), id, crate::drift::now_unix()) {
+        match crate::drift::forget(&crate::drift::state_path(), id, crate::util::now()) {
             Ok(()) => {
                 if let Some(r) = &mut self.drift {
                     r.items.retain(|d| d.id != id);
@@ -59,7 +59,22 @@ impl WardenApp {
                 r.accepted.retain(|a| *a != id);
             }
         }
+        // The same for a reported one that was re-applied: if something resets
+        // it again, that is a new event.
+        let again: Vec<String> = r
+            .items
+            .iter()
+            .map(|i| i.id.clone())
+            .filter(|id| self.statuses.get(id.as_str()) == Some(&Status::Applied))
+            .collect();
+        for id in again {
+            if crate::drift::holds_again(&crate::drift::state_path(), &id).is_ok() {
+                r.items.retain(|i| i.id != id);
+                r.holding += 1;
+            }
+        }
     }
+
     /// The start-up check, without what was re-applied since (the live
     /// statuses say so). None until the check finishes.
     pub(in crate::ui) fn drift_now(&self) -> Option<Report> {
@@ -72,6 +87,17 @@ impl WardenApp {
         let before = r.items.len();
         r.items.retain(|d| self.statuses.get(d.id.as_str()) != Some(&Status::Applied));
         r.holding += before - r.items.len();
+        // Undone since: Warden holds nothing for it any more (statuses and
+        // backups are read together).
+        r.items.retain(|d| {
+            let id = d.id.as_str();
+            !self.statuses.contains_key(id) || self.tweak_backups.contains(id)
+        });
+        // Applied to what is in use since, or undone.
+        r.elsewhere.retain(|(id, _)| {
+            let status = self.statuses.get(id.as_str());
+            status.is_none() || (status != Some(&Status::Applied) && self.tweak_backups.contains(id.as_str()))
+        });
         Some(r)
     }
 
@@ -90,8 +116,12 @@ impl WardenApp {
             };
             match tweaks::apply_preview(tw.id) {
                 Some(Ok(v)) if v.is_empty() => {
-                    let where_ = if tweaks::is_adapter_setting(tw.id) { " on the adapters in use" } else { "" };
-                    left_out.push(format!("{} (nothing to write: it's already set{where_})", tw.name));
+                    let why = if tweaks::is_adapter_setting(tw.id) {
+                        "nothing to change on the adapters in use"
+                    } else {
+                        "nothing to write: it's already set"
+                    };
+                    left_out.push(format!("{} ({why})", tw.name));
                     continue;
                 }
                 Some(Ok(v)) => {
@@ -137,7 +167,11 @@ impl WardenApp {
             danger: false,
             busy_label: "Re-applying settings".into(),
             after: After { tweaks: true, then: Some(WardenApp::history_reload_if_loaded), ..Default::default() },
-            action: Box::new(move || reapply(&ids)),
+            action: Box::new(move || {
+                let ((ok, text), restart) =
+                    crate::restart_pending::collect(|| crate::elevated::batch(|| reapply(&ids)));
+                (ok, crate::restart_pending::with_note(text, &restart))
+            }),
         });
     }
 }

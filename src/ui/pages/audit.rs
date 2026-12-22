@@ -3,7 +3,7 @@
 //! Warden manages show a compact row pointing at the switch above.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align, Layout, RichText, Ui};
 
@@ -11,6 +11,7 @@ use super::super::theme::{semibold, Theme};
 use super::super::widgets::{self, card, card_title, header_row, status_badge, Tone};
 use super::super::WardenApp;
 use crate::audit::{self, AuditCtx, AuditItem, AuditLevel, AuditRaw, ConfigState, DisplaySummary, Management};
+use crate::util::lock;
 
 /// Result of one background read.
 type ReadResult = Result<AuditRaw, String>;
@@ -26,10 +27,6 @@ pub(in crate::ui) struct AuditState {
     /// Set once a read was started (lazy first load).
     requested: bool,
     expanded: HashSet<&'static str>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 enum UiAct {
@@ -111,7 +108,7 @@ impl WardenApp {
                  optimal. States: Enabled, Disabled, Not supported, Not applicable, or Unable to verify when Windows \
                  does not report it reliably. Unable to verify never means off.",
             );
-            // Inspect-only rows first, then the ones with a switch on this page.
+            // Inspect-only rows first, then the ones Warden can change.
             let (inspect, managed): (Vec<&AuditItem>, Vec<&AuditItem>) =
                 items.iter().partition(|i| i.management == Management::InspectOnly);
             widgets::group(ui, &t, |ui| {
@@ -136,11 +133,11 @@ impl WardenApp {
     /// Navigated to Performance (or Refresh): re-read audit inputs in the background.
     pub(in crate::ui) fn audit_enter(&mut self) {
         self.audit.requested = true;
+        // The display, VRR and GPU rows use this read.
+        self.display_enter();
         if crate::ui::READS_OFF {
             return;
         }
-        // VRR / GPU relevance uses the Display Diagnostics report (no-op once loaded).
-        self.display_ensure_loaded();
         if self.audit.loading {
             return;
         }
@@ -235,9 +232,7 @@ fn item_row(ui: &mut Ui, t: &Theme, it: &AuditItem, expanded: bool) -> Option<Ui
             widgets::labelled_line(ui, t, "Drawbacks", it.drawbacks);
             widgets::labelled_line(ui, t, "How to change", it.how_to_change);
             let who = match it.management {
-                Management::ManagedByWarden(_) => {
-                    "Warden can manage this with the switch on this page. The audit itself never changes it."
-                }
+                Management::ManagedByWarden(_) => "You can change this on Optimize > Tweaks. This page only reads.",
                 Management::InspectOnly => "Inspect only. Change it in Windows.",
             };
             widgets::note(ui, t, who);

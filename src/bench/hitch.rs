@@ -90,17 +90,6 @@ fn events(spike_times: &[f64]) -> Vec<f64> {
     out
 }
 
-fn median(v: &[f64]) -> f64 {
-    let mut s = v.to_vec();
-    s.sort_by(f64::total_cmp);
-    let n = s.len();
-    if n % 2 == 1 {
-        s[n / 2]
-    } else {
-        (s[n / 2 - 1] + s[n / 2]) / 2.0
-    }
-}
-
 /// Pure: the pattern of one series' spikes (end times in seconds, ascending).
 pub fn detect(spike_times: &[f64]) -> HitchPattern {
     let ev = events(spike_times);
@@ -109,7 +98,7 @@ pub fn detect(spike_times: &[f64]) -> HitchPattern {
         return HitchPattern::TooFew { events: n };
     }
     let gaps: Vec<f64> = ev.windows(2).map(|w| w[1] - w[0]).collect();
-    let p = median(&gaps);
+    let p = crate::util::median(&gaps).unwrap_or(0.0);
     if p < MIN_PERIOD_S {
         return HitchPattern::TooDense { events: n };
     }

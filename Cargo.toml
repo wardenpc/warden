@@ -1,6 +1,6 @@
 [package]
 name = "warden"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2021"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -39,7 +39,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
     "Win32_UI_Controls_Dialogs",
-    "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_Graphics_Dwm",
     "Win32_NetworkManagement_Ndis",
@@ -63,8 +62,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Time",
     # 0.7 (A2): pipe to the on-demand administrator helper.
     "Win32_System_Pipes",
-    # 0.9: Store apps installed for the current user (GetPackagesByPackageFamily). Read-only.
-    "Win32_Storage_Packaging_Appx",
     # 0.8: HTTPS download of the signed hardware knowledge catalogue (WinHTTP).
     "Win32_Networking_WinHttp",
     # 0.8: HAGS state the graphics driver reports (D3DKMTQueryAdapterInfo). Read-only.
@@ -93,7 +90,7 @@ test-instance = []
 e2e-window = []
 
 [build-dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [profile.release]
 opt-level = 3

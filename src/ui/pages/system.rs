@@ -6,7 +6,7 @@
 //! result into a slot polled every frame.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, RichText, Ui};
 
@@ -22,7 +22,8 @@ use super::super::{After, GenericConfirm, WardenApp};
 use crate::drivers::DriverStatus;
 use crate::monitor::{ResourceMonitor, ResourceSample};
 use crate::startup::{self, StartupEntry};
-use crate::sysinfo::{DriverInfo, SystemInfo};
+use crate::sysinfo::{fmt_gb, DriverInfo, SystemInfo};
+use crate::util::lock;
 
 const GRAPH_SLOTS: usize = 120;
 /// Height of the graph legend row, reserved in cards without one.
@@ -41,10 +42,6 @@ const KEY_WIDTH: f32 = 150.0;
 // ---------------------------------------------------------------------------
 
 type Slot<T> = Arc<Mutex<Option<(u64, Result<T, String>)>>>;
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
-}
 
 /// One blocking read-only query run on a worker thread. Only the result of the
 /// newest request is accepted, so overlapping refreshes never show stale data.
@@ -191,7 +188,6 @@ impl WardenApp {
     }
 
     /// Number of enabled startup entries; None until the list has been loaded.
-    #[allow(dead_code)] // used by the readiness page
     pub(in crate::ui) fn startup_enabled_count(&self) -> Option<usize> {
         let count = |list: &[StartupEntry]| list.iter().filter(|e| e.enabled).count();
         if let Some(list) = &self.sys.startup.data {
@@ -255,12 +251,12 @@ impl WardenApp {
             ),
             (
                 Tile {
-                    caption: "Disk",
+                    caption: "Busiest drive",
                     value: tiles[3].value.clone(),
                     sub: if tiles[4].value == DASH {
                         tiles[3].sub.clone()
                     } else {
-                        format!("{} read / write", tiles[4].value)
+                        format!("{} read / write, all drives", tiles[4].value)
                     },
                 },
                 GraphSpec::pct(vec![series(&disk, t.graph_primary)]),
@@ -336,7 +332,7 @@ impl WardenApp {
             widgets::note(
                 ui,
                 &t,
-                "System-wide totals only, sampled once a second for the last two minutes. Warden never inspects \
+                "System-wide figures only, sampled once a second for the last two minutes. Warden never inspects \
                  individual processes. Sampling runs only while this page is open.",
             );
         });
@@ -460,6 +456,19 @@ impl WardenApp {
         let records = crate::backup::Backup::load();
         let mut applied: Vec<&str> = self.tweaks.iter().filter(|tw| records.has(tw.id)).map(|tw| tw.name).collect();
         applied.sort_unstable();
+        // The rest as a kind and a number: names could be private.
+        let others = records.tweaks.keys().filter(|id| !self.tweaks.iter().any(|tw| tw.id == id.as_str())).count();
+        let counted: Vec<String> = [
+            ("DNS servers", usize::from(crate::net_dns::has_dns_backup())),
+            ("Game CPU priorities", crate::priority::list_entries().len()),
+            ("Startup apps", crate::startup::backed_up_ids(&records).len()),
+            ("Other settings (Debloat, graphics preferences)", others),
+        ]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(kind, n)| format!("{kind}: {n}"))
+        .collect();
+        applied.extend(counted.iter().map(String::as_str));
         let found = self.findings_now();
         let net = intel.platform.net.as_deref().unwrap_or_default();
         let text = crate::sysreport::build(&crate::sysreport::Input {
@@ -963,7 +972,12 @@ impl WardenApp {
             let disabled = list.len() - enabled;
 
             if list.is_empty() {
-                widgets::empty_state(ui, &t, "No startup apps found", "No apps are set to start with Windows.");
+                widgets::empty_state(
+                    ui,
+                    &t,
+                    "No startup apps found",
+                    "Store apps aren't listed here. See Startup apps in Task Manager.",
+                );
             } else {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1015,7 +1029,8 @@ impl WardenApp {
                 ui,
                 &t,
                 "Uses Windows' own startup switches (same as Task Manager). Entries are never deleted. \
-                 Security software, anti-cheat and Windows components are left alone.",
+                 Security software, anti-cheat and Windows components Warden recognises can't be turned off here. It \
+                 can't recognise every one, so check what an entry is before you turn it off.",
             );
         });
 
@@ -1026,8 +1041,24 @@ impl WardenApp {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn startup_test_entry(&mut self, name: &str, exe: &str, enabled: bool) {
+        self.sys.startup.data = Some(vec![StartupEntry {
+            id: "x".into(),
+            name: name.into(),
+            command: exe.into(),
+            exe_path: Some(exe.into()),
+            location: startup::StartupLocation::RunUser,
+            enabled,
+            exe_exists: Some(true),
+            protected: startup::protected_reason(name, exe),
+            uncertain: None,
+            needs_admin: false,
+        }]);
+    }
+
     fn open_startup_confirm(&mut self, e: StartupEntry) {
-        if e.protected.is_some() || self.busy.is_some() {
+        if e.keeps_on().is_some() || self.busy.is_some() {
             return;
         }
         let enable = !e.enabled;
@@ -1043,6 +1074,9 @@ impl WardenApp {
             format!("Location: {}", e.location.label()),
             "Uses Windows' own startup switch, the same one as Task Manager. The entry isn't deleted.".to_string(),
         ];
+        if let Some(note) = startup::known_note(&e).filter(|_| !enable) {
+            lines.push(note.to_string());
+        }
         if e.needs_admin {
             lines.push("Applies to every user of this PC".to_string());
         }
@@ -1120,13 +1154,15 @@ fn platform_rows(i: &Intel) -> Vec<(&'static str, Vec<Entry>)> {
     let power = match &p.power {
         Ok(c) => {
             let pct = |v: Option<u32>| v.map(|v| format!("{v}%")).unwrap_or_else(|| "not reported".into());
+            // Hybrid processors: the performance cores have their own limit.
+            let own = c.fast_max_state.filter(|f| Some(*f) != c.max_state);
+            let max = pct(c.max_state) + &own.map(|f| format!(" (performance cores {f}%)")).unwrap_or_default();
             let main = format!(
-                "Maximum {}, minimum {}, boost {}",
-                pct(c.max_state),
+                "Maximum {max}, minimum {}, boost {}",
                 pct(c.min_state),
                 c.boost_mode.map(boost_label).unwrap_or("not reported").to_lowercase()
             );
-            let epp = c.epp.map(|e| format!("Energy preference {e} (0 favours performance)"));
+            let epp = c.fast_epp.or(c.epp).map(|e| format!("Energy preference {e} (0 favours performance)"));
             let aspm = c.aspm.map(|a| format!("PCI Express power saving: {}", aspm_label(a).to_lowercase()));
             let detail = [epp, aspm].into_iter().flatten().collect::<Vec<_>>().join(". ");
             vec![Entry::new(Some(main), (!detail.is_empty()).then_some(detail))]
@@ -1448,7 +1484,7 @@ fn startup_header(ui: &mut Ui, t: &Theme, w: &StartupWidths) {
 fn startup_row(ui: &mut Ui, t: &Theme, e: &StartupEntry, busy: bool, w: &StartupWidths) -> bool {
     let protected_hover = e.protected.map(|r| {
         format!(
-            "Warden won't change this entry ({r}). Turning off security software, anti-cheat or \
+            "Warden won't turn this entry off ({r}). Turning off security software, anti-cheat or \
              Windows components at startup can break protection or games."
         )
     });
@@ -1524,8 +1560,8 @@ fn startup_row(ui: &mut Ui, t: &Theme, e: &StartupEntry, busy: bool, w: &Startup
             }
         }
         _ => {
-            let blocked: Option<&str> = if let Some(h) = &protected_hover {
-                Some(h.as_str())
+            let blocked: Option<&str> = if e.keeps_on().is_some() {
+                protected_hover.as_deref()
             } else if busy {
                 Some("Another action is running")
             } else {
@@ -1568,7 +1604,7 @@ fn unavailable_tile(caption: &'static str) -> Tile {
 /// The six stat tiles; `None` metrics show "n/a" + "unavailable" (distinct from 0).
 fn resource_tiles(s: Option<&ResourceSample>, running: bool) -> Vec<Tile> {
     const CAPTIONS: [&str; 6] =
-        ["CPU", "MEMORY", "AVAILABLE MEMORY", "DISK ACTIVE", "DISK READ / WRITE", "NETWORK DOWN / UP"];
+        ["CPU", "MEMORY", "AVAILABLE MEMORY", "BUSIEST DRIVE", "DISK READ / WRITE", "NETWORK DOWN / UP"];
     let Some(s) = s else {
         let sub = if running { "Waiting for first sample…" } else { "Paused" };
         return CAPTIONS.iter().map(|c| tile(c, DASH, sub)).collect();
@@ -1594,7 +1630,7 @@ fn resource_tiles(s: Option<&ResourceSample>, running: bool) -> Vec<Tile> {
             unavailable_tile(CAPTIONS[2])
         },
         match s.disk_active_pct {
-            Some(v) => tile(CAPTIONS[3], fmt_pct(v), "All physical disks"),
+            Some(v) => tile(CAPTIONS[3], fmt_pct(v), ""),
             None => unavailable_tile(CAPTIONS[3]),
         },
         if s.disk_read_bps.is_none() && s.disk_write_bps.is_none() {
@@ -1618,16 +1654,6 @@ const GIB: f64 = (1u64 << 30) as f64;
 
 fn fmt_pct(v: f32) -> String {
     format!("{:.0}%", v.clamp(0.0, 100.0))
-}
-
-/// Binary GB for RAM / VRAM; whole numbers when (almost) exact.
-fn fmt_gb(bytes: u64) -> String {
-    let gb = bytes as f64 / GIB;
-    if (gb - gb.round()).abs() < 0.05 {
-        format!("{} GB", gb.round() as u64)
-    } else {
-        format!("{gb:.1} GB")
-    }
 }
 
 /// Binary GB with one decimal (live memory figures).
@@ -1981,6 +2007,7 @@ mod platform_tests {
                 aspm: Some(0),
                 boost_default: Some(2),
                 epp_default: Some(25),
+                ..Default::default()
             }),
             microcode: Err("Update Revision: not found".into()),
             trim: Ok(true),

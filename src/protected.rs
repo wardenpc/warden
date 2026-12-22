@@ -184,7 +184,7 @@ fn sid_is_trusted(sid: *mut core::ffi::c_void) -> bool {
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     use windows_sys::Win32::Security::EqualSid;
     TRUSTED_SIDS.iter().any(|s| {
-        let w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+        let w = crate::util::wide(s);
         let mut known: *mut core::ffi::c_void = std::ptr::null_mut();
         // SAFETY: valid string; the SID is freed by `Local`.
         if unsafe { ConvertStringSidToSidW(w.as_ptr(), &mut known) } == 0 {
@@ -372,6 +372,54 @@ pub fn write(name: &str, bytes: &[u8]) -> Result<(), String> {
     safe_fs::replace_file(&path, bytes).map_err(|e| format!("couldn't save {}: {e}", path.display()))
 }
 
+/// The lock file of [`lock_changes`]. Windows deletes it when it's closed,
+/// also after a crash.
+const LOCK_FILE: &str = "changing.lock";
+
+pub const OTHER_CHANGING: &str = "Warden is making a change in another account on this PC, so nothing was changed. \
+                                  Try again in a moment.";
+
+/// Why the uninstaller kept the store.
+pub const STORE_IN_USE: &str = "Warden is making a change in another account on this PC, and this folder holds what \
+                                is needed to undo it.";
+
+/// Hold this while a machine-wide change is made: two people signed in on one
+/// PC can each have Warden open, and both would otherwise load, change and
+/// save the same backup. Waits up to `wait` for the other one. `Ok(None)`: the
+/// store isn't set up yet (the check at each save still applies then). The
+/// lock is a file in the store, so only administrators can hold it.
+pub fn lock_changes(wait: std::time::Duration) -> Result<Option<std::fs::File>, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, GENERIC_WRITE};
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT};
+    if !may_write() {
+        return Err(NEEDS_ADMIN.into());
+    }
+    let Some(s) = open()? else { return Ok(None) };
+    let path = s.dir.join(LOCK_FILE);
+    let until = std::time::Instant::now() + wait;
+    loop {
+        let r = std::fs::OpenOptions::new()
+            .access_mode(GENERIC_WRITE | DELETE)
+            .share_mode(0)
+            .create(true)
+            .truncate(false)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+            .write(true)
+            .open(&path);
+        // Access denied: the last holder is just closing it.
+        let busy = |e: &std::io::Error| matches!(e.raw_os_error(), Some(c) if c == ERROR_SHARING_VIOLATION as i32 || c == ERROR_ACCESS_DENIED as i32);
+        match r {
+            Ok(f) => return Ok(Some(f)),
+            Err(e) if busy(&e) && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) if busy(&e) => return Err(OTHER_CHANGING.into()),
+            Err(e) => return Err(format!("couldn't lock {}: {e}", path.display())),
+        }
+    }
+}
+
 /// Remove `name` (missing is fine). Elevated only; anything other than an
 /// ordinary file is refused and left.
 pub fn remove(name: &str) -> Result<(), String> {
@@ -474,11 +522,13 @@ fn discard_staging(staging: &Path, files: &[(&str, Vec<u8>)]) {
 /// Uninstaller: delete Warden's own files from the store (by handle, only
 /// ordinary files), then the folder if nothing else is in it. Fails closed:
 /// an untrusted folder or anything unexpected stops it with nothing more
-/// deleted. Returns notes on what was kept.
+/// deleted. While another account's Warden is making a change, nothing is
+/// deleted either. Waiting for it wouldn't help: its record would be here by
+/// then, and go. Returns notes on what was kept.
 pub fn delete_store() -> Result<Vec<String>, String> {
-    if !may_write() {
-        return Err(NEEDS_ADMIN.into());
-    }
+    let lock =
+        lock_changes(std::time::Duration::ZERO)
+            .map_err(|e| if e == OTHER_CHANGING { STORE_IN_USE.into() } else { e })?;
     let Some(s) = open()? else { return Ok(Vec::new()) };
     for own in OWN_FILES {
         for name in [own.to_string(), format!("{own}.tmp")] {
@@ -488,6 +538,8 @@ pub fn delete_store() -> Result<Vec<String>, String> {
     }
     let dir = s.dir.clone();
     drop(s);
+    // Its file is in the folder.
+    drop(lock);
     // Only an empty folder is removed (RemoveDirectory fails otherwise).
     match std::fs::remove_dir(&dir) {
         Ok(()) => Ok(Vec::new()),
@@ -507,7 +559,7 @@ pub(crate) fn create_with_sddl(path: &Path, sddl: &str, must_be_new: bool) -> Re
     };
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
-    let s: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let s = crate::util::wide(sddl);
     let mut sd: *mut core::ffi::c_void = std::ptr::null_mut();
     // SAFETY: valid SDDL string; `sd` freed by `Local`.
     if unsafe {

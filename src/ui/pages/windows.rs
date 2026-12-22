@@ -18,22 +18,34 @@ fn reread(app: &mut WardenApp) {
     app.intel.request(&ctx);
 }
 
-fn now_unix() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
 /// Run a job on the action worker. Repairs get their approval here, which is
 /// only reached from the confirmation dialog's button.
 fn job_action(job: Job) -> impl FnOnce() -> (bool, String) + Send + 'static {
     move || {
         // Elevated in this process, or through the administrator helper, which
         // only repairs what its own check found (A2).
-        match crate::elevated::run_repair(job, now_unix()) {
-            Ok(repair::Finished::Store(s)) => (s == StoreHealth::Healthy, format!("{}: {}", job.title(), s.label())),
-            Ok(repair::Finished::Files(r, _)) => {
-                (matches!(r, FilesResult::Clean | FilesResult::Repaired), format!("{}: {}", job.title(), r.label()))
-            }
+        match crate::elevated::run_repair(job, crate::util::now()) {
+            Ok(done) => finished_text(job, &done),
             Err(e) => (false, format!("{}: {e}", job.title())),
+        }
+    }
+}
+
+const RESTART: &str = "Restart Windows to finish the repair (Restart, not Shut down).";
+
+/// Pure: the result of a finished job.
+fn finished_text(job: Job, done: &repair::Finished) -> (bool, String) {
+    match done {
+        repair::Finished::Store { state, restart } => {
+            let end = if *restart { format!(". {RESTART}") } else { String::new() };
+            (*state == StoreHealth::Healthy, format!("{}: {}{end}", job.title(), state.label()))
+        }
+        repair::Finished::Files(r, _) => {
+            // Unknown: finished, but in a language Warden can't read. Not a failure.
+            let ok = matches!(r, FilesResult::Clean | FilesResult::Repaired | FilesResult::Unknown);
+            // sfc says this only in its localized text.
+            let end = if *r == FilesResult::Repaired { ". A restart may be needed to finish." } else { "" };
+            (ok, format!("{}: {}{end}", job.title(), r.label()))
         }
     }
 }
@@ -90,7 +102,8 @@ impl WardenApp {
                 ui,
                 &t,
                 "Windows keeps good copies of its own files and can check and repair them. The checks change \
-                 nothing. A repair is offered only when a check finds damage, and runs only after you confirm it.",
+                 nothing. A repair is offered only when a check finds damage, and runs only after you confirm it. \
+                 Not sure? Start with the quick component store check.",
             );
             widgets::muted(ui, &t, crate::elevated::ASKS_ONCE);
             let hint = "Another action is running";
@@ -109,27 +122,40 @@ impl WardenApp {
                                     (None, _) => ("Check failed", Tone::Warning),
                                 };
                                 widgets::status_badge(ui, &t, label, tone);
-                                widgets::note(ui, &t, crate::history::format_local_unix(r.at));
+                                widgets::note(ui, &t, crate::civil::local_stamp(r.at));
                             }
                             None => {
                                 widgets::tag(ui, &t, "Not checked");
                             }
                         }
                     },
-                    |ui| {
-                        for job in [Job::ScanStore, Job::CheckStore] {
-                            let r = ui
-                                .add_enabled(!busy, secondary_button(&t, job.title()))
-                                .on_hover_text(format!("{} Typically {}.", job.explain(), job.typical()))
-                                .on_disabled_hover_text(hint);
-                            if r.clicked() {
-                                run = Some(job);
-                            }
-                        }
-                    },
+                    |_| {},
                 );
-                if let Some(e) = saved.store.as_ref().and_then(|r| r.error.as_ref()) {
-                    widgets::note(ui, &t, e);
+                // On their own line: next to the result they don't fit a narrow window.
+                ui.horizontal(|ui| {
+                    for job in [Job::CheckStore, Job::ScanStore] {
+                        let r = ui
+                            .add_enabled(!busy, secondary_button(&t, job.title()))
+                            .on_hover_text(format!("{} Typically {}.", job.explain(), job.typical()))
+                            .on_disabled_hover_text(hint);
+                        if r.clicked() {
+                            run = Some(job);
+                        }
+                    }
+                });
+                if let Some(r) = &saved.store {
+                    match &r.error {
+                        Some(e) if r.state.is_some() => {
+                            widgets::note(ui, &t, format!("The repair didn't finish: {e}"));
+                        }
+                        Some(e) => {
+                            widgets::note(ui, &t, e);
+                        }
+                        None => {}
+                    }
+                    if r.restart_waiting(crate::restart_pending::boot_time()) {
+                        widgets::note(ui, &t, RESTART);
+                    }
                 }
 
                 // System files.
@@ -147,7 +173,7 @@ impl WardenApp {
                                     _ => Tone::Warning,
                                 };
                                 widgets::status_badge(ui, &t, res.label(), tone);
-                                widgets::note(ui, &t, crate::history::format_local_unix(r.at));
+                                widgets::note(ui, &t, crate::civil::local_stamp(r.at));
                             }
                             None => {
                                 widgets::tag(ui, &t, "Not checked");
@@ -169,10 +195,16 @@ impl WardenApp {
                     if matches!(r.result, Some(FilesResult::Unknown | FilesResult::Failed)) && !r.message.is_empty() {
                         widgets::note(ui, &t, format!("Windows: {}", r.message));
                     }
+                    if let Some(e) = &r.error {
+                        widgets::note(ui, &t, format!("The repair didn't finish: {e}"));
+                    }
                 }
 
                 // Repair, only when a check found something.
-                if let Some(job) = offered {
+                if let Some(job) = offered.filter(|j| !busy && !crate::elevated::can_repair(*j)) {
+                    widgets::group_rule(ui, &t);
+                    widgets::muted(ui, &t, repair::check_again(job));
+                } else if let Some(job) = offered {
                     widgets::group_rule(ui, &t);
                     ui.label(RichText::new(job.explain()).color(t.text));
                     let r = ui
@@ -309,9 +341,7 @@ impl WardenApp {
             }
         });
         if open_settings {
-            // Started, not waited for: it's Windows' own window.
-            if let Err(e) = std::process::Command::new(crate::util::tool_path("SystemPropertiesProtection.exe")).spawn()
-            {
+            if let Err(e) = crate::util::open_system_protection() {
                 self.toast(false, format!("Couldn't open System Protection: {e}"));
             }
         }
@@ -335,5 +365,22 @@ impl WardenApp {
                 }),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repair::Finished;
+
+    #[test]
+    fn a_finished_repair_says_when_a_restart_is_left() {
+        let store =
+            |restart| finished_text(Job::RepairStore, &Finished::Store { state: StoreHealth::Healthy, restart });
+        assert_eq!(store(true), (true, format!("Repair the component store: No damage found. {RESTART}")));
+        assert_eq!(store(false), (true, "Repair the component store: No damage found".into()));
+        let files = |r| finished_text(Job::RepairFiles, &Finished::Files(r, String::new())).1;
+        assert!(files(FilesResult::Repaired).ends_with("A restart may be needed to finish."));
+        assert!(!files(FilesResult::Clean).contains("restart"));
     }
 }
