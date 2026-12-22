@@ -15,7 +15,7 @@ name = "warden-setup"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "=0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "=0.38.1", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = "0.6"
 winreg = "0.52"
