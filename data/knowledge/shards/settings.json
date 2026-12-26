@@ -29,7 +29,7 @@
       "status": { "computed": "memory_profile" },
       "what": "Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.",
       "benefit": "Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.",
-      "risks": "The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.",
+      "risks": "The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.",
       "start": "Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.",
       "leave_default": "Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.",
       "check": "Warden compares the running speed with the modules' rating on this page and on Diagnostics.",
@@ -37,6 +37,18 @@
         {
           "url": "https://www.amd.com/en/legal/claims/gaming-details.html",
           "title": "AMD: product claims on overclocking and the warranty (GD-106, GD-112 and GD-135)",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html",
+          "title": "Intel: Extreme Memory Profile (XMP) and the processor warranty",
+          "published": null,
+          "category": "official"
+        },
+        {
+          "url": "https://www.asus.com/global/support/faq/1050307/",
+          "title": "ASUS: BIOS updates for Ryzen 7000 on AM5 boards (SoC voltage capped at 1.3 V)",
           "published": null,
           "category": "official"
         },
@@ -108,6 +120,12 @@
           "title": "TechPowerUp: AMD Smart Access Memory performance (22 games)",
           "published": null,
           "category": "independent_measurement"
+        },
+        {
+          "url": "https://www.club386.com/resizable-bar-on-or-off/",
+          "title": "Club386: Resizable BAR revisited (ten games, Radeon RX 7900 XT)",
+          "published": "2026-06-08",
+          "category": "independent_measurement"
         }
       ]
     },
@@ -119,6 +137,11 @@
       "applies": { "cpu_vendor": ["amd"], "platform": ["am5", "am4"], "form": "desktop" },
       "status": {
         "variants": [
+          {
+            "applies": { "board_vendor": ["asus"], "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"], "cpu_model": ["9800X3D"] },
+            "kind": "keep",
+            "text": "In January 2026, after reports of failed Ryzen 7 9800X3D processors, ASUS said it was reviewing them with AMD and advised owners of its 800-series boards to install the latest BIOS. Do that first; otherwise leave Precision Boost Overdrive off."
+          },
           {
             "applies": { "board_vendor": ["asrock"], "platform": ["am5"], "cpu_family": ["ryzen_9000"] },
             "kind": "keep",
@@ -167,6 +190,12 @@
       "leave_default": "Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.",
       "check": "Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.",
       "sources": [
+        {
+          "url": "https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/",
+          "title": "ASUS: statement on 800-series boards and the Ryzen 7 9800X3D",
+          "published": "2026-01-23",
+          "category": "official"
+        },
         {
           "url": "https://www.amd.com/en/legal/claims/gaming-details.html",
           "title": "AMD: product claims on overclocking and the warranty (GD-106, GD-112 and GD-135)",
@@ -232,6 +261,11 @@
       "status": {
         "variants": [
           {
+            "applies": { "board_vendor": ["asus"], "platform": ["am5"], "chipset": ["B840", "B850", "X870", "X870E"], "cpu_model": ["9800X3D"] },
+            "kind": "keep",
+            "text": "In January 2026, after reports of failed Ryzen 7 9800X3D processors, ASUS said it was reviewing them with AMD and advised owners of its 800-series boards to install the latest BIOS. Do that first; otherwise leave Curve Optimizer off."
+          },
+          {
             "applies": { "board_vendor": ["asrock"], "platform": ["am5"], "cpu_family": ["ryzen_9000"] },
             "kind": "keep",
             "text": "Curve Optimizer is part of Precision Boost Overdrive. ASRock said in 2025 that the power and current limits its BIOS used with Precision Boost Overdrive may have been too high for Ryzen 9000 processors, after reports of failed processors, and it lowered limits in a BIOS update. Install the newest BIOS from ASRock's support page for your exact board first; otherwise leave Curve Optimizer at 0."
@@ -269,6 +303,12 @@
       "leave_default": "Leave it at 0 unless you will test stability yourself.",
       "check": "Not readable from Windows; stability under your own testing is the check.",
       "sources": [
+        {
+          "url": "https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/",
+          "title": "ASUS: statement on 800-series boards and the Ryzen 7 9800X3D",
+          "published": "2026-01-23",
+          "category": "official"
+        },
         {
           "url": "https://www.amd.com/en/legal/claims/gaming-details.html",
           "title": "AMD: product claims on overclocking and the warranty (GD-106, GD-112 and GD-135)",

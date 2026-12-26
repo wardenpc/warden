@@ -1108,20 +1108,21 @@ pub fn start(
 pub const INTERRUPTED: &str = "The check was interrupted: the PC slept or stopped responding for several seconds. \
                            Run it again.";
 
-/// Pure: how many places on the schedule echo `k` takes, `elapsed` after the
-/// start. An answered echo takes one. A lost one also takes those that passed
-/// while waiting for it: they aren't sent late in a burst once the connection
-/// is back, which would make an outage look shorter than it was. None: far
-/// behind the schedule (the PC slept), so the rest can't be measured.
-fn slots_taken(k: usize, planned: usize, answered: bool, elapsed: Duration) -> Option<usize> {
-    let late = elapsed.saturating_sub(Duration::from_millis(k as u64 * INTERVAL_MS));
-    if late > Duration::from_secs(5) {
+/// Pure: how many places on the schedule echo `k` takes. `waited`: since it
+/// was due, or since the echo before it ended if that was later (replies
+/// slower than the schedule, as on satellite lines, put every echo behind it).
+/// An answered echo takes one. A lost one also takes those that passed while
+/// waiting for it: they aren't sent late in a burst once the connection is
+/// back, which would make an outage look shorter than it was. None: far longer
+/// than an echo can take (the PC slept), so the rest can't be measured.
+fn slots_taken(k: usize, planned: usize, answered: bool, waited: Duration) -> Option<usize> {
+    if waited > Duration::from_secs(5) {
         return None;
     }
     if answered {
         return Some(1);
     }
-    let passed = (late.as_millis() as u64 / INTERVAL_MS).max(1) as usize;
+    let passed = (waited.as_millis() as u64 / INTERVAL_MS).max(1) as usize;
     Some(passed.min(planned - k))
 }
 
@@ -1223,6 +1224,7 @@ fn run(
             };
             let mut k = 0;
             let mut held = 0;
+            let mut ended = t0;
             while k < planned {
                 // Both targets on the same schedule; never more than one echo in flight per target.
                 let due = t0 + Duration::from_millis(k as u64 * INTERVAL_MS);
@@ -1236,7 +1238,8 @@ fn run(
                     return;
                 }
                 let rtt = send_echo(&handle, ip, &mut reply);
-                let Some(slots) = slots_taken(k, planned, rtt.is_some(), t0.elapsed()) else {
+                let now = Instant::now();
+                let Some(slots) = slots_taken(k, planned, rtt.is_some(), now - due.max(ended)) else {
                     lock(&s).error = Some(INTERRUPTED.into());
                     // The other target and the traffic reading stop too.
                     c.store(true, Ordering::SeqCst);
@@ -1251,6 +1254,7 @@ fn run(
                     }
                 }
                 k += slots;
+                ended = now;
                 rp();
             }
         }));
@@ -1356,12 +1360,28 @@ mod tests {
     #[test]
     fn a_lost_echo_takes_the_time_it_waited() {
         let ms = Duration::from_millis;
-        assert_eq!(slots_taken(4, 120, true, ms(2020)), Some(1));
-        assert_eq!(slots_taken(4, 120, false, ms(2003)), Some(1), "failed at once");
-        assert_eq!(slots_taken(4, 120, false, ms(3010)), Some(2));
-        assert_eq!(slots_taken(119, 120, false, ms(60_510)), Some(1), "never past the end");
+        assert_eq!(slots_taken(4, 120, true, ms(20)), Some(1));
+        assert_eq!(slots_taken(4, 120, true, ms(950)), Some(1), "a slow reply isn't sleep");
+        assert_eq!(slots_taken(4, 120, false, ms(3)), Some(1), "failed at once");
+        assert_eq!(slots_taken(4, 120, false, ms(1010)), Some(2));
+        assert_eq!(slots_taken(119, 120, false, ms(1010)), Some(1), "never past the end");
         assert_eq!(slots_taken(4, 120, false, ms(600_000)), None);
         assert_eq!(slots_taken(4, 120, true, ms(600_000)), None);
+    }
+
+    /// Replies slower than the schedule put every echo further behind it: a
+    /// satellite line isn't a PC that slept.
+    #[test]
+    fn a_line_slower_than_the_schedule_is_measured_to_the_end() {
+        let (mut now, mut ended) = (0u64, 0u64);
+        for k in 0..120 {
+            let due = k as u64 * INTERVAL_MS;
+            now = now.max(due) + 700;
+            let waited = Duration::from_millis(now - due.max(ended));
+            assert_eq!(slots_taken(k, 120, true, waited), Some(1), "echo {k}");
+            ended = now;
+        }
+        assert!(now > 120 * INTERVAL_MS + 5000, "far behind the schedule by then");
     }
 
     #[test]
@@ -1443,8 +1463,7 @@ mod tests {
         let (mut k, mut held, mut out) = (0, 0, Vec::new());
         while k < planned {
             if lost(k) {
-                let waited = Duration::from_millis(k as u64 * INTERVAL_MS + 1005);
-                let slots = slots_taken(k, planned, false, waited).unwrap();
+                let slots = slots_taken(k, planned, false, Duration::from_millis(1005)).unwrap();
                 out.extend(vec![None; lost_echoes(&mut held, slots)]);
                 k += slots;
             } else {

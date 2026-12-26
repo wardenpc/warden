@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1 - 2026-12-22
+## 0.9.1 - 2026-12-26
 
 ### Added
 - **Check for updates** in Settings > About. It asks GitHub for the newest version only when you press it,
@@ -46,7 +46,7 @@
 - **The graphics driver guide has newer numbers for Reflex, Anti-Lag 2 and XeLL,** and says they can cost
   some smoothness.
 - **A frame cap number for more monitors.** Diagnostics suggests a cap for variable refresh when your main
-  monitor runs at 120 Hz or more (before: only 360 to 500 Hz). About 138 FPS at 144 Hz.
+  monitor runs at 120 to 500 Hz (before: only 360 to 500 Hz). About 138 FPS at 144 Hz.
 - **A finished "Test a change" keeps its result.** With one of its runs deleted, showing the comparison again
   no longer replaces it.
 - **A failed export keeps the older file** with the same name, for example when the disk is full.
@@ -57,9 +57,9 @@
 - **Undo never overwrites a choice you made later.** Removing a graphics preference or undoing any other
   setting leaves a value that was changed after Warden's change, and says so. A graphics preference set
   again after you picked another one in Windows goes back to the one you picked.
-- **Stock undoes every setting on the Tweaks page that Warden changed.** It no longer skips a setting that
-  can't be read or isn't offered any more, and one that was changed since no longer stops the switch
-  halfway. If you refuse Windows' permission prompt, you're asked once, not once per setting.
+- **Stock undoes every setting on the Tweaks page that Warden changed,** except retired ones from older
+  versions, which have their own Revert button. It no longer skips a setting that can't be read or isn't
+  offered any more, and one that was changed since no longer stops the switch halfway. If you refuse Windows' permission prompt, you're asked once, not once per setting.
 - **"Revert everything" leaves game priorities it can't tell from your own.** They stay listed for you to
   decide.
 - **Competitive no longer changes Energy-Efficient Ethernet.** Turning it off only helps when the wired link
@@ -158,7 +158,8 @@
 - Profiles: a setting that is still on, but on another network adapter or in another power plan, is no
   longer called changed outside Warden. It's also set on the adapter in use; for a power plan, Warden says
   which plan has it.
-- Profiles can be applied once the hardware has been read. Before that, settings could be left out.
+- Profiles can be applied once the hardware has been read. Before that, settings could be left out. If it can't
+  be read, processor limits stay as they are, because on a laptop they can be deliberate.
 - Uninstalling with "delete saved data" keeps Warden's backups while Warden is making a change in another
   account on the PC, and says so.
 - Profiles: a switch that was cut short is pointed out, with how to go back. A setting that can't be
@@ -186,6 +187,8 @@
   and Widgets in Debloat no longer on Windows 10, where Microsoft doesn't document the policy.
 
 ### Fixed: network
+- **Flush DNS cache works without starting Warden as administrator.** Newer Windows versions only let an
+  administrator do it, so the button failed for everyone else. Now Windows asks for permission when it's needed.
 - Switching to Comodo Secure DNS left the IPv6 servers of an earlier choice in use, and Restore then
   left your DNS as it was. Undoing DNS now also keeps the original servers saved until they are really
   back, even when one adapter fails.
@@ -303,6 +306,9 @@
   processors of the 13th and 14th Gen are no longer told they need the microcode fix.
 - When Windows started in legacy mode, Warden points to the start-up key instead of a Windows menu that
   may not be there.
+- Memory profiles: on a Ryzen 7000 processor, install a BIOS from late 2023 or newer before turning on EXPO,
+  because the updates address possible damage to the processor. Also new: what Intel says about XMP and its
+  warranty, and ASUS's advice to install the latest BIOS first with a Ryzen 7 9800X3D on its 800-series boards.
 
 ### Fixed: gaming and display
 - Overview, Diagnostics and Gaming setup read your displays again when you open or refresh them, so a
@@ -363,6 +369,8 @@
   daylight saving change.
 
 ### Fixed: window, texts and setup
+- Messages from Windows' own tools can be read in languages with letters outside English, such as Czech. Those
+  letters were shown as placeholders.
 - Setup protects its installation log from other programs, and a problem with the log no longer stops the
   installation.
 - On small screens, or with high display scaling (such as 125% to 175% on 1080p), Warden's window no

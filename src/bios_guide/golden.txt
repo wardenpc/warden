@@ -18,11 +18,13 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -41,6 +43,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support | https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf p. 12
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -50,6 +53,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -68,6 +72,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -117,11 +122,13 @@ board: Msi MAG X870 TOMAHAWK WIFI | Clear CMOS button on the back panel (manual 
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -140,6 +147,7 @@ board: Msi MAG X870 TOMAHAWK WIFI | Clear CMOS button on the back panel (manual 
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi Advanced > PCIe Sub-system Settings > Re-Size BAR Support | https://download-2.msi.com/archive/mnu_exe/mb/AMDAM5800BIOS_English.pdf p. 29
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability.
@@ -149,6 +157,7 @@ board: Msi MAG X870 TOMAHAWK WIFI | Clear CMOS button on the back panel (manual 
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -167,6 +176,7 @@ board: Msi MAG X870 TOMAHAWK WIFI | Clear CMOS button on the back panel (manual 
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -225,11 +235,13 @@ board: Asus TUF GAMING X870-PLUS WIFI | Clear CMOS header: with the PC off and u
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -248,6 +260,7 @@ board: Asus TUF GAMING X870-PLUS WIFI | Clear CMOS header: with the PC off and u
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf p. 50
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability.
@@ -257,6 +270,7 @@ board: Asus TUF GAMING X870-PLUS WIFI | Clear CMOS header: with the PC off and u
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -275,6 +289,7 @@ board: Asus TUF GAMING X870-PLUS WIFI | Clear CMOS header: with the PC off and u
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -345,11 +360,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -368,6 +385,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf p. 50
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Warden has measurements only for the Ryzen 7 9800X3D. If you try it, test stability.
@@ -377,6 +395,7 @@ board: none
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -395,6 +414,7 @@ board: none
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -444,11 +464,13 @@ board: Asus ROG STRIX B850-F GAMING WIFI | Clear CMOS button on the back panel (
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -467,6 +489,7 @@ board: Asus ROG STRIX B850-F GAMING WIFI | Clear CMOS button on the back panel (
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25269_AMD_800_Series_BIOS_manual_EM_WEB.pdf p. 50
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability.
@@ -476,6 +499,7 @@ board: Asus ROG STRIX B850-F GAMING WIFI | Clear CMOS button on the back panel (
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -494,6 +518,7 @@ board: Asus ROG STRIX B850-F GAMING WIFI | Clear CMOS button on the back panel (
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -543,11 +568,13 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -566,6 +593,7 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Gigabyte Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 14-15
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability.
@@ -575,6 +603,7 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -593,6 +622,7 @@ board: Gigabyte X870 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -650,11 +680,13 @@ board: Gigabyte B650 AORUS ELITE AX | CLR_CMOS jumper: with the PC off and unplu
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -673,6 +705,7 @@ board: Gigabyte B650 AORUS ELITE AX | CLR_CMOS jumper: with the PC off and unplu
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Gigabyte Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support | https://download.gigabyte.com/FileList/Manual/mb_manual_amd600series-bios_e_261019.pdf p. 14-15
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -682,6 +715,7 @@ board: Gigabyte B650 AORUS ELITE AX | CLR_CMOS jumper: with the PC off and unplu
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -700,6 +734,7 @@ board: Gigabyte B650 AORUS ELITE AX | CLR_CMOS jumper: with the PC off and unplu
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -748,11 +783,13 @@ board: Asrock B650M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -771,6 +808,7 @@ board: Asrock B650M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asrock Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support | https://download.asrock.com/Manual/Software/AMD%20B650/Software_BIOS%20Setup%20Guide_English.pdf p. 42
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Keep: ASRock said in 2025 that the power and current limits its BIOS used with Precision Boost Overdrive may have been too high for Ryzen 9000 processors, after reports of failed processors, and it lowered limits in a BIOS update. Install the newest BIOS from ASRock's support page for your exact board first; otherwise leave Precision Boost Overdrive off.
@@ -780,6 +818,7 @@ board: Asrock B650M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -797,6 +836,7 @@ board: Asrock B650M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -845,11 +885,13 @@ board: Asrock X870 Steel Legend WiFi | CLRCMOS1 jumper: with the PC off and unpl
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -868,6 +910,7 @@ board: Asrock X870 Steel Legend WiFi | CLRCMOS1 jumper: with the PC off and unpl
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asrock Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support | https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf p. PDF 44, printed 40
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Keep: ASRock said in 2025 that the power and current limits its BIOS used with Precision Boost Overdrive may have been too high for Ryzen 9000 processors, after reports of failed processors, and it lowered limits in a BIOS update. Install the newest BIOS from ASRock's support page for your exact board first; otherwise leave Precision Boost Overdrive off.
@@ -877,6 +920,7 @@ board: Asrock X870 Steel Legend WiFi | CLRCMOS1 jumper: with the PC off and unpl
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -894,6 +938,7 @@ board: Asrock X870 Steel Legend WiFi | CLRCMOS1 jumper: with the PC off and unpl
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -954,11 +999,13 @@ board: Msi MAG B550 TOMAHAWK | JBAT1 jumper: switch off and unplug the PC, short
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -977,6 +1024,7 @@ board: Msi MAG B550 TOMAHAWK | JBAT1 jumper: switch off and unplug the PC, short
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support (CSM: SETTINGS > Advanced > Windows OS Configuration > BIOS UEFI/CSM Mode, p.15) | https://download-2.msi.com/archive/mnu_exe/mb/AMDX570BIOS.pdf p. 11
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Keep: AMD launched the Ryzen 7 5800X3D without overclocking or Precision Boost Overdrive support (ComputerBase), so your board may not offer it for this processor. Leave it as it is.
@@ -986,6 +1034,7 @@ board: Msi MAG B550 TOMAHAWK | JBAT1 jumper: switch off and unplug the PC, short
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1004,6 +1053,7 @@ board: Msi MAG B550 TOMAHAWK | JBAT1 jumper: switch off and unplug the PC, short
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1043,11 +1093,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1066,6 +1118,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Biostar Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support. CSM: Advanced > CSM Configuration > CSM Support (p.23) | https://www.biostar.com.tw/upload/Manual/AMD%20B650_Standard_BIOS%20manual.pdf p. 20
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -1075,6 +1128,7 @@ board: none
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1092,6 +1146,7 @@ board: none
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1139,11 +1194,13 @@ board: Asus ROG STRIX Z790-E GAMING WIFI | Clear CMOS button on the back panel, 
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1162,6 +1219,7 @@ board: Asus ROG STRIX Z790-E GAMING WIFI | Clear CMOS button on the back panel, 
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (shown when Above 4G is Enabled; EZ Mode also has a ReSize BAR button) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_INTEL_700_Series_BIOS_EM_WEB_EN.pdf p. 65, 10
 - intel_default (Intel Default Settings profile) [Recommended]
   status: Suggested: Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability. ASUS BIOS versions from August 2024 apply Intel Default Settings by default; check that your BIOS is at least that recent.
@@ -1215,11 +1273,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1238,6 +1298,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi Advanced > PCIe Sub-system Settings > Re-Size BAR Support | https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf p. 29-30
 - power_limits (Processor power limits (PL1 and PL2)) [Leave as it is]
   status: Keep: Warden can't read the limits from Windows. If you or a tool changed them, setting them back to Auto is the safe choice.
@@ -1305,11 +1366,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1328,6 +1391,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (shown when Above 4G is Enabled; EZ Mode also has a ReSize BAR button) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_INTEL_700_Series_BIOS_EM_WEB_EN.pdf p. 65, 10
 - power_limits (Processor power limits (PL1 and PL2)) [Leave as it is]
   status: Keep: Warden can't read the limits from Windows. If you or a tool changed them, setting them back to Auto is the safe choice.
@@ -1370,11 +1434,13 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1393,6 +1459,7 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Gigabyte Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support | https://download.gigabyte.com/FileList/Manual/mb_manual_amd800-bios_e_20260512.pdf p. 14-15
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Your Ryzen 9000 processor supports it. Warden's measurements are for the Ryzen 7 9800X3D; the gain on yours may differ. If you try it, test stability.
@@ -1402,6 +1469,7 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1420,6 +1488,7 @@ board: Gigabyte B850 AORUS ELITE WIFI7 | CLR_CMOS jumper: with the PC off and un
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1468,11 +1537,13 @@ board: Asrock B850M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1491,6 +1562,7 @@ board: Asrock B850M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asrock Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support | https://download.asrock.com/Manual/Software/AMD%20B850/Software_BIOS%20Setup%20Guide_English.pdf p. PDF 44, printed 40
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Keep: ASRock said in 2025 that the power and current limits its BIOS used with Precision Boost Overdrive may have been too high for Ryzen 9000 processors, after reports of failed processors, and it lowered limits in a BIOS update. Install the newest BIOS from ASRock's support page for your exact board first; otherwise leave Precision Boost Overdrive off.
@@ -1500,6 +1572,7 @@ board: Asrock B850M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1517,6 +1590,7 @@ board: Asrock B850M Pro RS | CLRCMOS1 jumper: with the PC off and unplugged, sho
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1577,11 +1651,13 @@ board: Asus ROG STRIX X870E-E GAMING WIFI | CLR_CMOS button on the back panel, w
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1600,15 +1676,17 @@ board: Asus ROG STRIX X870E-E GAMING WIFI | CLR_CMOS button on the back panel, w
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled; the ReSize BAR button on the top bar does both) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf p. 46, 10, 100
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
-  status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
+  status: Keep: In January 2026, after reports of failed Ryzen 7 9800X3D processors, ASUS said it was reviewing them with AMD and advised owners of its 800-series boards to install the latest BIOS. Do that first; otherwise leave Precision Boost Overdrive off.
   what: Lets the processor boost higher and use more power than AMD's stock limits, within what the board and cooler allow.
   benefit: About 2-4% in CPU-bound games on the Ryzen 7 9800X3D with +200 MHz (Tom's Hardware, TechPowerUp). Less on other X3D processors: PCGH measured little gain in games on the Ryzen 9 7950X3D.
   risks: About 20 W more and higher temperatures. Not every processor is stable with it; crashes or errors under load mean it should be turned off. AMD counts it as overclocking and says that voids its product warranty, even when an AMD feature turns it on.
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1620,13 +1698,14 @@ board: Asus ROG STRIX X870E-E GAMING WIFI | CLR_CMOS button on the back panel, w
   source: https://heise.de/-10422783
   nav: Asus Ai Tweaker > Precision Boost Overdrive > Precision Boost Overdrive, then CPU Boost Clock Override and Max CPU Boost Clock Override(+) (also under Advanced > AMD Overclocking) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/E25598_ROG_STRIX_X870E_Series_BIOS_Manual_EM_WEB.pdf p. 25-26, 83-84
 - curve_optimizer (Curve Optimizer) [Advanced]
-  status: Unknown: Every processor tolerates a different offset, so only your own stability testing can tell. Leave it at 0 unless you will test.
+  status: Keep: In January 2026, after reports of failed Ryzen 7 9800X3D processors, ASUS said it was reviewing them with AMD and advised owners of its 800-series boards to install the latest BIOS. Do that first; otherwise leave Curve Optimizer off.
   what: Lowers the voltage the processor uses at each clock, which lets it boost higher or run cooler.
   benefit: Lower temperatures and sometimes higher boost. Reviewers used -10 to -20 on all cores.
   risks: Too large an offset causes crashes, often only at light load or idle. Stability must be tested over hours with tools such as OCCT or CoreCycler. AMD counts it as overclocking and says that voids its product warranty, even when an AMD feature turns it on.
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1687,11 +1766,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1710,6 +1791,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Nzxt Advanced > PCI Configuration: Above 4G Decoding, then Re-Size BAR Support (NZXT lists both as on by default) | https://support.nzxt.com/hc/en-us/articles/24745516726555 p. web article: N7 B650E UEFI/BIOS Guide, Advanced Settings
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -1719,6 +1801,7 @@ board: none
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1736,6 +1819,7 @@ board: none
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1783,11 +1867,13 @@ board: Asus ROG STRIX B550-F GAMING WIFI II | CLRTC header: with the PC off and 
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1805,6 +1891,7 @@ board: Asus ROG STRIX B550-F GAMING WIFI II | CLRTC header: with the PC off and 
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings > Above 4G Decoding (this ROG STRIX B550-XE manual has no Re-Size BAR item; a later BIOS may add it). CSM: Boot > CSM > Launch CSM (p.56) | https://dlcdnets.asus.com/pub/ASUS/mb/SocketAM4/ROG_STRIX_B550-XE_GAMING_WIFI/E17678_ROG_STRIX_B550-XE_GAMING_WIFI_BIOS_EM_WEB.pdf p. 33
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Keep: AMD launched the Ryzen 7 5800X3D without overclocking or Precision Boost Overdrive support (ComputerBase), so your board may not offer it for this processor. Leave it as it is.
@@ -1814,6 +1901,7 @@ board: Asus ROG STRIX B550-F GAMING WIFI II | CLRTC header: with the PC off and 
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1832,6 +1920,7 @@ board: Asus ROG STRIX B550-F GAMING WIFI II | CLRTC header: with the PC off and 
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1870,11 +1959,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1893,6 +1984,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Gigabyte Peripherals > Above 4G Decoding (this manual has no Re-Size BAR item; a later BIOS may add it). CSM: BIOS > CSM Support (p.30) | https://download.gigabyte.com/FileList/Manual/mb_manual_b450-aorus-elite-v2_e_230221.pdf p. 32
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Unknown: Warden has measurements only for the Ryzen 7 9800X3D. If you try it, test stability.
@@ -1902,6 +1994,7 @@ board: none
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -1919,6 +2012,7 @@ board: none
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -1957,11 +2051,13 @@ board: Asus ROG STRIX Z790-E GAMING WIFI | Clear CMOS button on the back panel, 
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -1980,6 +2076,7 @@ board: Asus ROG STRIX Z790-E GAMING WIFI | Clear CMOS button on the back panel, 
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (shown when Above 4G is Enabled; EZ Mode also has a ReSize BAR button) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_INTEL_700_Series_BIOS_EM_WEB_EN.pdf p. 65, 10
 - intel_default (Intel Default Settings profile) [Recommended]
   status: Suggested: Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability. ASUS BIOS versions from August 2024 apply Intel Default Settings by default; check that your BIOS is at least that recent.
@@ -2044,11 +2141,13 @@ board: Msi MAG Z890 TOMAHAWK WIFI | Clear CMOS button on the back panel: with th
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2067,6 +2166,7 @@ board: Msi MAG Z890 TOMAHAWK WIFI | Clear CMOS button on the back panel: with th
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi Advanced > PCIe Sub-system Settings > Re-Size BAR Support | https://download-2.msi.com/archive/mnu_exe/mb/Intel800BIOS_English.pdf p. 29-30
 - power_limits (Processor power limits (PL1 and PL2)) [Leave as it is]
   status: Keep: Warden can't read the limits from Windows. If you or a tool changed them, setting them back to Auto is the safe choice.
@@ -2134,11 +2234,13 @@ board: Msi MAG B760 TOMAHAWK WIFI | JBAT1 jumper: switch the PC off, short the p
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2157,6 +2259,7 @@ board: Msi MAG B760 TOMAHAWK WIFI | JBAT1 jumper: switch the PC off, short the p
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support | https://download.msi.com/archive/mnu_exe/mb/Intel700BIOS.pdf p. 13-14
 - intel_default (Intel Default Settings profile) [Recommended]
   status: Suggested: Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability.
@@ -2210,11 +2313,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2232,6 +2337,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - power_limits (Processor power limits (PL1 and PL2)) [Leave as it is]
   status: Keep: Warden can't read the limits from Windows. If you or a tool changed them, setting them back to Auto is the safe choice.
   what: PL1 is the power the processor may draw for long periods, PL2 the higher short-term limit. Boards often ship with limits above Intel's own values.
@@ -2272,11 +2378,13 @@ board: Asrock Z790 Pro RS | CLRMOS1 jumper: with the PC off and unplugged, short
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2295,6 +2403,7 @@ board: Asrock Z790 Pro RS | CLRMOS1 jumper: with the PC off and unplugged, short
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asrock Advanced > Chipset Configuration: Above 4G Decoding, then C.A.M. (Clever Access Memory, ASRock's name for Resizable BAR) | https://download.asrock.com/Manual/Software/Intel%20Z790/Software_BIOS%20Setup%20Guide_English.pdf p. PDF 65, printed 61
 - power_limits (Processor power limits (PL1 and PL2)) [Leave as it is]
   status: Keep: Warden can't read the limits from Windows. If you or a tool changed them, setting them back to Auto is the safe choice.
@@ -2337,11 +2446,13 @@ board: Gigabyte B760M DS3H (AX and DDR4 variants) | CLR_CMOS jumper: with the PC
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2360,6 +2471,7 @@ board: Gigabyte B760M DS3H (AX and DDR4 variants) | CLR_CMOS jumper: with the PC
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Gigabyte Settings > IO Ports: Above 4G Decoding, then Re-Size BAR Support | https://download.gigabyte.com/FileList/Manual/mb_manual_intel700series-bios_e.pdf p. 18-19
 - intel_default (Intel Default Settings profile) [Recommended]
   status: Suggested: Intel says its 13th and 14th Gen stability problem doesn't affect Core i3 processors or Core i5 models without a K, but it asks owners of all 13th and 14th Gen desktop processors to use the Intel Default Settings profile.
@@ -2413,11 +2525,13 @@ board: Gigabyte Z890 UD | CLR_CMOS jumper: with the PC off and unplugged, short 
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2436,6 +2550,7 @@ board: Gigabyte Z890 UD | CLR_CMOS jumper: with the PC off and unplugged, short 
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Gigabyte Settings > IO Ports > Re-Size BAR Support | https://download.gigabyte.com/FileList/Manual/mb_manual_intel800-bios_e_v2.pdf p. 19-20
 - power_limits (Processor power limits (PL1 and PL2)) [Leave as it is]
   status: Keep: Warden can't read the limits from Windows. If you or a tool changed them, setting them back to Auto is the safe choice.
@@ -2478,11 +2593,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2500,6 +2617,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - intel_default (Intel Default Settings profile) [Recommended]
   status: Suggested: Intel asks 13th and 14th Gen owners to use the Intel Default Settings profile and a BIOS with microcode 0x12F or later, for stability.
   what: Sets power and current limits to Intel's own values instead of the board maker's higher ones.
@@ -2552,11 +2670,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2574,6 +2694,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -2604,11 +2725,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2626,6 +2749,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -2656,11 +2780,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2678,6 +2804,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -2708,11 +2835,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2730,6 +2859,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -2760,11 +2890,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2782,6 +2914,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - keep_security (Secure Boot, TPM, virtualization and IOMMU) [Leave as it is]
   status: AlreadySet: Secure Boot is on.
   what: Security features of the firmware and processor.
@@ -2812,11 +2945,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2834,6 +2969,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - intel_apo (Intel Application Optimization (APO)) [Optional]
   status: Unknown: Your processor is on Intel's list for Application Optimization. It works once Intel's Dynamic Tuning Technology driver from your board or PC maker is installed: Device Manager > System devices then shows Intel Innovation Platform Framework. Only games on Intel's list benefit.
   what: An Intel feature in the Dynamic Tuning Technology driver that schedules the threads of supported games across the performance and efficient cores. Intel says it changes no clocks or overclocking settings.
@@ -2875,11 +3011,13 @@ board: none
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2897,6 +3035,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
 - intel_apo (Intel Application Optimization (APO)) [Optional]
   status: Unknown: Your processor is on Intel's list for Application Optimization. It works once Intel's Dynamic Tuning Technology driver from your board or PC maker is installed: Device Manager > System devices then shows Intel Innovation Platform Framework. Only games on Intel's list benefit.
   what: An Intel feature in the Dynamic Tuning Technology driver that schedules the threads of supported games across the performance and efficient cores. Intel says it changes no clocks or overclocking settings.
@@ -2938,11 +3077,13 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -2961,6 +3102,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support | https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf p. 12
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -2970,6 +3112,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -2988,6 +3131,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -3037,11 +3181,13 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -3060,6 +3206,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support | https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf p. 12
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -3069,6 +3216,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -3087,6 +3235,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -3162,11 +3311,13 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   status: Suggested: Your memory runs at 4800 MT/s; the modules indicate 6000 MT/s. Turning on the profile runs them at the speed they're sold for.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -3185,6 +3336,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Msi SETTINGS > Advanced > PCIe/PCI Sub-system Settings: Above 4G memory/Crypto Currency mining, then Re-Size BAR Support | https://download.msi.com/archive/mnu_exe/mb/AMDAM5BIOS.pdf p. 12
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -3194,6 +3346,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -3212,6 +3365,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -3261,11 +3415,13 @@ board: none
   status: Unknown: Your memory runs at 4800 MT/s. Warden couldn't tell its rated speed; the box or the part number on the module shows it.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -3284,6 +3440,7 @@ board: none
   source: https://www.nvidia.com/en-gb/geforce/news/geforce-rtx-30-series-resizable-bar-support/
   source: https://www.intel.com/content/www/us/en/support/articles/000091128/graphics.html
   source: https://techpowerup.com/review/amd-radeon-sam-smart-access-memory-performance
+  source: https://www.club386.com/resizable-bar-on-or-off/
   nav: Asus Advanced > PCI Subsystem Settings: Above 4G Decoding, then Re-Size BAR Support (Boot > CSM must be Disabled) | https://dlcdnets.asus.com/pub/ASUS/mb/13MANUAL/PRIME_PROART_TUF_GAMING_AMD_AM5_Series_BIOS_EM_WEB_EN.pdf p. 50
 - pbo (Precision Boost Overdrive (boost override)) [Optional]
   status: Suggested: Reviewers measured about 2-4% more in CPU-bound games on your processor (Ryzen 7 9800X3D) at about 20 W more power.
@@ -3293,6 +3450,7 @@ board: none
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -3311,6 +3469,7 @@ board: none
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -3360,11 +3519,13 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -3379,6 +3540,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -3397,6 +3559,7 @@ board: Msi PRO B650M-A | JBAT1 jumper: switch off and unplug the PC, short the t
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/
@@ -3446,11 +3609,13 @@ board: Msi B450 TOMAHAWK MAX | JBAT1 jumper: switch off and unplug the PC, short
   status: AlreadySet: Your memory already runs at 6000 MT/s, its rated 6000 MT/s.
   what: Memory kits sold above the standard speed store a tested profile. Without it, the memory runs at the slower standard speed.
   benefit: Runs the memory at its rated speed, which helps frame rates in processor-heavy games. ComputerBase measured about 4% more on a Ryzen 9 9950X going from DDR5-5600 to DDR5-6000 (720p, so the processor was the limit). X3D processors usually gain less, though single games can gain more (PCGH: up to about 14% on a Ryzen 7 9850X3D from DDR5-4800). DDR5-6000 is the usual choice for Ryzen 7000 and 9000.
-  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on.
+  risks: The first start after turning it on can take a minute or more while the memory trains; that's normal. If the PC becomes unstable, turn the profile off again or update the BIOS. On an AMD processor, a profile above the processor's official memory speed is overclocking. AMD says that voids its product warranty, even when an AMD feature such as EXPO turns it on. Intel says XMP beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a BIOS from late 2023 or newer first. ASUS says its updates address possible damage to these processors and cap the SoC voltage at 1.3 V, following AMD's guidance.
   start: Turn on the first profile (EXPO I or XMP 1). Leave the other memory and fabric settings on Auto.
   leave: Keep it off if the PC is unstable with it, or if the kit isn't sold with a higher speed.
   check: Warden compares the running speed with the modules' rating on this page and on Diagnostics.
   source: https://www.amd.com/en/legal/claims/gaming-details.html
+  source: https://www.intel.com/content/www/us/en/gaming/extreme-memory-profile-xmp.html
+  source: https://www.asus.com/global/support/faq/1050307/
   source: https://www.lttlabs.com/articles/2026/09/04/amd-expo-ultra-low-latency-memory
   source: https://www.computerbase.de/2024-08/ryzen-9-9950x-ryzen-9-9900x-gaming-performance/3/
   source: https://www.pcgameshardware.de/Ryzen-7-9850X3D-CPU-281833/Specials/RAM-DDR5-4800-6000-Skalierung-Benchmark-Test-1492873/
@@ -3465,6 +3630,7 @@ board: Msi B450 TOMAHAWK MAX | JBAT1 jumper: switch off and unplug the PC, short
   start: Enabled, boost override +200 MHz, everything else on Auto.
   leave: Keep it off on small-form-factor PCs or weak coolers, or if you value quiet and efficiency.
   check: Indirect: higher clocks under load in Warden's Monitoring page or a tool like HWiNFO.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://techpowerup.com/review/amd-ryzen-7-9800x3d/26.html
   source: https://tomshardware.com/pc-components/cpus/amd-ryzen-7-9850x3d-pbo-overclock-testing
@@ -3482,6 +3648,7 @@ board: Msi B450 TOMAHAWK MAX | JBAT1 jumper: switch off and unplug the PC, short
   start: All cores, negative, -10. Test before going further.
   leave: Leave it at 0 unless you will test stability yourself.
   check: Not readable from Windows; stability under your own testing is the check.
+  source: https://press.asus.com/news/statements/official-asus-statement-on-recent-asus-amd-800-series-motherboard-and-amd-ryzen-9800-x3-d-concerns/
   source: https://www.amd.com/en/legal/claims/gaming-details.html
   source: https://www.pcgameshardware.de/Ryzen-7-9800X3D-CPU-280948/News/RAM-OC-und-Boost-Override-im-Test-1469287/
   source: https://www.computerbase.de/2023-01/amd-ryzen-7000x3d-oc-pbo-cuver-optimizer/

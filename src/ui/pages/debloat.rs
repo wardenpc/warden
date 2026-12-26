@@ -221,11 +221,14 @@ impl WardenApp {
                     }
                     // A Windows restore point first, as for profile switches.
                     // Warden's own record is what Restore uses; this is extra.
-                    let rp = match crate::elevated::create_restore_point(&format!("before debloat {name}")) {
-                        Ok(_) => "A restore point was requested first.",
-                        Err(_) => "No restore point could be made; Warden's own record restores it.",
-                    };
-                    let r = crate::elevated::apply_tweak(id);
+                    // One batch: a refused Windows prompt isn't asked again.
+                    let (rp, r) = crate::elevated::batch(|| {
+                        let rp = match crate::elevated::create_restore_point(&format!("before debloat {name}")) {
+                            Ok(_) => "A restore point was requested first.",
+                            Err(_) => "No restore point could be made; Warden's own record restores it.",
+                        };
+                        (rp, crate::elevated::apply_tweak(id))
+                    });
                     match (r, crate::tweaks::status(id)) {
                         (Err(e), _) => (false, format!("{name}: {e}")),
                         (Ok(()), crate::tweaks::Status::Applied) => {

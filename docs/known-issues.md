@@ -33,7 +33,7 @@ or [SUPPORT.md](../SUPPORT.md).
 
 - **A Windows or driver update undid a change.** Updates sometimes put
   settings back. From 0.9.0, Diagnostics lists tweaks and Debloat settings
-  that are no longer in place, with Re-apply or Forget. It doesn't check DNS,
+  that are no longer in place, with Forget and, for tweaks, Re-apply. It doesn't check DNS,
   startup apps, game priorities or graphics preferences.
 - **No restore point was made.** Windows makes at most one restore point in 24
   hours this way and skips the new one without an error. See

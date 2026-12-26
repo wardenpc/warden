@@ -173,6 +173,21 @@ pub fn restore_dns() -> Result<(), String> {
     call(Request::RestoreDns).map(drop)
 }
 
+/// Empty Windows' DNS cache. Newer Windows versions only let an administrator
+/// do it (GitHub issue 4), older ones anyone: the helper is asked only when
+/// it fails here, so there is no prompt where none is needed. The first reason
+/// stays in the message, in case permission wasn't the problem.
+pub fn flush_dns() -> Result<(), String> {
+    flush_dns_with(here(), crate::tweaks::flush_dns)
+}
+
+fn flush_dns_with(here: bool, flush: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    match flush() {
+        Err(first) if !here => call(Request::FlushDnsCache).map(drop).map_err(|e| format!("{e} ({first})")),
+        r => r,
+    }
+}
+
 /// The chosen program's header is checked here (the helper is never given a
 /// path); the helper gets only its file name.
 pub fn set_game_priority_for_file(path: &std::path::Path, prio: GamePriority) -> Result<(), String> {
@@ -387,6 +402,21 @@ mod tests {
         let dns = crate::legacy::LegacyOp::DnsToAutomatic { guid: "{00000000-0000-0000-0000-0000000000AB}".into() };
         assert!(legacy_restore(dns.clone()).is_err(), "not run here");
         assert_eq!(sent(), vec![Request::LegacyRestore { op: dns }]);
+    }
+
+    /// GitHub issue 4: flushing the DNS cache failed for everyone who starts
+    /// Warden normally on a newer Windows version.
+    #[test]
+    fn a_refused_dns_flush_asks_the_helper() {
+        sent();
+        let refused = || Err("ipconfig failed: The requested operation requires elevation.".to_string());
+        let e = flush_dns_with(false, refused).unwrap_err(); // tests have no helper
+        assert!(e.contains("requires elevation"), "{e}");
+        assert_eq!(sent(), vec![Request::FlushDnsCache]);
+        // Allowed: no prompt. Already an administrator: no helper, and the reason is shown.
+        flush_dns_with(false, || Ok(())).unwrap();
+        assert!(flush_dns_with(true, refused).unwrap_err().contains("requires elevation"));
+        assert!(sent().is_empty());
     }
 
     #[test]

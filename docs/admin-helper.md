@@ -25,8 +25,10 @@ settings landed in the wrong account.
   A2-04), or when the user presses "End admin permission" in the
   sidebar (shown, with "Admin permission active", while it runs).
 - **Per-user changes never go to the helper**: HKCU tweaks (Game Mode, Game DVR, windowed games), per-app
-  graphics preferences, the user's own startup entries, display modes, flushing the DNS cache. They run in
+  graphics preferences, the user's own startup entries, display modes. They run in
   the window's own account, as they always should have.
+- **Flushing the DNS cache** is tried in the window first. Newer Windows versions only let an administrator do
+  it; when Windows refuses, the helper does it with one fixed command.
 - Started as administrator anyway (right-click, or by the installer and uninstaller options), Warden runs
   every change in its own process as before, and the sidebar says it doesn't need to be.
 
@@ -55,11 +57,12 @@ request.** What such a program gains is bounded to:
 > Warden is open with a session), applying or reverting Warden's own catalogue tweaks, switching DNS to one
 > of Warden's listed providers or back, adding or removing Warden's CPU priority entries (High or Above
 > normal) for a named program, disabling or re-enabling all-users startup entries Windows lists (never
-> protected ones), running the Windows checks, running a repair the helper's own check found needed, and
-> creating a restore point.
+> protected ones), emptying the DNS cache, running the Windows checks, running a repair the helper's own check
+> found needed, and creating a restore point.
 
 Every one of those is something the user could do in Warden with one click and undo from History, and
-each is recorded in History. None can run a program, write an arbitrary registry value or file, choose a
+each is recorded in History. (Emptying the DNS cache changes no setting:
+Windows fills it again by itself.) None can run a program, write an arbitrary registry value or file, choose a
 DNS server address, or touch another account's data.
 
 Windows 11's **Administrator Protection** (off by default; turned on by Microsoft's security baselines

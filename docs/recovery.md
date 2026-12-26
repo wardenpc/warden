@@ -36,7 +36,9 @@ applied it, Diagnostics lists it (0.9.0 and later). Two ways to go on:
   had saved. **Forget** in Diagnostics only stops the reminder and keeps the
   saved original.
 - **Get back the value from before Warden:** don't press Restore yet. Press
-  **Re-apply** in Diagnostics first, then **Restore** in History.
+  **Re-apply** in Diagnostics first, then **Restore** in History. Debloat
+  settings have no Re-apply: set the value from before Warden in Windows
+  yourself.
 
 ## What undo does not cover
 

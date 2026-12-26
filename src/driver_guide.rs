@@ -30,8 +30,9 @@ const IN_GAME: Entry = Entry {
           a few games on GeForce RTX cards, also shortens camera movement then, for about a tenth fewer frames.",
     evidence: "Measured by ComputerBase (August 2026) in Battlefield 6 with the graphics card at its limit: 32% less \
                delay with Reflex, 29% with Anti-Lag 2 and 15% with XeLL, at the same frame rate. In some other games \
-               the slowest frames got slower (up to 8% with Reflex, 14% with XeLL), so compare in yours. An older \
-               test of Reflex found at most about 1 ms less with the processor as the limit.",
+               the slowest frames got slower: up to 8% with Reflex and Anti-Lag 2, and up to 25% with XeLL, where the \
+               average fell 14% too. So compare in yours. An older test of Reflex found at most about 1 ms less \
+               with the processor as the limit.",
     source: "https://www.computerbase.de/artikel/grafikkarten/reflex-anti-lag-2-xell-benchmark-vergleich.98595/seite-2",
 };
 

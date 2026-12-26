@@ -114,7 +114,13 @@ pub struct History {
 }
 
 fn same_setup(a: &RunContext, b: &RunContext) -> bool {
-    let strip = |c: &RunContext| RunContext { recorded_at: 0, ..c.clone() };
+    // Runs saved before 0.9.1 don't say how the PC was powered: not a change.
+    let power = a.power_source.is_some() && b.power_source.is_some();
+    let strip = |c: &RunContext| RunContext {
+        recorded_at: 0,
+        power_source: c.power_source.clone().filter(|_| power),
+        ..c.clone()
+    };
     strip(a) == strip(b)
 }
 
@@ -146,6 +152,11 @@ pub fn history(lib: &[SessionMeta], scenario: &str) -> History {
             p.runs.push(m.id);
             p.last = time(m);
             p.fps.extend(fps);
+            // Known from this run on: later runs are compared with it, so battery
+            // and plugged-in runs don't both join a period that didn't say.
+            if let (Some(c), Some(new)) = (&mut p.context, &m.context) {
+                c.power_source = c.power_source.take().or_else(|| new.power_source.clone());
+            }
         } else {
             periods.push(Period {
                 runs: vec![m.id],
@@ -388,6 +399,21 @@ mod tests {
         lib[0].context.as_mut().unwrap().recorded_at = t + 86_400;
         assert!(own_setups(&lib, &[])[0].context.is_none());
         assert!(lib[0].context.is_some(), "the saved session keeps it");
+    }
+
+    #[test]
+    fn runs_from_before_power_was_recorded_are_the_same_setup() {
+        let on = |s: &str| RunContext { power_source: Some(s.into()), ..ctx("1.0", D).unwrap() };
+        let old = RunContext { power_source: None, ..ctx("1.0", D).unwrap() };
+        assert!(same_setup(&old, &on("Plugged in")) && same_setup(&on("Battery"), &old));
+        assert!(!same_setup(&on("Battery"), &on("Plugged in")));
+        // One that doesn't say never joins battery and plugged-in runs together.
+        let lib: Vec<SessionMeta> = [old, on("Battery"), on("Plugged in")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| run(i as u8, "CS2", 100 + i as u64 * 1000, 300.0, Some(c)))
+            .collect();
+        assert_eq!(history(&lib, "cs2").periods.len(), 2);
     }
 
     #[test]

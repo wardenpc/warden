@@ -295,10 +295,12 @@ impl WardenApp {
         let room = |i: usize| (work[i + 2] - work[i]) as f32 / scale;
         let least = crate::MIN_WINDOW_SIZE;
         let min = egui::vec2(least[0].min(room(0)).max(640.0), least[1].min(room(1)).max(420.0));
-        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min));
+        // egui multiplies these by its own zoom (Ctrl and +) as well.
+        let zoom = ctx.zoom_factor();
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min / zoom));
         if let Some((size, at)) = refit(win, work, scale) {
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size.into()));
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at.into()));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::Vec2::from(size) / zoom));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(egui::Pos2::from(at) / zoom));
         }
     }
 

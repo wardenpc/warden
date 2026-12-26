@@ -81,7 +81,7 @@ pub(super) fn evaluate(h: &Hardware<'_>) -> Vec<Finding> {
     // Intel's H610 and H810 don't support memory overclocking (Intel ARK), so
     // these boards may not offer the profile (the BIOS guide says so).
     let chipset = h.inventory.board_model.as_deref().and_then(crate::knowledge::board::chipset);
-    if matches!(chipset, Some("H610" | "H810")) {
+    if matches!(chipset, Some("H610" | "H810")) || h.inventory.board_model.as_deref().is_some_and(older_locked_board) {
         mem.iter_mut().filter(|f| f.key == "hw:mem_speed").for_each(less_certain);
     }
     out.extend(mem);
@@ -741,6 +741,18 @@ pub(crate) const LAPTOP_MEMORY_NOTE: &str =
     "On most laptops the maker or the processor sets the memory speed, and the BIOS has no EXPO or XMP profile to \
      turn on.";
 
+/// Older Intel boards whose chipset doesn't let memory run above the
+/// processor's own speed, so a faster kit there may already run as fast as it
+/// can. Only lowers the finding; nothing says so to the user.
+fn older_locked_board(model: &str) -> bool {
+    const LOCKED: [&str; 13] =
+        ["H110", "B150", "H170", "B250", "H270", "H310", "B360", "B365", "H370", "H410", "B460", "H470", "H510"];
+    model
+        .to_ascii_uppercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|t| LOCKED.iter().any(|c| t.strip_prefix(c).is_some_and(|r| !r.starts_with(|d: char| d.is_ascii_digit()))))
+}
+
 /// A problem Warden isn't sure enough about to put on Overview: listed on
 /// Diagnostics as something that may help.
 fn less_certain(f: &mut Finding) {
@@ -979,7 +991,9 @@ fn speed(mods: &[MemoryModule]) -> Option<Finding> {
             f.tradeoffs = Some(
                 "The profile is an overclock the kit is sold for. If the PC becomes unstable, turn it off again or \
                  update the BIOS. On an AMD processor, a profile above the processor's official memory speed voids \
-                 AMD's product warranty, AMD says, even when an AMD feature such as EXPO turns it on."
+                 AMD's product warranty, AMD says, even when an AMD feature such as EXPO turns it on. Intel says XMP \
+                 beyond its specifications may void the processor's warranty. On a Ryzen 7000 processor, install a \
+                 BIOS from late 2023 or newer first: the updates address possible damage to these processors."
                     .into(),
             );
             f.evidence = evidence;
@@ -2039,6 +2053,16 @@ mod tests {
 
     fn has(v: &[Finding], key: &str) -> bool {
         v.iter().any(|f| f.key == format!("hw:{key}"))
+    }
+
+    #[test]
+    fn older_intel_boards_without_memory_overclocking() {
+        for b in ["PRIME B460M-A", "H310M PRO-VDH PLUS (MS-7C09)", "B365M DS3H", "H510M-HVS"] {
+            assert!(older_locked_board(b), "{b}");
+        }
+        for b in ["PRO B650M-A WIFI (MS-7D77)", "MAG Z490 TOMAHAWK", "PRIME B560M-A", "PRIME Z390-A", "H61M-DS2"] {
+            assert!(!older_locked_board(b), "{b}");
+        }
     }
 
     #[test]

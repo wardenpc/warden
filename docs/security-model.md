@@ -255,7 +255,8 @@ checked, undone or deleted, and the user is told before anything is removed.
 
 Before anything is removed, `warden.exe --uninstall-check` says whether changes are in effect. Only its
 "nothing" (exit code 0) goes on without a word. If it can't be run, or answers anything unknown, the user is told
-the check failed and asked whether to go on (default No), and the data is kept. Running as another
+the check failed and asked whether to go on (default No). Deleting the data is asked separately, and keeping it is the
+default. Running as another
 administrator than the signed-in account, the check also reads (never writes) that account's own
 `backup.json` and `legacy-backup.json`, with the folder locked and no link followed; if they hold records, or
 can't be read, it answers 13 and the uninstaller suggests undoing the changes in Warden first. If it can't

@@ -573,7 +573,8 @@ fn keep_security_status(i: &Input) -> Status {
 /// "Ryzen 7 9800X3D" -> 9, "Ryzen 5 7600" -> 7 (desktop series digit).
 fn ryzen_series(model: &str) -> Option<u32> {
     let after = model.split("Ryzen").nth(1)?;
-    let num = after.split_whitespace().nth(1)?;
+    // "Ryzen 7 PRO 9745" is a Ryzen 9000 too.
+    let num = after.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("PRO")).nth(1)?;
     let digits: String = num.chars().take_while(|c| c.is_ascii_digit()).collect();
     (digits.len() == 4).then(|| digits[..1].parse().ok()).flatten()
 }

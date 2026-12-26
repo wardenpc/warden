@@ -73,7 +73,8 @@ pub struct RecInput<'a> {
 
 /// Why Warden's own profiles leave hardware GPU scheduling as it is.
 pub const HAGS_LEFT: &str = "Left as it is: only DLSS Frame Generation on a GeForce RTX 40 series or newer card is \
-                             known to need it, and Warden doesn't see such a card.";
+                             known to need it, and Warden doesn't see such a card. Turn it on from Optimize > Tweaks if \
+                             you want it.";
 
 /// Is there a known benefit from hardware GPU scheduling on this PC? DLSS Frame
 /// Generation requires it; multi-game tests on other cards show no overall
@@ -146,6 +147,11 @@ pub fn recommend_with(t: &TweakInfo, input: &RecInput, hags: Option<HagsCaps>) -
                       Power Options if you want full speed when plugged in."
                 .into()],
         );
+    }
+
+    // Not known whether this is a laptop: the same care.
+    if crate::corrections::is_processor_value(t.id) && !owned && status == Status::NotApplied && input.facts.is_none() {
+        return rec(RecStatus::Unknown, vec!["Hardware details haven't been read yet.".into()]);
     }
 
     let base = match (t.tier, t.class) {
@@ -506,6 +512,9 @@ mod tests {
         let l = run(BOOST, Some(&lap), Status::NotApplied, false);
         assert_eq!(l.status, RecStatus::Unsupported);
         assert!(l.reasons[0].contains("laptop"));
+        // Hardware not read: it could be a laptop, so a profile leaves the limits alone.
+        assert_eq!(run(BOOST, None, Status::NotApplied, false).status, RecStatus::Unknown);
+        assert_ne!(run(BOOST, None, Status::Applied, true).status, RecStatus::Unknown, "undo stays possible");
         // Undoing Warden's own correction stays possible on a laptop.
         assert_ne!(run(BOOST, Some(&lap), Status::Applied, true).status, RecStatus::Unsupported);
         // TRIM isn't a power plan limit: laptops get it too.

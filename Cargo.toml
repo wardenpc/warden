@@ -39,6 +39,8 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
     "Win32_UI_Controls_Dialogs",
+    # Tool output in the console code page to text (MultiByteToWideChar). Read-only.
+    "Win32_Globalization",
     "Win32_System_Performance",
     "Win32_Graphics_Dwm",
     "Win32_NetworkManagement_Ndis",

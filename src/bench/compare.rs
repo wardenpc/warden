@@ -552,6 +552,8 @@ pub struct ChangeEvent {
     pub undone: bool,
     /// Noticed by Warden (a driver or Windows update), not made by it.
     pub outside: bool,
+    /// False when only a time range is known (`at` is when Warden saw it).
+    pub exact: bool,
     pub name: String,
     pub detail: String,
 }
@@ -732,6 +734,7 @@ pub fn changes_between(items: &[HistoryItem], from: u64, to: u64) -> Vec<ChangeE
                     at: e.timestamp,
                     undone: false,
                     outside: true,
+                    exact: e.since.is_none(),
                     name: one_line(&e.name),
                     detail: n.clone(),
                 });
@@ -752,6 +755,7 @@ pub fn changes_between(items: &[HistoryItem], from: u64, to: u64) -> Vec<ChangeE
                 at: e.timestamp,
                 undone: false,
                 outside: e.since.is_some(),
+                exact: e.since.is_none(),
                 name: one_line(&e.name),
                 detail,
             });
@@ -761,6 +765,7 @@ pub fn changes_between(items: &[HistoryItem], from: u64, to: u64) -> Vec<ChangeE
                 at: r,
                 undone: true,
                 outside: false,
+                exact: true,
                 name: one_line(&e.name),
                 detail: format!("Undone, back to: {}", one_line(&e.original)),
             });

@@ -235,7 +235,7 @@ pub fn decode(bytes: &[u8]) -> String {
         let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         String::from_utf16_lossy(&units)
     } else {
-        String::from_utf8_lossy(b).into_owned()
+        crate::util::tool_text(b)
     };
     // sfc redraws its progress with carriage returns: keep the final lines.
     text.split(['\r', '\n']).map(str::trim_end).filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n")

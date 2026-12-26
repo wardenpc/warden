@@ -258,8 +258,8 @@ impl WardenApp {
                 "Pick a profile, check the list, then press Review and apply below it. Nothing changes until you \
                  confirm. Stock puts your original settings back.",
             ),
-            "A profile only turns off settings Warden turned on. Apply changes one setting at a time and stops at \
-             the first failure. Previous holds your settings from before the last switch, without Performance \
+            "A profile only turns off settings Warden turned on. Apply changes one setting at a time and stops when \
+             one can't be turned on. Previous holds your settings from before the last switch, without Performance \
              Experimental ones. If a switch stops halfway, it keeps the ones from before it until a switch \
              finishes. Stock puts back the original values of the settings on the Tweaks page.",
         );
@@ -877,7 +877,9 @@ fn summary(r: &RunReport) -> String {
         let skipped = if r.skipped.is_empty() { String::new() } else { format!(", {} skipped", r.skipped.len()) };
         format!("Switched to {}: {changes} applied and verified{left}{skipped}", r.profile)
     } else {
-        format!("{}: stopped after a failure ({changes} done). See the report on Optimize > Profiles.", r.profile)
+        // A failed undo doesn't stop the rest.
+        let what = if e.not_attempted.is_empty() { "some settings failed" } else { "stopped after a failure" };
+        format!("{}: {what} ({changes} done). See the report on Optimize > Profiles.", r.profile)
     };
     crate::restart_pending::with_note(text, &r.restart)
 }
@@ -973,7 +975,7 @@ mod tests {
 
     #[test]
     fn failed_switch_summary_never_says_switched() {
-        let r = RunReport {
+        let mut r = RunReport {
             profile: "Competitive".into(),
             exec: Some(ExecReport {
                 results: vec![profiles::StepResult {
@@ -989,6 +991,9 @@ mod tests {
             ..Default::default()
         };
         assert!(!summary(&r).starts_with("Switched"));
+        assert!(!summary(&r).contains("stopped"), "everything was tried");
+        r.exec.as_mut().unwrap().not_attempted.push("game_mode");
+        assert!(summary(&r).contains("stopped after a failure"));
         let stopped = RunReport { profile: "Stock".into(), stopped: Some("blocked".into()), ..Default::default() };
         assert!(summary(&stopped).contains("not switched"));
     }

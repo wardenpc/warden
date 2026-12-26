@@ -194,6 +194,8 @@ fn intel_generations() {
     assert_eq!(intel_generation("Intel(R) Core(TM) Ultra 7 155H"), None);
     assert_eq!(ryzen_series("AMD Ryzen 7 9800X3D 8-Core Processor"), Some(9));
     assert_eq!(ryzen_series("AMD Ryzen 5 7600 6-Core Processor"), Some(7));
+    assert_eq!(ryzen_series("AMD Ryzen 7 PRO 9745 8-Core Processor"), Some(9));
+    assert_eq!(ryzen_series("AMD Ryzen 5 PRO 4650G with Radeon Graphics"), Some(4));
     assert_eq!(ryzen_series("AMD Athlon 3000G"), None);
 }
 
@@ -393,6 +395,21 @@ fn asrock_am5_with_ryzen_9000_updates_the_bios_before_any_pbo() {
         assert!(matches!(s, Status::Unknown(_)), "Ryzen 7000 {id}: {s:?}");
     }
     assert!(matches!(shown("AMD Ryzen 7 9800X3D", MSI, "PRO B650M-A", "pbo"), Status::Suggested(_)));
+}
+
+#[test]
+fn asus_800_series_with_a_9800x3d_updates_the_bios_before_any_pbo() {
+    const ASUS: &str = "ASUSTeK COMPUTER INC.";
+    for id in ["pbo", "curve_optimizer"] {
+        let s = shown("AMD Ryzen 7 9800X3D", ASUS, "ROG STRIX X870E-E GAMING WIFI", id);
+        assert!(matches!(&s, Status::Keep(t) if t.contains("install the latest BIOS")), "{id}: {s:?}");
+        for (model, board) in
+            [("AMD Ryzen 7 9700X", "TUF GAMING B850-PLUS WIFI"), ("AMD Ryzen 7 9800X3D", "PRIME B650-PLUS")]
+        {
+            let s = shown(model, ASUS, board, id);
+            assert!(!matches!(&s, Status::Keep(t) if t.contains("ASUS")), "{model} {board} {id}: {s:?}");
+        }
+    }
 }
 
 #[test]

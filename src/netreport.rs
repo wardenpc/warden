@@ -238,9 +238,9 @@ fn conn_section(r: &mut Out, conn: &Source<crate::net_check::CheckProgress>) {
     };
     let state = if p.cancelled { "stopped early" } else { "complete" };
     r.bullet(format!(
-        "Both pinged together, one echo each every {:.1} s for {:.0} s ({state}).",
-        crate::net_check::INTERVAL_MS as f64 / 1000.0,
-        p.elapsed_s()
+        "Both pinged together for at least {:.0} s, at most one echo each every {:.1} s ({state}).",
+        p.elapsed_s(),
+        crate::net_check::INTERVAL_MS as f64 / 1000.0
     ));
     let row = |r: &mut Out, name: String, s: &TargetStats| {
         let v = |x: Option<f64>| match x {

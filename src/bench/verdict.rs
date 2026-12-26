@@ -452,7 +452,14 @@ pub fn judge_stated(c: &Comparison, pair: usize, stated: Option<&str>) -> Verdic
         confounders.push(format!("Changed outside Warden between the groups: {}.", e.name));
     }
     for e in &p.within {
-        confounders.push(format!("Changed while one group's runs were being recorded: {}.", e.name));
+        confounders.push(if e.exact {
+            format!("Changed while one group's runs were being recorded: {}.", e.name)
+        } else {
+            format!(
+                "May have changed while one group's runs were being recorded (Warden only knows a time range): {}.",
+                e.name
+            )
+        });
     }
     let (net, cancelled) = if p.interleaved {
         // Switching the change under test on and off between alternating runs
@@ -746,6 +753,10 @@ mod tests {
         let v = judge_runs(&rs, 3, &[game_mode(), change("Disable network throttling", lo + 1)]);
         assert_eq!(v.outcome, Outcome::Inconclusive, "{v:#?}");
         assert!(v.confounders.iter().any(|c| c.contains("Disable network throttling")), "{:?}", v.confounders);
+        // Warden only knows when it first saw a change made outside it.
+        let seen = HistoryItem { since: Some(lo), ..change("Graphics driver", lo + 1) };
+        let v = judge_runs(&rs, 3, &[game_mode(), seen]);
+        assert!(v.confounders.iter().any(|c| c.contains("only knows a time range): Graphics driver")), "{v:#?}");
     }
 
     #[test]

@@ -16,6 +16,7 @@
 //! - tweaks: catalogue ids only, never per-user ones (those belong to the
 //!   window's own account);
 //! - DNS: a preset name from Warden's list; the addresses come from the list;
+//! - the DNS cache: emptied with one fixed command, no input;
 //! - game priority: an executable name (the backend's name rules and blocked
 //!   list apply) and one of the two classes Warden offers;
 //! - startup: all-users entries only, the backend re-reads the entry and
@@ -65,7 +66,7 @@ use crate::repair::{Finished, Job, Saved};
 
 /// Bumped on any change to [`Request`] or [`Reply`]; both ends are the same
 /// executable, so a mismatch means a broken install.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// The helper exits after this long without a request.
 pub const IDLE_EXIT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
@@ -102,6 +103,7 @@ pub enum Request {
     RevertTweak { id: String },
     SetDnsPreset { preset: String },
     RestoreDns,
+    FlushDnsCache,
     SetGamePriority { exe: String, high: bool },
     RemoveGamePriority { exe: String },
     ForgetGamePriority { exe: String, cleanup: bool },
@@ -292,7 +294,10 @@ pub fn dispatch(req: Request, state: &mut State, runner: &mut dyn crate::repair:
         // Held to the end of the change. Not for these, which can take long
         // and don't touch the backup.
         let _lock = match &req {
-            Request::Repair { .. } | Request::CreateRestorePoint { .. } | Request::StagePresentMon { .. } => None,
+            Request::Repair { .. }
+            | Request::CreateRestorePoint { .. }
+            | Request::FlushDnsCache
+            | Request::StagePresentMon { .. } => None,
             _ => crate::protected::lock_changes(LOCK_WAIT)?,
         };
         match req {
@@ -323,6 +328,7 @@ pub fn dispatch(req: Request, state: &mut State, runner: &mut dyn crate::repair:
                 crate::net_dns::apply_dns(&list(r.v4), &list(r.v6)).map(|()| String::new())
             }
             Request::RestoreDns => crate::net_dns::restore_dns().map(|()| String::new()),
+            Request::FlushDnsCache => crate::tweaks::flush_dns().map(|()| String::new()),
             Request::SetGamePriority { exe, high } => {
                 let exe = field(&exe)?;
                 if let Some(why) = crate::priority::host_problem() {

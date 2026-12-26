@@ -177,16 +177,51 @@ pub fn open_system_protection() -> Result<(), String> {
     }
 }
 
+/// A Windows tool's output as text. Tools such as powercfg and ipconfig write
+/// the console code page, not UTF-8: read as UTF-8, letters outside English
+/// turn into placeholders (GitHub issue 4). Valid UTF-8 stays as it is.
+pub fn tool_text(bytes: &[u8]) -> String {
+    tool_text_in(bytes, windows_sys::Win32::Globalization::CP_OEMCP)
+}
+
+/// [`tool_text`] with the code page named (for tests).
+fn tool_text_in(bytes: &[u8], code_page: u32) -> String {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    let lossy = || String::from_utf8_lossy(bytes).into_owned();
+    let Ok(len) = i32::try_from(bytes.len()) else { return lossy() };
+    // SAFETY: `bytes` is valid for `len` bytes; a null buffer of size 0 only
+    // asks for the length needed.
+    let n = unsafe { MultiByteToWideChar(code_page, 0, bytes.as_ptr(), len, std::ptr::null_mut(), 0) };
+    if n <= 0 {
+        return lossy();
+    }
+    let mut wide = vec![0u16; n as usize];
+    // SAFETY: as above; `wide` has room for the `n` units given as its size.
+    let n = unsafe { MultiByteToWideChar(code_page, 0, bytes.as_ptr(), len, wide.as_mut_ptr(), n) };
+    if n <= 0 {
+        return lossy();
+    }
+    String::from_utf16_lossy(&wide[..n as usize])
+}
+
+/// What a finished tool gave: its output, or an error with what it said.
+fn tool_result(program: &str, ok: bool, stdout: &[u8], stderr: &[u8]) -> Result<String, String> {
+    let stdout = tool_text(stdout);
+    if ok {
+        return Ok(stdout);
+    }
+    let stderr = tool_text(stderr);
+    let said: Vec<&str> = [stderr.trim(), stdout.trim()].into_iter().filter(|s| !s.is_empty()).collect();
+    Err(format!("{program} failed: {}", said.join(" ")))
+}
+
 /// Run a program without flashing a console window. Returns stdout on success.
 pub fn run_hidden(program: &str, args: &[&str]) -> Result<String, String> {
     let out = tool_command(program).args(args).output().map_err(|e| format!("{program}: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.success() {
-        Ok(stdout)
-    } else {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        Err(format!("{program} failed: {} {}", stderr.trim(), stdout.trim()))
-    }
+    tool_result(program, out.status.success(), &out.stdout, &out.stderr)
 }
 
 /// Run a PowerShell script (no profile, hidden window). Returns stdout.
@@ -278,13 +313,8 @@ pub fn run_hidden_timeout(program: &str, args: &[&str], timeout: std::time::Dura
             Err(e) => return Err(format!("{program}: {e}")),
         }
     };
-    let stdout = String::from_utf8_lossy(&out_t.join().unwrap_or_default()).into_owned();
-    let stderr = String::from_utf8_lossy(&err_t.join().unwrap_or_default()).into_owned();
-    if status.success() {
-        Ok(stdout)
-    } else {
-        Err(format!("{program} failed: {} {}", stderr.trim(), stdout.trim()))
-    }
+    let (stdout, stderr) = (out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default());
+    tool_result(program, status.success(), &stdout, &stderr)
 }
 
 #[cfg(test)]
@@ -956,6 +986,30 @@ pub fn wide(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub issue 4: ipconfig's message on a Czech PC (console code page 852)
+    /// was shown with placeholders for its accented letters.
+    #[test]
+    fn tool_messages_in_other_languages_are_readable() {
+        let czech = b"Po\xa7adovan\xa0 operace vy\xa7aduje zv\xec\xe7en\xa0 opr\xa0vn\xd8n\xa1.";
+        assert_eq!(tool_text_in(czech, 852), "Požadovaná operace vyžaduje zvýšená oprávnění.");
+        // Text that is already UTF-8, and plain English, stay as they are.
+        assert_eq!(tool_text_in("Požadovaná".as_bytes(), 852), "Požadovaná");
+        assert_eq!(tool_text_in(b"OK\r\n", 852), "OK\r\n");
+        assert_eq!(tool_text(b""), "");
+        // An unknown code page never fails, it only can't be read better.
+        assert_eq!(tool_text_in(b"a\xa7", 64999), "a\u{fffd}");
+        assert_eq!(tool_text_in(b"a\xa7", 65001), "a\u{fffd}");
+        // Japanese, cut off in the middle of a character.
+        assert!(tool_text_in(b"\x93\xfa\x96", 932).starts_with('日'));
+    }
+
+    #[test]
+    fn a_failed_tool_says_what_it_printed() {
+        assert_eq!(tool_result("x", false, b"no\r\n", b"").unwrap_err(), "x failed: no");
+        assert_eq!(tool_result("x", false, b"out", b"err").unwrap_err(), "x failed: err out");
+        assert_eq!(tool_result("x", true, b"out\r\n", b"err").unwrap(), "out\r\n");
+    }
 
     #[test]
     fn a_failed_export_keeps_the_older_file() {

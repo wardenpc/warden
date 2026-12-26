@@ -124,7 +124,7 @@ impl WardenApp {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let r = ui
                     .add_enabled(!busy, secondary_button(&t, "Flush DNS cache"))
-                    .on_hover_text("Same as ipconfig /flushdns")
+                    .on_hover_text("Same as ipconfig /flushdns. Windows may ask for administrator permission.")
                     .on_disabled_hover_text("Another action is running");
                 flush = r.clicked();
                 if let Some((ok, text)) = &self.quick_result {
@@ -134,7 +134,7 @@ impl WardenApp {
         });
         if flush {
             self.spawn_action("Flushing DNS cache", After { quick: true, ..Default::default() }, || {
-                match tweaks::flush_dns() {
+                match crate::elevated::flush_dns() {
                     Ok(()) => (true, "DNS cache flushed".into()),
                     Err(e) => (false, format!("Flush failed: {e}")),
                 }
