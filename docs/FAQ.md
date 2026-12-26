@@ -57,9 +57,11 @@ outside its own temporary folder.
 
 **The fallback download.** `Warden-Setup-<version>-plain.exe` is that standard
 Inno Setup installer on its own: the same Warden, install folder and
-uninstaller, without Warden's own setup window. In our tests Microsoft
-Defender has flagged the setup program at times but not this installer. Use it only if your antivirus blocks the setup program, check its
-SHA-256 against the release the same way, and still never add an exclusion.
+uninstaller, without Warden's own setup window. Microsoft
+Defender has flagged each of the two at times, and not always both: before
+0.9.1 only the setup program, with 0.9.1 only this installer. Use it only if
+your antivirus blocks the setup program, check its SHA-256 against the release
+the same way, and still never add an exclusion.
 
 What will fix it: code signing, which Warden doesn't have yet, and reporting
 each false positive to the vendor. Until then, check the file's SHA-256 as
